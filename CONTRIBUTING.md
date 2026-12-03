@@ -1,6 +1,6 @@
 # Contributing to HexiGrid
 
-For bugs, [open an issue](https://github.com/Hexxis-cmd/HexiGrid/issues) with your release version, platform and reproduction steps. For features, describe the user workflow before proposing implementation details.
+For bugs, [open an issue](https://github.com/Hexxis-Studios/HexiGrid/issues) with your release version, platform and reproduction steps. For features, describe the user workflow before proposing implementation details.
 
 ## Develop locally
 

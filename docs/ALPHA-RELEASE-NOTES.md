@@ -47,4 +47,4 @@ Keep a backup before using important data. Read [Data and privacy](DATA-PRIVACY.
 
 ## Report a problem
 
-[Open an issue](https://github.com/Hexxis-cmd/HexiGrid/issues) with your release, platform, steps and safe error. Redact screenshots and never attach keys, passcodes, tokens, backups or private chats.
+[Open an issue](https://github.com/Hexxis-Studios/HexiGrid/issues) with your release, platform, steps and safe error. Redact screenshots and never attach keys, passcodes, tokens, backups or private chats.

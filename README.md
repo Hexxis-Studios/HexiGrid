@@ -60,7 +60,7 @@ Read [Data and privacy](docs/DATA-PRIVACY.md) and [Trust modes](docs/TRUST-MODES
 
 Read the [release notes and limitations](docs/ALPHA-RELEASE-NOTES.md). Device permissions, voices, WebGPU and providers vary by setup. Optional provider services may charge their own fees.
 
-[Report a problem](https://github.com/Hexxis-cmd/HexiGrid/issues) with your build, Windows/browser version, steps and the safe error shown. Redact screenshots. Never attach passcodes, keys, tokens, backups, private chats or full workspace logs.
+[Report a problem](https://github.com/Hexxis-Studios/HexiGrid/issues) with your build, Windows/browser version, steps and the safe error shown. Redact screenshots. Never attach passcodes, keys, tokens, backups, private chats or full workspace logs.
 
 To contribute, read [Contributing](CONTRIBUTING.md). Report vulnerabilities using [Security](SECURITY.md).
 

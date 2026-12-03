@@ -63,6 +63,6 @@ The source launcher has a separate [prepared version selector](LOCAL-RELEASES.md
 
 ## Support
 
-[Report a problem](https://github.com/Hexxis-cmd/HexiGrid/issues) with the release version, Windows version, steps and safe error shown. Never include credentials, private workspace files or unredacted conversation logs.
+[Report a problem](https://github.com/Hexxis-Studios/HexiGrid/issues) with the release version, Windows version, steps and safe error shown. Never include credentials, private workspace files or unredacted conversation logs.
 
 Linux and macOS installers are not included in this alpha.
