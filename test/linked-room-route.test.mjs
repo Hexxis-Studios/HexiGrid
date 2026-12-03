@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFile} from 'node:fs/promises';
+import {acceptLinkedRoomReply,queueLinkedRoomTurn} from '../lib/linked-room-chat.mjs';
+
+test('signed room route records an exact paired Link no-reply choice',async()=>{
+  const source=await readFile(new URL('../lib/agent-link-routes.mjs',import.meta.url),'utf8');
+  const start=source.indexOf("if (method === 'POST' && pathname === '/agent-link/v1/rooms/reply')");
+  const end=source.indexOf("if (method === 'POST' && pathname === '/agent-link/v1/messages')",start);
+  assert.ok(start>=0&&end>start);
+  const agent={id:'agent',name:'QA agent'},connection={id:'link',agentId:'agent',status:'connected',capabilities:['messages'],events:[],nextSequence:1};
+  const room={id:'room',name:'QA',agentIds:['agent'],messages:[{id:'owner',role:'user',content:'QA'}]};
+  const pending=queueLinkedRoomTurn({room,connection,agent,requestId:'turn',ownerMessageId:'owner',transcript:'Owner: QA'});
+  const state={rooms:[room]},receipts=[],responses=[];let saved=0,changed=0;
+  const context=vm.createContext({method:'POST',pathname:'/agent-link/v1/rooms/reply',body:{roomId:'room',eventId:pending.linkedTurn.eventId,abstain:true},connection,state,
+    requireAgentLinkCapability(_connection,capability){assert.equal(capability,'messages');},connectorPolicy:()=>null,findAgent:()=>agent,
+    acceptLinkedRoomReply,addReceipt:item=>receipts.push(item),saveState:async()=>{saved++;},ctx:{onRoomChanged:()=>changed++},json:(_res,status,result)=>responses.push({status,result}),res:{}});
+  const result=await vm.runInContext(`(async()=>{${source.slice(start,end)}})()`,context);
+  assert.equal(result,true);assert.equal(responses[0].status,201);assert.equal(responses[0].result.abstained,true);assert.equal(pending.linkedTurn.status,'abstained');
+  assert.equal(saved,1);assert.equal(changed,1);assert.equal(receipts[0].action,'room:link-abstain');
+});

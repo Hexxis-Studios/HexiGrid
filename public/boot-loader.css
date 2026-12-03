@@ -1,0 +1,17 @@
+.boot-loader{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;overflow:hidden;background:radial-gradient(ellipse at 50% 50%,color-mix(in srgb,var(--mint) 5%,transparent),transparent 38%),var(--bg);transition:opacity .2s ease,visibility .2s ease;isolation:isolate}
+body.booting.app-verifying .boot-loader{z-index:12001}
+.boot-loader.leaving{opacity:0;visibility:hidden;pointer-events:none}
+.boot-card{position:relative;width:min(370px,calc(100vw - 36px));display:grid;grid-template-columns:48px minmax(0,1fr);align-items:center;column-gap:15px;padding:19px 21px 17px;overflow:hidden;border:1px solid color-mix(in srgb,var(--line-bright) 62%,transparent);border-radius:14px 14px 14px 4px;background:color-mix(in srgb,var(--surface) 90%,transparent);box-shadow:0 20px 60px #0005;backdrop-filter:blur(14px)}
+.boot-card:before{position:absolute;inset:0 0 auto;height:1px;background:linear-gradient(90deg,var(--mint),color-mix(in srgb,var(--violet) 78%,var(--mint)),transparent 82%);content:""}
+.boot-signal{display:block;width:44px;height:44px;padding:4px;overflow:visible;stroke:var(--mint);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;fill:none;filter:drop-shadow(0 0 9px color-mix(in srgb,var(--mint) 18%,transparent))}
+.boot-signal circle{fill:var(--mint)}
+.boot-signal circle:nth-of-type(2n){fill:var(--violet);stroke:var(--violet)}
+.boot-copy{display:flex;flex-direction:column;min-width:0}
+.boot-brand{color:var(--text);font-size:17px;font-weight:680;letter-spacing:.015em}
+.boot-label{margin-top:3px;color:var(--muted);font-size:12px}
+.boot-progress{position:relative;grid-column:1/-1;display:block;width:100%;height:2px;margin-top:17px;overflow:hidden;border-radius:99px;background:color-mix(in srgb,var(--line-bright) 48%,transparent)}
+.boot-progress>span{position:absolute;inset:0 auto 0 0;width:34%;border-radius:inherit;background:linear-gradient(90deg,var(--mint),color-mix(in srgb,var(--violet) 72%,var(--mint)));animation:boot-progress-travel 1.25s cubic-bezier(.55,.05,.35,.95) infinite}
+@keyframes boot-progress-travel{0%{transform:translateX(-110%)}100%{transform:translateX(310%)}}
+.sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:560px){.boot-card{padding:17px 18px 15px;column-gap:12px}.boot-signal{width:40px;height:40px}}
+@media(prefers-reduced-motion:reduce){.boot-loader,.boot-progress>span{transition:none;animation:none}.boot-progress>span{width:64%;transform:translateX(28%)}}

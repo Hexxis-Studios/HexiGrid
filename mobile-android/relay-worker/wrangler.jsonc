@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schemas.cloudflare.com/wrangler/config-schema.json",
+  "name": "hexigrid-phone-relay",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-11-13",
+  "assets": {
+    "directory": "./assets",
+    "binding": "ASSETS",
+    "run_worker_first": ["/healthz", "/relay/*", "/agent-link/*"]
+  },
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "PHONE_RELAYS", "class_name": "PhoneRelay" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PhoneRelay"] }]
+}

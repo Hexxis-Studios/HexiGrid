@@ -1,0 +1,17 @@
+# HexOS Browser upstream components
+
+HexOS Browser uses the official Electron runtime, which embeds Chromium. The browser frame and controls are original HexOS application code. Its visual tokens and browser chrome styles are adapted from an original HexOS design prototype. The shipped assets contain the browser styles and controls.
+
+- Electron: 45.4.1, official Linux x64 release archive from `https://github.com/electron/electron/releases/tag/v45.4.1`; Electron license: MIT.
+- Chromium: distributed inside Electron; Chromium license: BSD-3-Clause. The downloaded Electron archive also includes `LICENSES.chromium.html`, which lists Chromium and bundled component licenses and is copied into the HexOS image.
+- Runtime source: `https://github.com/electron/electron`.
+
+The HexiGrid desktop edition uses the same browser HTML, CSS, script and preload with the desktop app's Electron 44.9.1 runtime and its bundled Chromium. It mounts the browser in an Electron WebContentsView and uses an isolated guest session per browsing profile. The desktop package reuses its existing Electron and Chromium notices and adds no second runtime. [Electron WebContentsView](https://www.electronjs.org/docs/latest/api/web-contents-view)
+
+The build verifies the Linux x64 runtime against SHA-256 `e1d077c7a087d7e344350ea0c5cd2b7dc5af3d9bf7979474f38e0fc1a560b875`. The same staging script accepts an explicit `arm64` guest target and verifies the official Linux ARM64 archive against `3da04c450fa682e3b80961e92a918a1c2a1a10796527a7e63dec7b8e466b6334`. Both digests come from [Electron’s release checksums](https://github.com/electron/electron/releases/download/v45.4.1/SHASUMS256.txt). The Windows-hosted image and standalone Linux packages still target amd64. The build uses a temporary workspace and keeps the runtime archives out of the repository.
+
+For standalone Linux packages, run `sh integrations/hexos/browser/package-linux.sh` on an x86-64 Linux build host with Python, curl, dpkg, desktop-file-utils, file, and squashfs-tools. It stages the same browser as the HexOS guest, uses `dpkg-deb` for the Debian package, and uses upstream [appimagetool 1.9.1](https://github.com/AppImage/appimagetool/releases/tag/1.9.1) and [type2-runtime 20251108](https://github.com/AppImage/type2-runtime/releases/tag/20251108) for the AppImage. Their original code uses the MIT license. The AppImage includes the runtime notice with its dependency license references. A previously downloaded official Electron release archive can be reused through `HEXOS_ELECTRON_ARCHIVE` and is checked against the same pinned checksum.
+
+The `.deb` installs a root-owned Chromium sandbox helper. The portable AppImage relies on the system allowing Chromium's user namespace sandbox. On systems that restrict unprivileged user namespaces, use the `.deb` where supported. Both versions bundle the same Electron and Chromium license files as the HexOS guest.
+
+To build the Flatpak locally, install `org.freedesktop.Platform//25.08` and `org.electronjs.Electron2.BaseApp//25.08` from Flathub, and run `sh integrations/hexos/browser/package-flatpak.sh`. The [Electron BaseApp](https://github.com/flathub/org.electronjs.Electron2.BaseApp/tree/branch/25.08) supplies [zypak v2025.09](https://github.com/refi64/zypak/tree/v2025.09) (MIT) for Chromium process sandboxing inside Flatpak. The package grants network, audio, and display access and persists only HexOS Browser’s config directory in the application's sandbox. Its runtime is fetched from Flathub at install time.

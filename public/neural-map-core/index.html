@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>HexiGrid · Neural Map</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/hexigrid-theme.css">
+</head>
+<body>
+<!-- SVG filter merges blobs into one organic slime shape -->
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;">
+  <defs>
+    <filter id="blob-filter" x="-50%" y="-50%" width="200%" height="200%"
+            color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="14" result="blur"/>
+      <feColorMatrix in="blur" mode="matrix"
+        values="1 0 0 0 0
+                0 1 0 0 0
+                0 0 1 0 0
+                0 0 0 22 -8"/>
+    </filter>
+  </defs>
+</svg>
+
+<div id="wrap">
+
+  <!-- Layer 1: slime blobs with SVG filter applied -->
+  <div id="slime-wrap">
+    <canvas id="slime-canvas"></canvas>
+  </div>
+
+  <!-- Layer 2: 3D scene -->
+  <canvas id="main-canvas"></canvas>
+
+  <!-- Shown only when the active buddy has no nodes; actions reuse existing map controls. -->
+  <section id="map-empty-state" aria-labelledby="map-empty-title" aria-describedby="map-empty-description" hidden>
+    <div class="empty-map-signal" aria-hidden="true"><span></span><i></i><b></b></div>
+    <p class="empty-map-eyebrow">A NEW SPACE TO THINK</p>
+    <h1 id="map-empty-title">Give this mind its first anchor.</h1>
+    <p id="map-empty-description">Add a memory, skill, rule, goal, or meta instruction. The map will reveal how its ideas connect as it grows.</p>
+    <div class="empty-map-actions">
+      <button id="btn-empty-add" type="button">Add a memory node <span aria-hidden="true">→</span></button>
+      <button id="btn-empty-import" class="empty-map-import" type="button">Import an existing brain</button>
+    </div>
+  </section>
+
+  <!-- Transition flash overlay -->
+  <div id="transition-overlay"></div>
+
+  <!-- ── Buddy bar — top center ── -->
+  <div id="buddy-bar">
+    <div id="buddy-chips"></div>
+    <button id="btn-new-buddy" title="New Buddy">+</button>
+  </div>
+  <div id="live-context" role="status" hidden></div>
+
+  <!-- Buddy edit panel (drops below buddy bar) -->
+  <div id="buddy-edit">
+    <button id="be-close">✕</button>
+    <h3 id="be-title">BUDDY PROFILE</h3>
+    <div class="be-row">
+      <label>NAME</label>
+      <input type="text" id="be-name" maxlength="20" placeholder="Buddy name...">
+    </div>
+    <div class="be-row">
+      <label>COLOR</label>
+      <div class="color-swatches" id="be-swatches"></div>
+    </div>
+    <div class="be-row">
+      <label>PERSONA</label>
+      <input type="text" id="be-persona" maxlength="100" placeholder="How this buddy speaks...">
+    </div>
+    <p id="be-linked-note" hidden>This map follows a HexiGrid agent. Edit its name and personality in the agent profile; the map color stays customizable here.</p>
+    <div class="be-btns">
+      <button id="be-save">SAVE</button>
+      <button id="be-del" style="color:#ff8888">DELETE BUDDY</button>
+    </div>
+    <button id="be-open-profile" type="button" hidden>OPEN AGENT PROFILE</button>
+  </div>
+
+  <!-- ── Legend — top left ── -->
+  <details id="legend">
+    <summary><strong>Map key</strong></summary>
+    <div id="legend-content"></div>
+  </details>
+  <dialog id="node-types-dialog" aria-labelledby="node-types-title">
+    <div class="node-types-heading"><h2 id="node-types-title">Map types</h2><button type="button" id="node-types-close" aria-label="Close map types">✕</button></div>
+    <p>Choose names and colors. Removed custom types can be restored; their memories stay saved.</p>
+    <div id="node-types-list"></div>
+    <div class="node-types-actions"><button type="button" id="node-types-add">Add type</button><button type="button" id="node-types-save">Save changes</button></div>
+    <p id="node-types-feedback" role="status" aria-live="polite"></p>
+  </dialog>
+
+  <!-- ── Search — top right ── -->
+  <div id="search-wrap">
+    <div class="node-search-controls">
+      <input type="search" id="search-input" aria-label="Search map nodes" placeholder="Search nodes">
+      <select id="search-type" aria-label="Filter search by node type"><option value="">All types</option></select>
+    </div>
+    <div id="search-results"></div>
+  </div>
+
+  <!-- ── Bottom left: node type buttons ── -->
+  <div id="shape-controls" aria-label="Cell shapes">
+    <button type="button" id="shape-prev" aria-label="Previous cell shape">‹</button>
+    <select id="shape-select" aria-label="Cell shape"></select>
+    <button type="button" id="shape-next" aria-label="Next cell shape">›</button>
+    <button type="button" id="shape-auto" aria-pressed="true">Auto</button>
+  </div>
+  <div id="hud-bl">
+    <details class="map-action-details">
+      <summary>Add</summary>
+      <div class="map-action-items">
+        <button id="btn-mem"   class="type-btn">+ MEMORY</button>
+        <button id="btn-skill" class="type-btn" title="Create a skill for this agent in Skills">+ SKILL</button>
+        <button id="btn-rule"  class="type-btn" title="Edit this agent’s real standing instructions and boundaries">+ RULE</button>
+        <button id="btn-goal"  class="type-btn" title="Edit the shared active goal shown on agent maps">+ GOAL</button>
+      </div>
+    </details>
+  </div>
+
+  <!-- ── Bottom center: actions ── -->
+  <div id="hud-bc">
+    <details class="map-action-details">
+      <summary>Actions</summary>
+      <div class="map-action-items">
+        <button id="btn-query" title="Pulse nodes that match the search text and selected node type">⟳ FIRE QUERY</button>
+        <span id="map-action-status" role="status" aria-live="polite" data-visible="false"></span>
+        <button id="btn-wire">⚡ SMART WIRE</button>
+        <button id="btn-ctx">⊕ PREVIEW CONTEXT</button>
+      </div>
+    </details>
+  </div>
+
+  <!-- ── Bottom right: settings ── -->
+  <div id="hud-br">
+    <details class="map-action-details">
+      <summary>Tools</summary>
+      <div class="map-action-items">
+        <button id="btn-import">📥 IMPORT BRAIN</button>
+        <button id="btn-export">↓ EXPORT BRAIN</button>
+        <button id="btn-export-csv" title="Download a spreadsheet-friendly CSV of the active map">↓ EXPORT CSV</button>
+        <button id="btn-reset">⊙ RESET VIEW</button>
+        <button id="btn-clear">⊘ CLEAR NODES</button>
+      </div>
+    </details>
+  </div>
+
+  <!-- ── Node inspect panel — right side ── -->
+  <div id="npanel" role="region" aria-labelledby="np-title" tabindex="0">
+    <div class="npanel-header">
+      <h3 id="np-title">NODE</h3>
+      <button id="np-close" type="button" aria-label="Close node inspector">✕</button>
+    </div>
+    <div class="nf">
+      <label id="np-label-label">LABEL</label>
+      <input type="text" id="np-label" maxlength="40">
+    </div>
+    <div class="nf" id="np-scope-group">
+      <label>APPLIES TO</label>
+      <div class="scope-row" id="np-scope-row"></div>
+    </div>
+    <div class="nf" id="np-summary-group">
+      <label id="np-summary-label">SUMMARY <span style="color:rgba(100,180,100,.5);font-size:9px;">— 1 sentence · always loaded</span></label>
+      <textarea id="np-summary" placeholder="One sentence: what this node is or does..."></textarea>
+      <div class="nf-hint" id="np-summary-hint">⚡ Weak models only read this</div>
+    </div>
+    <div class="nf" id="np-detail-group">
+      <label id="np-detail-label">DETAIL <span style="color:rgba(100,140,200,.5);font-size:9px;">— full content · on demand</span></label>
+      <textarea id="np-detail" class="detail" placeholder="Full memory, rules, procedure..."></textarea>
+    </div>
+    <div class="nf" id="np-memory-scope-group" hidden>
+      <label for="np-memory-project">PROJECT (OPTIONAL)</label>
+      <input type="text" id="np-memory-project" maxlength="128" placeholder="Leave blank for general memory">
+      <label for="np-memory-topic">TOPIC (OPTIONAL)</label>
+      <input type="text" id="np-memory-topic" maxlength="128" placeholder="Optional topic inside this project">
+      <div class="nf-hint">For a paired agent to read this, use the same project and topic it is allowed to access.</div>
+    </div>
+    <div class="nmeta" id="np-meta"></div>
+    <div id="np-connections-heading" style="font-size:10px;letter-spacing:1px;color:rgba(140,160,255,.45);margin-top:8px;margin-bottom:4px;">CONNECTIONS</div>
+    <div id="np-conns-list"></div>
+    <div class="pbtns">
+      <button id="np-open-source" type="button" hidden>OPEN IN HEXIGRID</button>
+    <button id="np-save">SAVE</button>
+      <button id="np-fire">FIRE</button>
+      <button id="np-del" style="color:#ff8888">DELETE</button>
+    </div>
+  </div>
+
+  <!-- ── Context preview panel — left side ── -->
+  <div id="ctx-panel" role="region" aria-labelledby="ctx-title">
+    <button id="ctx-close" type="button" aria-label="Close context preview">✕</button>
+    <h3 id="ctx-title">MAP CONTEXT PREVIEW</h3>
+    <p id="ctx-description">Preview text built from map-only notes. HexiGrid chat uses saved memories, skills, and rules from their existing stores; this preview is never sent automatically.</p>
+    <textarea id="ctx-output" aria-label="Map-authored context preview" readonly></textarea>
+    <div class="ctx-preview-footer">
+      <div id="ctx-tokens">No map-authored nodes to preview yet.</div>
+      <button id="ctx-copy" type="button" disabled>Copy preview</button>
+    </div>
+    <p id="ctx-copy-status" role="status" aria-live="polite"></p>
+  </div>
+
+  <!-- ── Confirm dialog ── -->
+  <div id="confirm-overlay">
+    <div id="confirm-box">
+      <p id="confirm-msg">CONFIRM?</p>
+      <div id="confirm-btns">
+        <button id="confirm-yes">CONFIRM</button>
+        <button id="confirm-no">CANCEL</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="hint">DRAG TO ROTATE &nbsp;·&nbsp; SCROLL TO ZOOM &nbsp;·&nbsp; CLICK NODE TO INSPECT</div>
+</div>
+
+<!-- Scripts — load order matters -->
+<script src="js/ti-geometry.js"></script>
+<script src="js/camera.js"></script>
+<script src="js/sph.js"></script>
+<script src="js/slime-render.js"></script>
+<script src="js/nodes.js"></script>
+<script src="js/renderer.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

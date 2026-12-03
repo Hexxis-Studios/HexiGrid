@@ -1,0 +1,7 @@
+[Plymouth Theme]
+Name=HexOS
+Description=HexOS graphical startup
+ModuleName=script
+[script]
+ImageDir=/usr/share/plymouth/themes/hexos
+ScriptFile=/usr/share/plymouth/themes/hexos/hexos.script

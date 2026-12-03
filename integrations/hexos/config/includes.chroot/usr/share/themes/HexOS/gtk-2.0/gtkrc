@@ -1,0 +1,10 @@
+include "/usr/share/themes/Adwaita-dark/gtk-2.0/gtkrc"
+
+style "hexos-files" {
+  base[NORMAL] = "#0b1827"
+  text[NORMAL] = "#e4f6ff"
+  base[SELECTED] = "#16495b"
+  text[SELECTED] = "#effbff"
+}
+widget_class "*GtkIconView*" style "hexos-files"
+widget_class "*GtkTreeView*" style "hexos-files"

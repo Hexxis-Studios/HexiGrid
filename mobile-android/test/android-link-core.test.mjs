@@ -1,0 +1,202 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
+import { AndroidAgentLinkHost, agentLinkDigest, stableAgentLinkJson } from '../android-link-core.js';
+
+const encoder = new TextEncoder();
+const context = 'hexigrid-agent-relay-v1';
+
+function toBase64url(bytes) {
+  return Buffer.from(bytes).toString('base64url');
+}
+
+async function keyFor(secretHash) {
+  const digest = await webcrypto.subtle.digest('SHA-256', encoder.encode(`${context}\n${secretHash}`));
+  return webcrypto.subtle.importKey('raw', digest, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+
+async function encrypt(secretHash, value) {
+  const iv = webcrypto.getRandomValues(new Uint8Array(12));
+  const sealed = new Uint8Array(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, await keyFor(secretHash), encoder.encode(JSON.stringify(value))));
+  return { v: 1, iv: toBase64url(iv), data: toBase64url(sealed.slice(0, -16)), tag: toBase64url(sealed.slice(-16)) };
+}
+
+async function decrypt(secretHash, envelope) {
+  const iv = Buffer.from(envelope.iv, 'base64url');
+  const data = Buffer.from(envelope.data, 'base64url');
+  const tag = Buffer.from(envelope.tag, 'base64url');
+  const sealed = Buffer.concat([data, tag]);
+  const plaintext = await webcrypto.subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 128 }, await keyFor(secretHash), sealed);
+  return JSON.parse(new TextDecoder().decode(plaintext));
+}
+
+async function signature(token, method, pathname, timestamp, nonce, body) {
+  const bodyHash = await agentLinkDigest(stableAgentLinkJson(body));
+  const key = await webcrypto.subtle.importKey('raw', encoder.encode(token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return toBase64url(await webcrypto.subtle.sign('HMAC', key, encoder.encode(`${method}\n${pathname}\n${timestamp}\n${nonce}\n${bodyHash}`)));
+}
+
+test('phone owner accepts one encrypted pair, signed heartbeat and revokes that exact Link', async () => {
+  const state = { agentLinkInvites: [], agentLinks: [] };
+  let saves = 0;
+  const host = new AndroidAgentLinkHost({
+    state,
+    saveState: async () => { saves += 1; },
+    now: () => Date.parse('2026-11-13T12:00:00.000Z'),
+    randomUUID: (() => { let value = 0; return () => `00000000-0000-4000-8000-${String(++value).padStart(12, '0')}`; })()
+  });
+  const { invite, invitationUrl } = await host.createInvite({
+    baseUrl: 'https://relay.example.test',
+    deviceId: 'device-00000000-0000-4000-8000-000000000001',
+    agentId: 'qa-agent',
+    ttlMs: 60_000,
+    requestedCapabilities: ['messages']
+  });
+  const invitation = new URL(invitationUrl);
+  const secret = new URLSearchParams(invitation.hash.slice(1)).get('secret');
+  const peerId = 'qa-peer-1';
+  const pairRequest = {
+    method: 'POST', pathname: '/agent-link/v1/pair', headers: { 'content-type': 'application/json' },
+    body: { inviteId: invite.id, secret, clientDeviceId: 'qa-device', identity: { name: 'QA agent', framework: 'test' }, capabilities: ['messages'] }
+  };
+  const pairEnvelope = await encrypt(state.agentLinkInvites[0].secretHash, pairRequest);
+  const [paired, duplicatePair] = await Promise.all([host.processRelayMessage({ peerId, channel: 'companion', payload: {
+    requestId: 'pair-1', phase: 'pair', inviteId: invite.id, envelope: pairEnvelope
+  } }), host.processRelayMessage({ peerId: 'second-peer', channel: 'companion', payload: {
+    requestId: 'pair-2', phase: 'pair', inviteId: invite.id, envelope: pairEnvelope
+  } })]);
+  assert.equal(paired.kind, 'reply');
+  const pairResponse = await decrypt(state.agentLinkInvites[0].secretHash, paired.message.payload.envelope);
+  assert.equal(pairResponse.status, 201);
+  assert.equal((await decrypt(state.agentLinkInvites[0].secretHash, duplicatePair.message.payload.envelope)).status, 401);
+  assert.equal(state.agentLinks.length, 1, 'a simultaneous invitation reuse cannot create another Link');
+  assert.deepEqual(pairResponse.body.connection.capabilities, ['messages', 'status']);
+  assert.equal(typeof pairResponse.body.token, 'string');
+  assert.equal('secretHash' in pairResponse.body.connection, false);
+  assert.equal(state.agentLinkInvites[0].usedAt, '2026-11-13T12:00:00.000Z');
+
+  const connection = state.agentLinks[0];
+  const body = { transport: 'outbound-https', clientDeviceId: 'qa-device', afterAudioSequence: 0, afterSpeakerSequence: 0 };
+  const timestamp = '2026-11-13T12:00:00.000Z';
+  const heartbeatRequest = {
+    method: 'POST', pathname: '/agent-link/v1/heartbeat', body,
+    headers: {
+      authorization: `Bearer ${pairResponse.body.token}`,
+      'x-hexigrid-timestamp': timestamp,
+      'x-hexigrid-nonce': 'qa-heartbeat-1',
+      'x-hexigrid-signature': await signature(pairResponse.body.token, 'POST', '/agent-link/v1/heartbeat', timestamp, 'qa-heartbeat-1', body)
+    }
+  };
+  const heartbeatEnvelope = await encrypt(connection.tokenHash, heartbeatRequest);
+  const [heartbeat, replayedByAnotherPeer] = await Promise.all([host.processRelayMessage({ peerId, channel: 'companion', payload: {
+    requestId: 'heartbeat-1', phase: 'link', inviteId: invite.id, connectionId: connection.id,
+    envelope: heartbeatEnvelope
+  } }), host.processRelayMessage({ peerId: 'untrusted-replay-peer', channel: 'companion', payload: {
+    requestId: 'heartbeat-replay-1', phase: 'link', inviteId: invite.id, connectionId: connection.id,
+    envelope: heartbeatEnvelope
+  } })]);
+  const heartbeatResponse = await decrypt(connection.tokenHash, heartbeat.message.payload.envelope);
+  assert.equal(heartbeatResponse.status, 200);
+  assert.equal(heartbeatResponse.body.ok, true);
+  assert.equal(connection.transport, 'https');
+  const queued = await host.queueMessage(connection.id, 'Hello from the owner');
+  const pollBody = { after: 0, waitMs: 0 };
+  const pollRequest = { method: 'POST', pathname: '/agent-link/v1/events/poll', body: pollBody, headers: {
+    authorization: `Bearer ${pairResponse.body.token}`, 'x-hexigrid-timestamp': timestamp, 'x-hexigrid-nonce': 'qa-poll-1',
+    'x-hexigrid-signature': await signature(pairResponse.body.token, 'POST', '/agent-link/v1/events/poll', timestamp, 'qa-poll-1', pollBody)
+  } };
+  const polled = await host.processRelayMessage({ peerId, channel: 'companion', payload: { requestId: 'poll-1', phase: 'link', inviteId: invite.id, connectionId: connection.id, envelope: await encrypt(connection.tokenHash, pollRequest) } });
+  const page = await decrypt(connection.tokenHash, polled.message.payload.envelope);
+  assert.equal(page.status, 200);
+  assert.equal(page.body.events[0].id, queued.id);
+  assert.equal(page.body.events[0].text, 'Hello from the owner');
+  const waitBody = { after: queued.sequence, waitMs: 1000 };
+  const waitRequest = { ...pollRequest, body: waitBody, headers: { ...pollRequest.headers, 'x-hexigrid-nonce': 'qa-poll-2', 'x-hexigrid-signature': await signature(pairResponse.body.token, 'POST', '/agent-link/v1/events/poll', timestamp, 'qa-poll-2', waitBody) } };
+  const waiting = host.processRelayMessage({ peerId, channel: 'companion', payload: { requestId: 'poll-2', phase: 'link', inviteId: invite.id, connectionId: connection.id, envelope: await encrypt(connection.tokenHash, waitRequest) } });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const next = await host.queueMessage(connection.id, 'Second message');
+  const awakened = await decrypt(connection.tokenHash, (await waiting).message.payload.envelope);
+  assert.equal(awakened.body.events[0].id, next.id);
+  assert.equal(awakened.body.timedOut, false);
+  const timeoutBody = { after: next.sequence, waitMs: 25 };
+  const timeoutRequest = { ...pollRequest, body: timeoutBody, headers: { ...pollRequest.headers, 'x-hexigrid-nonce': 'qa-poll-3', 'x-hexigrid-signature': await signature(pairResponse.body.token, 'POST', '/agent-link/v1/events/poll', timestamp, 'qa-poll-3', timeoutBody) } };
+  const timeoutResponse = await host.processRelayMessage({ peerId, channel: 'companion', payload: { requestId: 'poll-3', phase: 'link', inviteId: invite.id, connectionId: connection.id, envelope: await encrypt(connection.tokenHash, timeoutRequest) } });
+  assert.equal((await decrypt(connection.tokenHash, timeoutResponse.message.payload.envelope)).body.timedOut, true);
+  const replyBody = { clientMessageId: 'qa-reply-123', text: 'Hello from the agent' };
+  const sendReply = async (body, nonce) => {
+    const pathname = '/agent-link/v1/messages';
+    const request = { method: 'POST', pathname, body, headers: { authorization: `Bearer ${pairResponse.body.token}`, 'x-hexigrid-timestamp': timestamp, 'x-hexigrid-nonce': nonce, 'x-hexigrid-signature': await signature(pairResponse.body.token, 'POST', pathname, timestamp, nonce, body) } };
+    const result = await host.processRelayMessage({ peerId, channel: 'companion', payload: { requestId: nonce, phase: 'link', inviteId: invite.id, connectionId: connection.id, envelope: await encrypt(connection.tokenHash, request) } });
+    return decrypt(connection.tokenHash, result.message.payload.envelope);
+  };
+  assert.equal((await sendReply(replyBody, 'qa-send-1')).status, 201);
+  assert.equal((await sendReply(replyBody, 'qa-send-2')).body.duplicate, true);
+  assert.equal((await sendReply({ ...replyBody, text: 'Different' }, 'qa-send-3')).status, 409);
+  assert.equal(connection.messages.length, 1);
+  assert.equal(connection.messages[0].text, replyBody.text);
+  const replayResponse = await decrypt(connection.tokenHash, replayedByAnotherPeer.message.payload.envelope);
+  assert.equal(replayResponse.status, 401, 'the signed heartbeat nonce is single use');
+  assert.equal(host.peersByConnection.get(connection.id).has('untrusted-replay-peer'), false, 'unauthenticated peers cannot subscribe to later revoke notices');
+
+  const reopened = new AndroidAgentLinkHost({ state, saveState: async () => { saves += 1; }, now: () => Date.parse(timestamp) });
+  const resumedRequest = { ...heartbeatRequest, headers: { ...heartbeatRequest.headers,
+    'x-hexigrid-nonce': 'qa-heartbeat-2',
+    'x-hexigrid-signature': await signature(pairResponse.body.token, 'POST', '/agent-link/v1/heartbeat', timestamp, 'qa-heartbeat-2', body) } };
+  const resumed = await reopened.processRelayMessage({ peerId, channel: 'companion', payload: {
+    requestId: 'resumed', phase: 'link', inviteId: invite.id, connectionId: connection.id,
+    envelope: await encrypt(connection.tokenHash, resumedRequest)
+  } });
+  assert.equal((await decrypt(connection.tokenHash, resumed.message.payload.envelope)).status, 200);
+  const revoked = await reopened.revoke(connection.id);
+  assert.equal(revoked.connection.status, 'revoked');
+  assert.deepEqual(revoked.notifications, [{ peerId, message: { type: 'revoked', connectionId: connection.id } }]);
+  assert.equal(saves, 12);
+});
+
+test('phone owner rejects invalid relay origins and ignores encrypted traffic after revocation', async () => {
+  const state = { agentLinkInvites: [], agentLinks: [] };
+  const host = new AndroidAgentLinkHost({ state });
+  await assert.rejects(() => host.createInvite({ baseUrl: 'http://relay.example.test', deviceId: 'device-00000000-0000-4000-8000-000000000001' }), /HTTPS/);
+  await assert.rejects(() => host.createInvite({ baseUrl: 'https://relay.example.test/other', deviceId: 'device-00000000-0000-4000-8000-000000000001' }), /HTTPS/);
+  assert.deepEqual(await host.processRelayMessage({ peerId: 'p', channel: 'browser', payload: { requestId: 'x' } }), { kind: 'ignored' });
+});
+
+test('failed phone storage does not consume the invitation or leave a phantom Link', async () => {
+  const state = { agentLinkInvites: [], agentLinks: [] };
+  let failSave = false;
+  const host = new AndroidAgentLinkHost({ state, saveState: async () => { if (failSave) throw new Error('storage failure'); } });
+  const { invite, invitationUrl } = await host.createInvite({ baseUrl: 'https://relay.example.test', deviceId: 'device-00000000-0000-4000-8000-000000000001' });
+  const secret = new URLSearchParams(new URL(invitationUrl).hash.slice(1)).get('secret');
+  const envelope = await encrypt(state.agentLinkInvites[0].secretHash, { method: 'POST', pathname: '/agent-link/v1/pair', body: { inviteId: invite.id, secret } });
+  const message = { peerId: 'peer', channel: 'companion', payload: { requestId: 'pair', phase: 'pair', inviteId: invite.id, envelope } };
+  failSave = true;
+  const failed = await host.processRelayMessage(message);
+  assert.equal((await decrypt(state.agentLinkInvites[0].secretHash, failed.message.payload.envelope)).status, 503);
+  assert.equal(state.agentLinkInvites[0].usedAt, null);
+  assert.equal(state.agentLinks.length, 0);
+  failSave = false;
+  const retried = await host.processRelayMessage(message);
+  assert.equal((await decrypt(state.agentLinkInvites[0].secretHash, retried.message.payload.envelope)).status, 201);
+  assert.equal(state.agentLinks.length, 1);
+});
+
+test('failed protected storage leaves invitation and revocation retryable', async () => {
+  const priorInvite = { id: 'previous', expiresAt: new Date(Date.now() + 60000).toISOString() };
+  const connection = { id: 'link-existing', status: 'connected', revokedAt: null, nonces: ['used'], events: [], nextSequence: 1, identity: { voice: {} }, capabilities: ['messages'] };
+  const state = { agentLinkInvites: [priorInvite], agentLinks: [connection] };
+  let fail = true;
+  const host = new AndroidAgentLinkHost({ state, saveState: async () => { if (fail) throw new Error('storage unavailable'); } });
+  const options = { baseUrl: 'https://relay.example.test', deviceId: 'device-00000000-0000-4000-8000-000000000001' };
+  await assert.rejects(host.createInvite(options), /storage unavailable/);
+  assert.deepEqual(state.agentLinkInvites, [priorInvite]);
+  await assert.rejects(host.revoke(connection.id), /storage unavailable/);
+  assert.equal(connection.status, 'connected');
+  assert.equal(connection.revokedAt, null);
+  assert.deepEqual(connection.nonces, ['used']);
+  assert.deepEqual(connection.events, []);
+  assert.equal(connection.nextSequence, 1);
+  fail = false;
+  await host.createInvite(options);
+  assert.equal(state.agentLinkInvites.length, 2);
+  assert.equal((await host.revoke(connection.id)).connection.status, 'revoked');
+});

@@ -1,0 +1,193 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { readFile } from 'node:fs/promises';
+
+const source = await readFile(new URL('../public/live-call.js', import.meta.url), 'utf8');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('obsolete call replies cannot change the current status or transcript', async () => {
+  const agent = { id:'agent', name:'QA caller' };
+  const room = { id:'room', messages:[] };
+  const entries = [], statuses = [];
+  let failLate, finishCurrent;
+  let replyCount = 0;
+  const context = vm.createContext({
+    directCall:null, turnController:null, finishTurnVoice:null, pendingFrame:'', AbortController, crypto,
+    selectedAgent:() => agent, ensureRoom:async () => room, modelInfo:() => null, document:{querySelector:() => null},
+    window:{}, clearFrame() {}, addEntry:(role,text) => entries.push([role,text]), setStatus:text => statuses.push(text),
+    api:async (url, options) => {
+      if (url.endsWith('/messages/user')) {
+        return { room:{ ...room, messages:[...room.messages, { id:crypto.randomUUID(), role:'user', content:JSON.parse(options.body).content }] } };
+      }
+      return new Promise((resolve,reject) => {
+        if (++replyCount === 1) failLate = reject;
+        else finishCurrent = () => resolve({ room:{ ...room, messages:[...room.messages, { id:'reply', role:'agent', agentId:agent.id, content:'Current reply' }] } });
+      });
+    }
+  });
+  vm.runInContext(source.slice(source.indexOf('  async function sendToAgent('), source.indexOf('  function stopListening()')), context);
+  const first = context.sendToAgent('First');
+  await tick();
+  const second = context.sendToAgent('Second');
+  await tick();
+  failLate(new Error('Obsolete transport failure'));
+  await first;
+  assert.equal(statuses.at(-1),'QA caller is thinking…');
+  assert.deepEqual(entries,[['user','First'],['user','Second']]);
+  finishCurrent();
+  await second;
+  assert.deepEqual(entries.at(-1),['agent','Current reply']);
+  assert.equal(statuses.at(-1),'Ready');
+});
+
+test('Stop voice resumes the current direct call and keeps the written reply', async () => {
+  const agent = { id:'agent',name:'QA caller' };
+  const room = { id:'room', messages:[] };
+  const active = { agentId:agent.id, waiting:false, muted:false };
+  const entries = [], statuses = [];
+  let listening = 0, stops = 0, done;
+  const context = vm.createContext({
+    directCall:active, turnController:null, finishTurnVoice:null, pendingFrame:'', AbortController, crypto,
+    selectedAgent:() => agent, ensureRoom:async () => room, modelInfo:() => null,
+    document:{querySelector:() => null, visibilityState:'visible'},
+    window:{HexiGridLiveVoice:{speak:(_text,_agent,{onDone}) => { done=onDone; return true; }, stop:() => { stops++; }}},
+    stopListening() {}, renderCallDirectory() {}, startListening:() => { listening++; },
+    clearFrame() {}, addEntry:(role,text) => entries.push([role,text]), setStatus:text => statuses.push(text),
+    api:async url => ({room:{ ...room, messages:url.endsWith('/messages/user') ? [{id:'owner-one',role:'user',content:'Hello'}]
+      : [{ id:'reply', role:'agent', agentId:agent.id, content:'Keep this reply' }] }})
+  });
+  vm.runInContext(source.slice(source.indexOf('  async function sendToAgent('),source.indexOf('  function stopListening()')) +
+    source.slice(source.indexOf('  function stopReply()'),source.indexOf('  async function saveTranscript()')),context);
+  await context.sendToAgent('Hello');
+  assert.equal(active.waiting,true);
+  context.stopReply();
+  assert.equal(active.waiting,false);
+  assert.equal(listening,1);
+  assert.equal(stops,1);
+  done();
+  assert.equal(listening,1,'a late voice callback cannot resume dictation twice');
+  assert.deepEqual(entries,[['user','Hello'],['agent','Keep this reply']]);
+  assert.match(statuses.at(-1), /full text stays in the transcript/i);
+});
+
+test('one Calls save captures the selected lines and reports a partial save truthfully', async () => {
+  const old = { entryId:'old', role:'user', text:'Earlier call' };
+  const first = { entryId:'first', role:'user', text:'This call' };
+  const agent = { id:'agent', name:'QA caller' };
+  const room = { id:'room', name:'QA destination', agentIds:[agent.id] };
+  const contextSelection = { sessionId:'call-fixture', agentId:agent.id, roomId:room.id, previousEntries:new Set([old.entryId]) };
+  let fileReady;
+  let writeFails = true;
+  const calls = [], statuses = [];
+  const context = vm.createContext({
+    transcript:[old,first], transcriptSaving:false, savedTranscript:null, transcriptContext:contextSelection,
+    state:{ data:{agents:[agent], rooms:[room], liveTranscripts:[]} }, selectedAgent:() => ({name:'Other'}),
+    selectedRoom:() => null, renderTranscript() {}, renderSavedTranscripts() {}, notify() {},
+    setStatus:(text,error) => statuses.push([text,error]),
+    api:async (url, options) => {
+      calls.push([url,JSON.parse(options.body)]);
+      if (url.endsWith('/call-transcripts')) return new Promise(resolve => { fileReady = () => resolve({room}); });
+      if (writeFails) throw new Error('QA history unavailable');
+      return {transcript:{id:'saved'}};
+    }
+  });
+  vm.runInContext(source.slice(source.indexOf('  async function saveTranscript()'),source.indexOf('  async function deleteTranscript(')),context);
+  const saving = context.saveTranscript();
+  await context.saveTranscript();
+  assert.equal(calls.length,1);
+  const later = {entryId:'later',role:'agent',text:'Arrived after save'};
+  context.transcript = [old,first,later];
+  fileReady();
+  await saving;
+  assert.match(statuses.at(-1)[0], /Saved in Chat.*history could not be saved/i);
+  assert.deepEqual(calls[0][1].entries,[first]);
+  assert.deepEqual(calls[1][1].entries,[first]);
+  writeFails = false;
+  const retry = context.saveTranscript();
+  assert.equal(calls.at(-1)[1].sessionId,'call-fixture');
+  assert.deepEqual(calls.at(-1)[1].entries,[first,later]);
+  fileReady();
+  await retry;
+  assert.match(statuses.at(-1)[0], /saved in Chat and in saved call history/i);
+  await context.saveTranscript();
+  assert.equal(calls.length,4);
+});
+
+function fixture(mediaDevices) {
+  const nodes = new Map(), listeners = new Map();
+  const node = selector => {
+    if (selector === '.main-content') return null;
+    if (!nodes.has(selector)) nodes.set(selector, { textContent: '', hidden: true, disabled: false, value: '', classList: { toggle() {} }, removeAttribute(name) { delete this[name]; } });
+    return nodes.get(selector);
+  };
+  const window = { addEventListener() {} };
+  vm.runInNewContext(source, { window, document: { querySelector: node, addEventListener: (name, fn) => listeners.set(name, fn), createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,c3ludGhldGlj' }) },
+    navigator: { mediaDevices }, location: { search: '' }, URLSearchParams, setTimeout() {}, state: { data: {} } });
+  const click = action => listeners.get('click')({ target: { closest: selector => selector === '[data-live-action]' ? { dataset: { liveAction: action } } : null } });
+  const change = id => listeners.get('change')({ target: { matches: selectors => selectors.split(',').map(s => s.trim()).includes(`#${id}`) } });
+  return { node, click, change, window };
+}
+function stream() {
+  const tracks = ['audio', 'video'].map(kind => ({ kind, enabled: true, readyState: 'live', stopped: 0, stop() { this.stopped++; this.readyState = 'ended'; }, addEventListener() {} }));
+  return { tracks, getTracks: () => tracks, getAudioTracks: () => tracks.filter(t => t.kind === 'audio'), getVideoTracks: () => tracks.filter(t => t.kind === 'video') };
+}
+
+test('pending camera start is single-flight, stoppable and discards late granted tracks', async () => {
+  let grant, calls = 0;
+  const ui = fixture({ getUserMedia() { calls++; return new Promise(resolve => { grant = resolve; }); } });
+  ui.click('start-media'); ui.click('start-media');
+  assert.equal(calls, 1);
+  assert.match(ui.node('#liveStatus').textContent, /Requesting camera/);
+  assert.equal(ui.node('#liveStartMedia').disabled, true);
+  assert.equal(ui.node('#liveStopMedia').disabled, false);
+  ui.click('stop-media');
+  const late = stream(); grant(late); await tick();
+  assert.ok(late.tracks.every(t => t.stopped === 1));
+  assert.equal(ui.node('#liveLocalVideo').srcObject, null);
+  assert.equal(ui.node('#liveStatus').textContent, 'Ready');
+  assert.equal(ui.node('#liveStopMedia').disabled, true);
+});
+
+test('old camera rejection cannot overwrite a newer active preview', async () => {
+  let rejectOld; const current = stream(); let calls = 0;
+  const ui = fixture({ getUserMedia() { return ++calls === 1 ? new Promise((_, reject) => { rejectOld = reject; }) : Promise.resolve(current); } });
+  ui.click('start-media'); ui.click('stop-media'); ui.click('start-media'); await tick();
+  rejectOld(Object.assign(new Error('Old request denied'), { name: 'NotAllowedError' })); await tick();
+  assert.equal(ui.node('#liveLocalVideo').srcObject, current);
+  assert.equal(ui.node('#liveStatus').textContent, 'Camera and mic ready');
+  ui.click('mute'); assert.equal(current.tracks[0].enabled, false);
+  ui.click('camera'); assert.equal(current.tracks[1].enabled, false);
+  ui.click('stop-media'); assert.ok(current.tracks.every(t => t.stopped === 1));
+});
+
+test('pending screen selection is cancellable and late screen tracks are discarded', async () => {
+  let grant, calls = 0;
+  const ui = fixture({ getDisplayMedia() { calls++; return new Promise(resolve => { grant = resolve; }); } });
+  ui.click('screen'); ui.click('screen');
+  assert.equal(calls, 1);
+  assert.equal(ui.node('#liveStopMedia').disabled, false);
+  ui.click('stop-media');
+  const late = stream(); grant(late); await tick();
+  assert.ok(late.tracks.every(t => t.stopped === 1));
+  assert.equal(ui.node('#liveScreenVideo').srcObject, null);
+  assert.equal(ui.node('#liveStatus').textContent, 'Ready');
+});
+
+test('privacy standing exposes staged frames, automatic sharing and disabled camera boundaries', async () => {
+  const current = stream(), next = stream(); let captures = 0;
+  const ui = fixture({ getUserMedia: async () => ++captures === 1 ? current : next });
+  ui.click('start-media'); await tick();
+  Object.assign(ui.node('#liveLocalVideo'), { readyState: 2, videoWidth: 320, videoHeight: 240 });
+  assert.equal(ui.node('#livePrivacyBadge').textContent, 'PRIVATE PREVIEW');
+  ui.click('capture-frame'); assert.equal(ui.node('#livePrivacyBadge').textContent, 'FRAME ATTACHED');
+  ui.click('stop-media'); assert.match(ui.node('#liveSupportHint').textContent, /even if the preview is off/);
+  ui.click('clear-frame'); assert.equal(ui.node('#livePrivacyBadge').textContent, 'PRIVATE PREVIEW');
+  ui.node('#liveAutoFrame').checked = true; ui.change('liveAutoFrame');
+  assert.equal(ui.node('#livePrivacyBadge').textContent, 'FRAMES ON SEND');
+  ui.change('liveAgentSelect'); assert.equal(ui.node('#liveAutoFrame').checked, false);
+  ui.click('start-media'); await tick(); ui.click('camera');
+  assert.equal(next.getVideoTracks()[0].readyState, 'live'); assert.equal(next.getVideoTracks()[0].enabled, false);
+  assert.equal(ui.window.HexiGridLiveCall.frameFromPreview(), '');
+  ui.click('capture-frame'); assert.equal(ui.node('#liveFramePreview').src, undefined);
+});

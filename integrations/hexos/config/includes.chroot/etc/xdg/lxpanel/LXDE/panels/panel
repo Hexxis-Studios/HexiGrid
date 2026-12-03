@@ -1,0 +1,50 @@
+Global {
+ edge=bottom
+ align=center
+ widthtype=percent
+ width=90
+ height=42
+ tintcolor=#101924
+ transparent=1
+ alpha=235
+ setdocktype=1
+ setpartialstrut=1
+ usefontcolor=1
+ fontcolor=#ceeff7
+ background=0
+}
+Plugin {
+ type=menu
+ Config {
+  name=HexOS
+  system {
+  }
+ }
+}
+Plugin {
+ type=launchbar
+ Config {
+  Button {
+   id=pcmanfm.desktop
+  }
+  Button {
+   id=pcmanfm-desktop-pref.desktop
+  }
+  Button {
+   id=lxtask.desktop
+  }
+ }
+}
+Plugin {
+ type=taskbar
+ expand=1
+}
+Plugin {
+ type=tray
+}
+Plugin {
+ type=dclock
+ Config {
+  ClockFmt=%H:%M
+ }
+}

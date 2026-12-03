@@ -1,0 +1,4 @@
+[Desktop Entry]
+Name=HexOS
+Exec=/opt/hexos/hexos-greeter.py
+Type=Application

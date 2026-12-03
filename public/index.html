@@ -1,0 +1,2198 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#090b10" />
+    <meta
+      name="description"
+      content="A private workspace for people and their AI agents."
+    />
+    <link
+      rel="alternate"
+      type="application/json"
+      href="/api/agent-interface"
+      title="HexiGrid agent interface manifest"
+    />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link
+      rel="apple-touch-icon"
+      sizes="180x180"
+      href="/apple-touch-icon-180.png"
+    />
+    <title>HexiGrid</title>
+    <link rel="stylesheet" href="/themes.css" />
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/identity.css" />
+    <link rel="stylesheet" href="/brand-motion.css" />
+    <link rel="stylesheet" href="/interactions.css" />
+    <link rel="stylesheet" href="/boot-layer.css" />
+    <link rel="stylesheet" href="/boot-loader.css" />
+    <link rel="stylesheet" href="/dimensions.css" />
+    <link rel="stylesheet" href="/live-communication.css" />
+    <link rel="stylesheet" href="/incoming-voice-call.css" />
+    <link rel="stylesheet" href="/hexispace-embed.css" />
+    <script src="/hexispace-embed-mode.js"></script>
+    <script src="/pwa-connection.js"></script>
+    <script src="/boot-loader.js" defer></script>
+  </head>
+  <body class="booting">
+    <div
+      id="bootLoader"
+      class="boot-loader"
+      role="status"
+      aria-live="polite"
+      aria-label="Preparing your HexiGrid workspace"
+      aria-busy="true"
+    >
+      <div class="boot-card" aria-hidden="true">
+        <svg class="boot-signal" viewBox="0 0 64 64" focusable="false">
+          <path d="M12 32h15l8-14 9 14h8M35 18v28h15" />
+          <circle cx="12" cy="32" r="3.5" />
+          <circle cx="35" cy="18" r="3.5" />
+          <circle cx="35" cy="46" r="3.5" />
+          <circle cx="52" cy="32" r="3.5" />
+          <circle cx="50" cy="46" r="3.5" />
+        </svg>
+        <div class="boot-copy">
+          <strong class="boot-brand">HexiGrid</strong>
+          <span class="boot-label">Opening your workspace</span>
+        </div>
+        <span class="boot-progress"><span></span></span>
+      </div>
+      <span class="sr-only">Opening your HexiGrid workspace.</span>
+    </div>
+    <div class="ambient-grid" aria-hidden="true"></div>
+    <header class="mobile-header">
+      <button
+        class="mobile-menu"
+        data-action="toggle-mobile-nav"
+        aria-label="Open navigation"
+        aria-controls="workspaceNavigation"
+        aria-expanded="false"
+      >
+        <span data-icon="menu"></span>
+      </button>
+      <div class="brand-lockup">
+        <div class="brand-mark mini-core" aria-hidden="true">
+          <img src="/brand-icosahedron.svg" alt="" />
+        </div>
+        <strong>HexiGrid</strong>
+      </div>
+      <button
+        class="mobile-help"
+        data-view-target="guide"
+        aria-label="Open guide"
+      >
+        <span data-icon="help"></span>
+      </button>
+    </header>
+    <button
+      class="nav-scrim"
+      data-action="close-mobile-nav"
+      aria-label="Close navigation"
+      tabindex="-1"
+    ></button>
+    <div class="app-shell">
+      <aside class="sidebar" id="workspaceNavigation" aria-label="Workspace navigation">
+        <button class="sidebar-close" data-action="close-mobile-nav" aria-label="Close navigation"><span data-icon="close" aria-hidden="true"></span></button>
+        <div class="sidebar-heading">
+        <div class="brand-lockup">
+          <div class="brand-mark" aria-hidden="true">
+            <img src="/brand-icosahedron.svg" alt="" />
+          </div>
+          <div>
+            <div class="brand-name">HexiGrid</div>
+          </div>
+        </div>
+        <button class="icon-button sidebar-collapse-toggle" id="sidebarCollapseToggle" type="button" data-action="toggle-sidebar-collapse" aria-controls="workspaceNavigation" aria-label="Collapse navigation" aria-expanded="true" title="Collapse navigation"><span data-icon="menu" aria-hidden="true"></span></button>
+        </div>
+        <button class="connection-pill" type="button" data-view="providers" aria-label="Open AI connections to choose a model">
+          <span class="connection-icon" data-icon="models" aria-hidden="true"></span>
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span id="localStatus">AI connections</span>
+        </button>
+        <nav class="primary-nav" aria-label="Primary navigation">
+          <button class="nav-item" data-view="overview">
+            <span class="nav-icon" data-icon="dashboard"></span><span class="nav-label">Dashboard</span>
+          </button>
+          <button class="nav-item active" data-view="room">
+            <span class="nav-icon" data-icon="chat"></span><span class="nav-label">Chat</span>
+          </button>
+          <button class="nav-item" data-view="agents">
+            <span class="nav-icon" data-icon="agents"></span><span class="nav-label">Agents</span>
+            <span class="nav-count" id="agentCountNav">0</span>
+          </button>
+          <button class="nav-item" data-view="tasks">
+            <span class="nav-icon" data-icon="tasks"></span><span class="nav-label">Tasks</span>
+          </button>
+          <button class="nav-item" data-view="memory">
+            <span class="nav-icon" data-icon="memory"></span><span class="nav-label">Memory</span>
+          </button>
+          <button class="nav-item" data-view="usage">
+            <span class="nav-icon" data-icon="usage"></span><span class="nav-label">Usage</span>
+          </button>
+          <button class="nav-item" data-view="live">
+            <span class="nav-icon" data-icon="call"></span><span class="nav-label">Calls</span>
+          </button>
+          <button class="nav-item" data-view="workspace">
+            <span class="nav-icon" data-icon="workspace"></span><span class="nav-label">Workspace</span>
+          </button>
+          <button class="nav-item" data-view="activity">
+            <span class="nav-icon" data-icon="activity"></span><span class="nav-label">Activity</span>
+          </button>
+          <button class="nav-item" data-view="settings">
+            <span class="nav-icon" data-icon="settings"></span><span class="nav-label">Settings</span>
+          </button>
+        </nav>
+        <div class="sidebar-footer sidebar-utilities" role="group" aria-label="Workspace controls">
+          <button class="icon-button" type="button" data-action="open-workspace-search" aria-label="Search workspace" title="Search workspace · Ctrl+K"><span data-icon="search" aria-hidden="true"></span></button>
+          <button class="icon-button" type="button" id="refreshBtn" title="Refresh current view" aria-label="Refresh current view"><span data-icon="refresh" aria-hidden="true"></span></button>
+          <button class="avatar-button" type="button" data-view-target="settings" title="Owner settings" aria-label="Owner settings" id="ownerAvatar">O</button>
+        </div>
+      </aside>
+
+      <main class="main-content">
+        <button type="button" id="ownerBrowserRestore" class="secondary-button" hidden>Restore HexOS Browser</button>
+        <h1 id="viewTitle" class="sr-only">Chat</h1>
+        <dialog id="chatOwnerEditor" aria-labelledby="ownerProfileHeading">
+          <button class="ghost-button" type="button" data-action="close-owner-editor" aria-label="Close profile editor"><span data-icon="close" aria-hidden="true"></span></button>
+        </dialog>
+        <div id="toast" class="toast" role="status"></div>
+        <div id="deviceNotice" class="device-notice hidden">
+          <strong>Phone mode</strong><span id="deviceNoticeText"></span
+          ><button data-action="dismiss-device-notice" aria-label="Dismiss">
+            <span data-icon="close" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <section id="view-memory" class="view">
+          <div class="page-intro"><div><h2>Agent memory</h2></div></div>
+          <div class="panel hidden" id="memoryLearningPausedNotice" role="region" aria-labelledby="memoryLearningPausedTitle">
+            <div class="memory-review-heading"><div><div class="eyebrow">LEARNING STATUS</div><h3 id="memoryLearningPausedTitle">Automatic learning is paused</h3><p id="memoryLearningPausedReason"></p><p id="memoryLearningPausedMessage" role="status" aria-live="polite"></p></div><button class="secondary-button" id="memoryLearningResume" data-action="resume-memory-learning" type="button">Resume automatic learning</button></div>
+          </div>
+          <div class="panel" id="humanMemoryRecall">
+            <div class="memory-review-heading"><div><h3>Saved memories</h3><p>Search facts and notes saved for the selected agent.</p></div><div class="memory-review-actions"><button class="secondary-button hidden" id="memoryRecallCreateNote" type="button" hidden>Add note</button><button class="secondary-button" type="button" data-view-target="neural">View Neural Map</button><button class="text-button" id="memoryRecallOpenSkills" type="button" data-view-target="skills">Browse skills</button><button class="text-button" id="memoryRecallRefresh" type="button">Refresh memory</button></div></div>
+            <div class="memory-recall-controls">
+              <label>Store<select id="memoryRecallStore" aria-label="Memory store"><option value="facts" selected>Agent memories</option><option value="notes">Your notes</option><option value="skills" hidden>Learned skills</option></select></label>
+              <label>Agent<select id="memoryRecallAgent" aria-label="Memory agent"></select></label>
+              <label><span id="memoryRecallQueryLabel">Search memory</span><input id="memoryRecallQuery" type="search" maxlength="500" placeholder="Find a fact, category or condition"></label>
+            </div>
+            <details class="memory-filter-group">
+              <summary>More filters <span id="memoryFilterSummary">Detail, standing, category and scope</span></summary>
+              <div class="memory-recall-controls memory-advanced-controls" id="memoryAdvancedControls">
+              <label>Detail<select id="memoryRecallDepth" aria-label="Recall detail"><option value="0">Current facts</option><option value="1">Facts + revision history</option><option value="2">Facts + history + evidence</option></select></label>
+              <label>Standing<select id="memoryRecallStanding" aria-label="Note standing"><option value="current">Active + conditional</option><option value="all">All standings</option><option value="active">Active</option><option value="conditional">Conditional</option><option value="superseded">Superseded</option><option value="disputed">Disputed</option><option value="rejected">Rejected</option><option value="historical">Historical</option></select></label>
+              </div>
+            <details class="memory-recall-history" id="memoryTimelineFilters">
+              <summary>Timeline · filter by recorded date</summary>
+              <p>Filter facts and mistakes by the date HexiGrid recorded them, or browse the full timeline. This does not change their factual validity dates or standing.</p>
+              <div class="memory-timeline-controls">
+                <label>Recorded from<input id="memoryTimelineFrom" type="date"></label>
+                <label>Recorded through<input id="memoryTimelineTo" type="date"></label>
+                <label>Order<select id="memoryTimelineOrder"><option value="timeline-newest">Newest first</option><option value="timeline-oldest">Oldest first</option><option value="id">Default order</option></select></label>
+              </div>
+              <div class="memory-recall-actions"><button class="secondary-button" id="memoryTimelineApply" type="button">Apply timeline</button><button class="text-button" id="memoryTimelineClear" type="button">Clear date range</button></div>
+            </details>
+            </details>
+            <p class="panel-copy" id="memoryRecallStoreHelp">Agent memories are facts your agent has retained, including project-specific lessons. Your notes are the notes you added for it.</p>
+            <details class="memory-tools-group">
+              <summary>Memory tools <span>Preview, checks and restore points</span></summary>
+            <details class="memory-recall-history" id="memoryTurnContextPanel">
+              <summary>Preview an agent’s retrieved context</summary>
+              <p>Enter a sample message to preview retrieved dated-memory facts and relevant past-mistake warnings. Retrieval may use local embeddings; the sample is not sent to a chat provider. This does not include profile instructions or the full owner-notes store.</p>
+              <div class="memory-context-preview-form">
+                <label for="memoryTurnContextPrompt">Sample message<textarea id="memoryTurnContextPrompt" rows="3" maxlength="4096" placeholder="What should this agent remember about the current project?"></textarea></label>
+                <button class="secondary-button" id="memoryTurnContextRun" type="button">Preview retrieved context</button>
+              </div>
+              <p id="memoryTurnContextStatus" role="status" aria-live="polite"></p>
+              <pre id="memoryTurnContextOutput" class="memory-context-preview" hidden></pre>
+            </details>
+            <details class="memory-recall-history" id="memoryRetrievalLatencyPanel">
+              <summary>Retrieval speed</summary>
+              <p>Owner-local timing samples for completed agent memory reads. Only durations and counts are stored; queries and memory text are not included. Opening this panel does not run a retrieval.</p>
+              <button class="secondary-button" id="memoryRetrievalLatencyRefresh" type="button">Load 30-day summary</button>
+              <p id="memoryRetrievalLatencyStatus" role="status" aria-live="polite">No timing summary loaded.</p>
+            </details>
+            <details class="memory-recall-history"><summary>Memory check</summary><p id="memoryHealthStatus" role="status" aria-live="polite">Checks saved facts and notes without changing them.</p><button class="secondary-button" id="memoryHealthCheck" type="button">Check memories</button><button class="secondary-button hidden" id="memoryHealthMore" type="button">Check next page</button><div id="memoryHealthIssues"></div></details>
+            <details id="memoryRollbackPanel" class="memory-rollback-panel">
+              <summary>Save or restore memory</summary>
+              <p>Save a restore point before a major change. Restoring adds revisions to history; rejected or permanently deleted facts do not return.</p>
+              <div class="memory-rollback-save"><label for="memoryRollbackLabel">Checkpoint name<input id="memoryRollbackLabel" maxlength="80" placeholder="Optional, e.g. Before project cleanup"></label><button class="secondary-button" id="memoryRollbackCreate" type="button">Save checkpoint</button></div>
+              <p id="memoryRollbackStatus" role="status" aria-live="polite">Choose an agent to see saved checkpoints.</p>
+              <div id="memoryRollbackList" class="memory-recall-list"></div>
+            </details>
+            </details>
+            <div class="memory-recall-meta"><p id="memoryRecallStatus" role="status" aria-live="polite"></p><button class="secondary-button hidden" id="memoryRecallCreateSkill" type="button">Create skill</button><button class="secondary-button hidden" id="memoryRecallSkillTemplates" type="button">Start from template</button><button class="secondary-button hidden" id="memoryRecallImportSkills" type="button">Import skills</button><button class="text-button" id="memoryRecallProfile" type="button">Open agent profile ↗</button></div>
+            <div id="memoryRecallList" class="memory-recall-list"></div>
+            <section class="panel hidden" id="skillQuarantineReview" aria-labelledby="skillQuarantineReviewTitle">
+              <div class="memory-review-heading"><div><div class="eyebrow">OWNER REVIEW</div><h3 id="skillQuarantineReviewTitle">Pending skill drafts</h3><p>Risky agent-submitted drafts are held out of active skills. You can reject a draft with a reason; this review does not activate or apply it.</p></div></div>
+              <p id="skillQuarantineStatus" role="status" aria-live="polite"></p>
+              <div id="skillQuarantineList" class="memory-recall-list"></div>
+            </section>
+            <button class="secondary-button hidden" id="memoryRecallMore" type="button">Show more notes</button>
+          </div>
+          <div class="panel" id="humanMemoryReview">
+            <div class="memory-review-heading"><div><h3>Pending proposals <span id="memoryReviewCount"></span></h3><p>Ordinary proposals can be saved as unverified memory. Quarantined candidates stay excluded and cannot be approved.</p></div><button class="secondary-button" id="memoryReviewRefresh" type="button">Refresh</button></div>
+            <p id="memoryReviewStatus" role="status" aria-live="polite"></p>
+            <div id="memoryReviewList"></div>
+          </div>
+          <div class="panel" id="humanMemorySharing"></div>
+        </section>
+        <section id="view-skills" class="view">
+          <div class="page-intro"><div><h2>Agent skills</h2></div></div>
+        </section>
+        <section id="view-rules" class="view workspace-view">
+          <div class="panel agent-rules-panel">
+            <div class="section-heading"><h2>Rules</h2><button type="button" class="secondary-button" id="editSelectedAgentRules">Edit rules</button></div>
+            <label>Agent<select id="rulesAgent" aria-label="Agent for rules"></select></label>
+            <div class="agent-rules-content" id="selectedAgentRules"></div>
+          </div>
+        </section>
+        <section id="view-goals" class="view workspace-view"></section>
+        <section id="view-overview" class="view">
+          <div class="command-strip" id="overviewCommand">
+            <div class="command-main">
+              <div class="hero-kicker">CURRENT GOAL</div>
+              <h2 id="activeGoalTitle">No active goal</h2>
+              <p id="activeGoalMeta">
+                Save an outcome, then create a bounded task to work toward it.
+              </p>
+            </div>
+            <div class="command-actions">
+              <button class="secondary-button" id="overviewGoalSetup" data-view-target="goals" hidden>
+                Set a goal</button
+              ><button class="secondary-button" id="overviewGoalTask" data-task-from-goal hidden>
+                Create task from goal</button
+              ><button class="primary-button" data-action="focus-composer">
+                Open shared chat <span>↗</span>
+              </button>
+            </div>
+          </div>
+          <div class="metric-grid">
+            <button class="metric-card dashboard-metric" type="button" data-view-target="agents">
+              <div class="metric-label">AGENTS READY</div>
+              <div class="metric-value" id="metricConnected">0</div>
+              <div class="metric-meta" id="metricAgentsMeta">Add your first agent</div>
+            </button>
+            <button class="metric-card dashboard-metric" data-view-target="tasks">
+              <div class="metric-label">ACTIVE WORK</div>
+              <div class="metric-value" id="overviewRunningTasks">0</div>
+              <div class="metric-meta" id="overviewTaskMeta">0 scheduled · 0 awaiting approval · 0 paused</div>
+            </button>
+            <button class="metric-card dashboard-metric" data-view-target="room">
+              <div class="metric-label">CONVERSATIONS</div>
+              <div class="metric-value" id="metricRooms">0</div>
+              <div class="metric-meta" id="overviewConversationsMeta">Start a conversation</div>
+            </button>
+            <button class="metric-card dashboard-metric" data-view-target="usage">
+              <div class="metric-label">AI USAGE · 7 DAYS</div>
+              <div class="metric-value compact" id="overviewUsage">0</div>
+              <div class="metric-meta" id="overviewUsageMeta">Recorded tokens · local accounting</div>
+            </button>
+          </div>
+          <div class="home-status-strip" aria-label="Workspace status">
+            <button data-view-target="providers"><span>Model routes</span><strong id="overviewModels">0</strong></button>
+            <button data-view-target="providers"><span>Provider checks</span><strong id="metricProviderChecks">None</strong></button>
+            <button data-view-target="settings"><span>Backup</span><strong id="syncMetric">Off</strong></button>
+            <button class="ghost-button" data-view-target="activity">Recent activity ↗</button>
+          </div>
+          <div class="home-dashboard-layout">
+            <div class="home-dashboard-main">
+              <section class="panel home-recent-chats" aria-labelledby="overviewRecentChatsTitle">
+                <div class="panel-heading">
+                  <div><div class="eyebrow">CONVERSATIONS</div><h3 id="overviewRecentChatsTitle">Continue where you left off</h3></div>
+                  <button class="ghost-button" type="button" data-view-target="room">View chats ↗</button>
+                </div>
+                <div id="overviewRecentChats" class="home-recent-chat-list" aria-label="Recent chats"></div>
+              </section>
+              <section class="panel home-live-work" aria-labelledby="overviewLiveWorkTitle">
+                <div class="panel-heading">
+                  <div><div class="eyebrow">AUTOMATION</div><h3 id="overviewLiveWorkTitle">Active work</h3></div>
+                  <button class="ghost-button" type="button" data-view-target="tasks">View all tasks ↗</button>
+                </div>
+                <div id="overviewLiveWork" class="home-live-work-list" aria-live="polite"></div>
+              </section>
+              <section class="home-team-section" aria-labelledby="overviewAgentsTitle">
+                <div class="section-heading">
+                  <div><div class="eyebrow">YOUR TEAM</div><h3 id="overviewAgentsTitle">Agents</h3></div>
+                  <button class="ghost-button" id="overviewAgentsManage" data-view-target="agents">Manage agents ↗</button>
+                </div>
+                <div class="agent-grid" id="overviewAgents"></div>
+              </section>
+              <section class="panel posture-panel" aria-labelledby="homePolicyTitle">
+                <div class="eyebrow">CURRENT SETTINGS</div>
+                <h3 id="homePolicyTitle">Work boundaries</h3>
+                <div class="posture-row"><span>Work mode</span><strong id="postureMode">Converse</strong></div>
+                <div class="posture-row"><span>Approval level</span><strong id="postureApproval">Approve for me</strong></div>
+                <div class="posture-row"><span>Subagents</span><strong id="postureSubagents">Up to 4</strong></div>
+                <button class="secondary-button full-button" data-view-target="access">Review permissions</button>
+              </section>
+            </div>
+            <aside class="home-dashboard-side" aria-label="Workspace updates and quick actions">
+              <section class="panel activity-panel" aria-labelledby="homeActivityTitle">
+                <div class="panel-heading">
+                  <div><div class="eyebrow">ACTIVITY</div><h3 id="homeActivityTitle">Recent actions</h3></div>
+                  <button class="ghost-button" data-view-target="activity">View all ↗</button>
+                </div>
+                <div id="activityList" class="activity-list"></div>
+              </section>
+              <section class="panel home-shortcuts" aria-labelledby="homeShortcutsTitle">
+                <div class="section-heading"><div><div class="eyebrow">QUICK ACTIONS</div><h2 id="homeShortcutsTitle">What would you like to do?</h2></div></div>
+                <div class="home-shortcut-grid">
+                  <button data-action="focus-composer"><span class="shortcut-icon" data-icon="chat" aria-hidden="true"></span><strong>Chat with your agents</strong><span>Open your shared conversations.</span></button>
+                  <button data-action="open-connect-agent"><span class="shortcut-icon" data-icon="agents" aria-hidden="true"></span><strong>Add an agent</strong><span>Connect an account or create a local agent.</span></button>
+                  <button data-action="open-computer-access"><span class="shortcut-icon" data-icon="shield" aria-hidden="true"></span><strong>Computer access</strong><span>Manage the Door, permissions and live controls.</span></button>
+                  <button data-view-target="memory"><span class="shortcut-icon" data-icon="memory" aria-hidden="true"></span><strong>Review memory</strong><span>Recall facts, track learning and review suggestions.</span></button>
+                  <button data-view-target="workspace"><span class="shortcut-icon" data-icon="workspace" aria-hidden="true"></span><strong>Open your workspace</strong><span>Browse and work with local project files.</span></button>
+                  <button data-view-target="tasks"><span class="shortcut-icon" data-icon="tasks" aria-hidden="true"></span><strong>Set up a task</strong><span>Create one-time or scheduled agent work.</span></button>
+                </div>
+              </section>
+            </aside>
+          </div>
+        </section>
+
+        <section id="view-neural" class="view workspace-view">
+          <div class="neural-map-shell"><iframe id="neuralMapFrame" title="HexiGrid Neural Map" data-src="/neural-map-core/index.html" loading="lazy"></iframe></div>
+          <div class="neural-map-info">
+            <div class="neural-map-status-row">
+              <p id="neuralMapStatus" class="neural-map-status" role="status" data-state="loading">Loading saved records…</p>
+              <button id="neuralMapRetry" class="text-button" type="button" hidden>Retry sources</button>
+            </div>
+            <details id="neuralMapSourceDetails" class="neural-map-source-details">
+              <summary>Source coverage</summary>
+              <p id="neuralMapSourceDetailsText">Loading saved records…</p>
+            </details>
+          </div>
+        </section>
+
+        <section id="view-activity" class="view">
+          <div class="page-intro">
+            <div>
+              <div class="eyebrow">LIVE ACTIVITY</div>
+              <h2>What your agents are doing</h2>
+            </div>
+            <span class="status-badge"
+              ><span class="pulse-dot"></span> TRACKING LOCALLY</span
+            >
+          </div>
+          <details class="panel"><summary>Codex deliveries <span id="ownerCodexDeliveryCount"></span></summary><div id="ownerCodexDeliveries"></div></details>
+          <div class="activity-toolbar panel">
+            <div class="search-box">
+              <span data-icon="search"></span
+              ><input id="activitySearch" placeholder="Search activity or receipt ID" aria-label="Search activity" />
+            </div>
+            <select
+              id="activityFilter"
+              class="large-select"
+              aria-label="Filter activity"
+            >
+              <option value="all">Everything</option>
+              <option value="agent">Agents</option>
+              <option value="chat">Chat</option>
+              <option value="workspace">Files and tools</option>
+              <option value="computer">Computer access</option>
+              <option value="policy">Permissions</option>
+              <option value="model">Models</option>
+              <option value="assistant">Assistant</option>
+            </select>
+            <select id="activityOutcome" class="large-select" aria-label="Filter outcome">
+              <option value="all">All outcomes</option>
+              <option value="attention">Needs attention</option>
+              <option value="in_progress">Pending or running</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="recorded">Activity notes</option>
+            </select>
+          </div>
+          <div class="activity-board">
+            <details class="panel activity-explainer">
+              <summary>About action receipts</summary>
+              <p>
+                Every important action should show who did it, what was
+                attempted, which permission allowed it, and whether it worked.
+              </p>
+              <div class="receipt-key">
+                <span><i class="receipt-dot allow"></i>Completed</span
+                ><span><i class="receipt-dot ask"></i>Needs approval</span
+                ><span><i class="receipt-dot deny"></i>Blocked or failed</span>
+              </div>
+              <button class="secondary-button" data-view-target="access">Review permissions</button>
+            </details>
+            <div class="activity-stream panel">
+              <div class="panel-heading">
+                <div>
+                  <div class="eyebrow">TIMELINE</div>
+                  <h3>Action receipts</h3>
+                </div>
+                <span id="activityResultCount" class="filter-note" role="status" tabindex="-1"></span>
+              </div>
+              <div id="activityTimeline" class="activity-timeline"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-agents" class="view">
+          <div class="page-intro">
+            <div>
+              <div class="eyebrow">AGENT PROFILES</div>
+              <h2>Agents</h2>
+            </div>
+            <button class="primary-button" data-action="open-connect-agent">
+              + Connect or create
+            </button>
+            <a class="secondary-button" href="/agent-interface.html">Open agent workbench</a>
+          </div>
+          <details class="panel agent-profile-import">
+            <summary>Import or restore an agent</summary>
+            <div class="agent-profile-import-body">
+              <p class="panel-copy">Ask an agent to create <strong>HEXIGRID-AGENT-RECORD.md</strong>. Upload it to create a local profile; the source agent stays unchanged and unconnected.</p>
+              <div class="module-actions">
+                <button class="primary-button" id="continuityPromptCopy" type="button">Copy record prompt</button>
+                <button class="secondary-button" id="continuityMarkdownImport" type="button">Upload agent record</button>
+                <input id="continuityMarkdownFiles" type="file" accept="text/markdown,text/plain,.md,.markdown,.txt" multiple hidden>
+                <button class="secondary-button" id="continuityPackageImport" type="button">Restore encrypted backup</button>
+                <input id="continuityPackageFile" type="file" accept="application/json,.json" hidden>
+                <button class="text-button" data-action="open-guide-topic" data-guide="agentRecord" type="button">Simple steps</button>
+              </div>
+              <p id="agentProfileImportFeedback" role="status" class="form-feedback" aria-live="polite"></p>
+            </div>
+          </details>
+          <details id="agentContinuityPanel" class="panel agent-profile-continuity" hidden>
+            <summary>Continuity history</summary>
+            <div id="agentContinuityRecords" class="connection-stack"></div>
+          </details>
+          <div class="filter-row">
+            <div class="search-box">
+              <span data-icon="search"></span
+              ><input
+                id="agentSearch"
+                aria-label="Search agents, specialties, or accounts"
+                placeholder="Search agents, specialties, or accounts"
+              />
+            </div>
+            <select id="agentSourceFilter" class="large-select agent-roster-select" aria-label="Filter agents by source">
+              <option value="all">All sources</option>
+              <option value="agent-link">Agent Link</option>
+              <option value="ilands">iLands</option>
+              <option value="local">Local</option>
+            </select>
+            <select id="agentStatusFilter" class="large-select agent-roster-select" aria-label="Filter agents by readiness">
+              <option value="all">All statuses</option>
+              <option value="ready">Ready</option>
+              <option value="waiting">Waiting</option>
+              <option value="attention">Needs attention</option>
+            </select>
+            <select id="agentSort" class="large-select agent-roster-select" aria-label="Sort agents">
+              <option value="team">Team order</option>
+              <option value="name">Name</option>
+              <option value="source">Source</option>
+              <option value="attention">Attention first</option>
+            </select>
+            <span class="filter-note" id="agentRosterCount" aria-live="polite"></span>
+          </div>
+          <div class="agent-list" id="agentsList"></div>
+        </section>
+
+        <section id="view-usage" class="view">
+          <div class="page-intro">
+            <div>
+              <div class="eyebrow">MODEL TELEMETRY</div>
+              <h2>AI usage</h2>
+            </div>
+            <span class="status-badge">LOCAL METRICS</span>
+          </div>
+          <div class="usage-controls panel">
+            <div class="segmented" id="usagePeriods">
+              <button data-usage-period="day">24 hours</button
+              ><button data-usage-period="week" class="active">7 days</button
+              ><button data-usage-period="month">30 days</button>
+            </div>
+            <select
+              id="usageAgentFilter"
+              class="large-select"
+              aria-label="Filter usage by agent"
+            >
+              <option value="all">All agents</option>
+            </select>
+          </div>
+          <details class="panel usage-budget-editor">
+            <summary>Set a 7-day token budget</summary>
+            <p id="usageBudgetPlatformNotice" class="muted" hidden>This budget and its usage counts are saved in your encrypted browser workspace. Other devices and providers have separate usage.</p>
+            <p class="muted">Once recorded usage reaches this target, HexiGrid stops new model replies for this workspace, including browser models. A reply already running or concurrent requests can cross the target. Counts may be estimated; this is not a spending cap. Realtime provider sessions, media generation and background memory learning are separate. Provider quotas and purchased credits stay separate.</p>
+            <form id="usageBudgetForm">
+              <label for="usageBudgetInput">Tokens per 7 days</label>
+              <input id="usageBudgetInput" type="number" min="1" max="1000000000" step="1" placeholder="No budget configured" />
+              <div class="form-actions">
+                <button type="submit" class="primary-button">Save budget</button>
+                <button type="submit" name="budgetAction" value="clear" class="secondary-button" formnovalidate>Disable budget</button>
+                <button type="button" id="usageBudgetReload" class="ghost-button">Reload budget</button>
+              </div>
+              <p id="usageBudgetStatus" class="muted" role="status"></p>
+            </form>
+          </details>
+          <div class="usage-metrics">
+            <article class="metric-card"><div class="metric-label">7-DAY TOKEN BUDGET</div><div class="metric-meta" id="usageBudgetFeedback">No 7-day token budget configured</div></article>
+            <article class="metric-card">
+              <div class="metric-label">TOTAL TOKENS</div>
+              <div class="metric-value compact" id="usageTotal">0</div>
+              <div class="metric-meta">
+                Estimated unless provider reports exact counts
+              </div>
+            </article>
+            <article class="metric-card">
+              <div class="metric-label">INPUT</div>
+              <div class="metric-value compact" id="usageInput">0</div>
+              <div class="metric-meta">Prompts and conversation context</div>
+            </article>
+            <article class="metric-card">
+              <div class="metric-label">OUTPUT</div>
+              <div class="metric-value compact" id="usageOutput">0</div>
+              <div class="metric-meta">Agent replies</div>
+            </article>
+          </div>
+          <div class="usage-insights">
+          <div class="panel usage-chart-panel">
+            <div class="panel-heading">
+              <div>
+                <div class="eyebrow">USAGE OVER TIME</div>
+                <h3 id="usageChartTitle">Last 7 days</h3>
+              </div>
+              <div id="usageLegend" class="usage-legend"></div>
+            </div>
+            <div
+              id="usageChart"
+              class="usage-chart"
+              role="group"
+              aria-label="Token usage by rolling interval"
+              aria-describedby="usageChartDetail"
+            ></div>
+            <p id="usageChartDetail" class="usage-chart-detail" role="status">Scroll horizontally across longer ranges. Tap or focus a bar to see its exact token count and local interval.</p>
+          </div>
+          <div class="panel usage-agent-panel">
+            <div class="panel-heading">
+              <div>
+                <div class="eyebrow">BY AGENT</div>
+                <h3>Who used the models</h3>
+              </div>
+            </div>
+            <div id="usageAgentBreakdown" class="usage-breakdown"></div>
+          </div>
+          </div>
+        </section>
+
+        <section id="view-room" class="view active-view">
+          <div class="page-intro room-intro">
+            <div>
+              <div class="eyebrow">CONVERSATIONS</div>
+              <h2>Chats</h2>
+            </div>
+            <button class="secondary-button" data-action="new-room">
+              + New chat
+            </button>
+          </div>
+          <div class="room-layout">
+            <div class="room-sidebar" id="chatListPanel">
+              <div class="room-sidebar-head">
+                <span class="room-sidebar-label"><span>CHATS</span><span id="roomListCount" class="room-list-count" aria-live="polite">0</span></span>
+                <button class="secondary-button room-create-button" data-action="new-room" aria-label="New chat"><span aria-hidden="true">+</span><span>New chat</span></button>
+              </div>
+              <details class="room-search">
+                <summary>Find a chat</summary>
+                <div class="room-search-content">
+                  <label class="room-search-type"><span>Show</span><select id="roomTypeFilter" aria-label="Filter chats by type"><option value="conversations" selected>Conversations</option><option value="direct">Direct chats</option><option value="groups">Group chats</option><option value="calls">Call transcripts</option><option value="all">All chats</option></select></label>
+                  <input id="roomSearch" type="search" aria-label="Search chats by name or agent" placeholder="Chat or agent name" autocomplete="off">
+                  <p id="roomSearchResult" role="status"></p>
+                </div>
+              </details>
+              <div id="roomList"></div>
+              <details id="archivedRooms"><summary>Archived chats <span id="archivedRoomCount">0</span></summary><div id="archivedRoomList"></div></details>
+            </div>
+            <div class="chat-panel">
+              <div class="chat-head">
+                <button type="button" class="ghost-button room-list-back" data-action="show-room-list" aria-label="Back to chats"><span data-icon="back" aria-hidden="true"></span><span>Chats</span></button>
+                <div class="room-title-content">
+                  <button type="button" id="chatListToggle" class="ghost-button" data-action="toggle-chat-list" aria-controls="chatListPanel" aria-expanded="true" aria-label="Collapse chat list" title="Collapse chat list"><span aria-hidden="true"></span></button>
+                  <div id="roomAvatarStack" class="room-avatar-stack"></div>
+                  <div>
+                  <h3 id="roomTitle">Command room</h3>
+                  <span id="roomDescription"
+                    >Local multi-agent conversation</span
+                  >
+                  </div>
+                </div>
+                <div class="chat-head-actions">
+                  <button type="button" class="ghost-button room-context-toggle" data-action="toggle-room-context" aria-controls="roomContext" aria-expanded="false">Info</button>
+                  <details id="roomActions" class="room-actions-menu"><summary aria-label="Conversation options" title="Conversation options">•••</summary>
+                  <div class="room-menu-items">
+                  <button type="button" class="ghost-button" id="roomMessageSelectionToggle" data-action="toggle-message-selection" aria-pressed="false" disabled>Select messages</button>
+                  <button class="ghost-button" data-action="rename-room">
+                    Edit
+                  </button>
+                  <button type="button" class="ghost-button" id="roomMemoryProjectButton" data-action="change-room-memory-project" hidden>Memory project</button>
+                  <button class="ghost-button" data-action="archive-room">Archive</button>
+                  </div></details>
+                  <button type="button" id="chatBrowserToggle" class="ghost-button" aria-label="Chat browser" title="Chat browser" aria-controls="chatBrowserPanel" aria-expanded="false"><span data-icon="browser" aria-hidden="true"></span></button>
+                </div>
+              </div>
+              <details class="participant-row" id="roomResponders">
+                <summary><span>Responders</span><strong id="roomResponderSummary">+ Add agents</strong></summary>
+                <p class="responder-intro">Choose one agent for a direct chat, or add more to make a project group. You can change members any time.</p>
+                <div id="participantChips" class="participant-chips"></div>
+                <details class="responder-help"><summary>How replies work</summary><p>Local agents use their selected model. Paired agents receive the conversation through Link and reply from their own app. Check or cancel a queued request from its message.</p></details>
+              </details>
+              <section id="messageSelectionToolbar" class="message-selection-toolbar" aria-label="Organize selected messages" hidden>
+                <div class="message-selection-summary"><strong id="messageSelectionCount" aria-live="polite">0 / 100 selected</strong><span id="messageSelectionHint" role="status" aria-live="polite">Select up to 100 saved messages. Copy keeps them here; move removes them.</span></div>
+                <label class="message-selection-destination">Move to
+                  <span class="message-selection-destination-controls"><input type="search" id="messageMoveSearch" aria-label="Filter destination chats" placeholder="Filter chats…" autocomplete="off"><select id="messageMoveDestination" aria-label="Destination conversation"><option value="">Choose a conversation</option></select></span>
+                </label>
+                <div class="message-selection-actions">
+                  <button type="button" class="secondary-button" data-action="fork-selected-messages" disabled>Copy to new chat</button>
+                  <button type="button" class="secondary-button" data-action="move-selected-new-chat" disabled>Move to new chat</button>
+                  <button type="button" class="secondary-button" data-action="move-selected-messages" disabled>Move to selected chat</button>
+                </div>
+              </section>
+              <div id="messageList" class="message-list"></div>
+              <button id="messageJumpLatest" class="message-jump-latest" type="button" data-action="jump-to-latest" aria-live="polite" hidden>New messages ↓</button>
+              <form id="chatForm" class="composer">
+                <textarea
+                  id="chatInput"
+                  rows="2"
+                  aria-label="Message selected responders"
+                  placeholder="Message the selected agents…"
+                ></textarea>
+                <p id="composerHint" role="status"></p>
+                <div class="composer-foot">
+                  <details id="chatActions" class="composer-actions-menu">
+                    <summary aria-label="Chat actions" title="Chat actions"><span class="composer-plus" aria-hidden="true"></span></summary>
+                    <div class="composer-menu-items">
+                      <label class="composer-work-mode">Work mode<select id="chatWorkModeSelect" aria-label="Chat work mode"></select></label>
+                      <button type="button" data-action="manage-room-members">Manage responders</button>
+                      <button type="button" data-view-target="workspace">Find files in Workspace</button>
+                      <button type="button" data-task-from-chat>Draft a task</button>
+                    </div>
+                  </details>
+                  <details id="chatApprovals" class="composer-actions-menu">
+                    <summary title="Change workspace approval level"><span id="chatApprovalLabel">Approvals</span></summary>
+                    <fieldset id="chatApprovalChoices" class="composer-menu-items"><legend class="sr-only">Workspace approval level</legend></fieldset>
+                  </details>
+
+                  <button class="secondary-button composer-add-responders" type="button" id="chatAddResponders" data-action="manage-room-members" aria-controls="roomResponders" hidden><span aria-hidden="true">+</span> Add agents</button><button class="secondary-button" data-action="stop-chat" type="button" id="chatStop" hidden>Stop reply</button><div class="room-resume-controls" id="roomResumeControls" hidden><select id="chatResumeChoice" aria-label="Choose how to resume this chat reply"><option value="continue">Continue without the uncertain reply</option><option value="retry" hidden>Retry uncertain agent (may repeat request)</option></select><button class="secondary-button" type="button" id="chatResumeButton" data-action="resume-room-reply">Resume reply</button></div><button class="primary-button" type="submit">
+                    Send message <span>↗</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+            <aside id="roomContext" class="room-context" aria-label="Room context">
+              <button type="button" class="secondary-button room-context-close" data-action="close-room-context">Close room info</button>
+              <section class="room-context-card" aria-labelledby="roomActivityTitle">
+                <h4 id="roomActivityTitle"><span class="context-pulse" aria-hidden="true"></span>Activity</h4>
+                <div id="roomActivity" class="room-activity-list"><p class="room-context-empty">Room activity will appear here.</p></div>
+              </section>
+              <section class="room-context-card" aria-labelledby="roomMembersTitle">
+                <h4 id="roomMembersTitle">Members <span id="roomMemberCount">0</span><button type="button" class="room-context-manage" data-action="manage-room-members">Manage</button></h4>
+                <div id="roomMembers" class="room-member-list"><p class="room-context-empty">No members yet.</p></div>
+              </section>
+            </aside>
+            <section id="chatBrowserPanel" class="panel chat-browser-panel" aria-label="Chat browser" hidden>
+              <header class="dimension-toolbar">
+                <strong>HexOS Browser</strong>
+                <div class="dimension-actions">
+                  <button type="button" id="chatBrowserArtifact" class="ghost-button" title="Show artifact" aria-label="Show artifact" hidden><span data-icon="layers" aria-hidden="true"></span></button>
+                  <button type="button" id="chatBrowserMinimize" class="ghost-button" title="Minimize chat browser" aria-label="Minimize chat browser">−</button>
+                  <button type="button" id="chatBrowserFullscreen" class="ghost-button" title="Full screen" aria-label="Full screen" aria-pressed="false">⛶</button>
+                  <button type="button" id="chatBrowserClose" class="ghost-button" title="Close chat browser" aria-label="Close chat browser"><span data-icon="close" aria-hidden="true"></span></button>
+                </div>
+              </header>
+              <div id="chatBrowserOutlet" class="hexos-browser-outlet"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="view-communication" class="view">
+          <div class="page-intro">
+            <div>
+              <div class="eyebrow">GLOBAL COMMUNICATION STYLE</div>
+              <h2>How agents talk</h2>
+            </div>
+            <span class="safe-badge">EASY TO CHANGE</span>
+          </div>
+          <div class="communication-layout">
+            <div class="panel communication-editor">
+              <label class="toggle-row"
+                ><span
+                  ><strong>Use this style guide</strong
+                  ><small>Each agent can opt out in its profile.</small></span
+                ><input id="communicationEnabled" type="checkbox" /></label
+              ><label class="editor-label"
+                >General guidance<textarea
+                  id="communicationInstructions"
+                  rows="11"
+                  placeholder="Describe how you want agents to speak…"
+                ></textarea>
+              </label>
+              <div class="examples-head">
+                <div>
+                  <h3>Examples</h3>
+                  <p>
+                    Examples teach the feel you want. They are not scripted
+                    replies.
+                  </p>
+                </div>
+                <button
+                  class="secondary-button"
+                  data-action="add-communication-example"
+                >
+                  + Add example
+                </button>
+              </div>
+              <div id="communicationExamples" class="example-list"></div>
+              <div class="form-actions">
+                <button class="ghost-button" data-action="reset-communication">
+                  Restore defaults</button
+                ><button
+                  class="primary-button"
+                  data-action="save-communication"
+                  disabled
+                >
+                  Save communication style
+                </button>
+              </div>
+            </div>
+            <div class="panel preview-card">
+              <div class="eyebrow">TRY IT</div>
+              <h3>Preview the tone</h3>
+              <p class="panel-copy">
+                Test the draft before saving it. The preview uses your currently
+                selected model.
+              </p>
+              <label class="editor-label"
+                >Example message<textarea
+                  id="communicationPreviewInput"
+                  rows="5"
+                >
+Are you able to help me connect this account?</textarea
+                ></label
+              ><button
+                class="secondary-button full-button"
+                data-action="preview-communication"
+              >
+                Generate preview
+              </button>
+              <div id="communicationPreviewOutput" class="preview-output">
+                Your preview will appear here.
+              </div>
+              <div class="precedence-note">
+                <strong>What wins if rules conflict?</strong>
+                <p>
+                  Safety and permissions → connected agent’s identity and rules → agent
+                  instructions → this communication style.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-models" class="view">
+          <div class="page-intro">
+            <div>
+              <div class="eyebrow">AI MODEL ROUTING</div>
+              <h2>Available models</h2>
+              <button type="button" class="text-button" data-view-target="providers">Manage AI connections</button>
+            </div>
+            <button class="secondary-button" data-action="refresh-models">
+              Refresh list
+            </button>
+          </div>
+          <div class="panel default-model-panel">
+            <div>
+              <div class="eyebrow">ASSISTANT MODEL</div>
+              <h3>HexiGrid assistant model</h3>
+              <p class="panel-copy">Choose a connected model for Ask HexiGrid. Each agent uses the model selected in its profile.</p>
+            </div>
+            <div class="model-controls">
+              <label
+                >Models to allow<select id="modelPolicySelect">
+                  <option value="free-only">Only models marked no-cost</option>
+                  <option value="all-models">All connected models</option>
+                </select></label
+              ><label
+                >Assistant model<select
+                  id="defaultModelSelect"
+                  class="large-select"
+                ></select
+                ></label>
+            </div>
+          </div>
+          <details class="panel model-catalog-panel">
+            <summary>Live catalog <span id="modelCatalogCount"></span></summary>
+            <label class="model-catalog-search">Search models<input id="modelCatalogSearch" type="search" placeholder="Search by name or provider" autocomplete="off"></label>
+            <div id="modelCatalog" class="model-grid"></div>
+          </details>
+          <div class="panel agent-model-panel">
+            <div class="panel-heading">
+              <div>
+                <div class="eyebrow">PER-AGENT CHOICE</div>
+                <h3>Assign models</h3>
+              </div>
+            </div>
+            <div id="agentModelList" class="agent-model-list"></div>
+          </div>
+        </section>
+
+        <section id="view-dimensions" class="view workspace-view">
+          <aside class="panel dimension-library" aria-label="Dimension projects">
+            <div class="panel-heading">
+              <div class="dimension-heading"><span data-icon="layers" aria-hidden="true"></span><div><h2>Project library</h2><p>Open the pages and apps your agents build in chat.</p></div></div>
+            </div>
+            <nav class="dimension-tree" aria-label="Dimension folders"></nav>
+          </aside>
+        </section>
+        <section id="view-workspace" class="view workspace-view">
+          <nav class="workspace-mobile-tabs" id="workspaceMobileTabs" aria-label="Workspace panels" role="group">
+            <button type="button" data-workspace-pane="files" aria-pressed="false"><span data-icon="folder" aria-hidden="true"></span><span>Files</span></button>
+            <button type="button" data-workspace-pane="editor" aria-pressed="true"><span data-icon="file" aria-hidden="true"></span><span>Editor</span></button>
+            <button type="button" data-workspace-pane="terminal" aria-pressed="false"><span data-icon="terminal" aria-hidden="true"></span><span>Terminal</span></button>
+          </nav>
+          <div class="workspace-layout" data-active-pane="editor">
+            <aside class="panel file-panel" data-workspace-pane="files">
+              <div class="file-panel-head">
+                <div>
+                  <div class="eyebrow">FILES</div>
+                  <nav id="workspaceFolder" class="workspace-folder-path" aria-label="Workspace folder path"><span aria-current="page">/</span></nav>
+                  <small id="workspaceFolderSummary" class="workspace-folder-summary" aria-live="polite">Loading folder contents…</small>
+                </div>
+                <button
+                  class="mini-button"
+                  data-action="workspace-up"
+                  title="Parent folder"
+                  aria-label="Parent folder"
+                >
+                  ↑
+                </button>
+              </div>
+              <form id="workspaceSearchForm" class="workspace-search-form">
+                <label for="workspaceSearchQuery">Search project files</label>
+                <div><input id="workspaceSearchQuery" type="search" maxlength="120" placeholder="Find text in files" autocomplete="off"><button class="secondary-button" type="submit">Search</button></div>
+                <p id="workspaceSearchStatus" role="status" aria-live="polite">Searches readable text, PDF, Word, PowerPoint, and Excel files locally. Results cite lines, PDF pages, document paragraphs, or spreadsheet rows.</p>
+                <button class="text-button" id="workspaceSearchClear" type="button" hidden>Clear search</button>
+              </form>
+              <div id="workspaceFiles" class="workspace-files"></div>
+            </aside>
+            <div class="panel editor-panel" data-workspace-pane="editor">
+              <div class="editor-toolbar">
+                <label
+                  >File path<input
+                    id="workspacePathInput"
+                    value="/Welcome.md" /></label
+                ><button class="secondary-button" data-action="reload-workspace-file">Reload file</button><button
+                  class="primary-button"
+                  data-action="save-workspace-file"
+                  disabled
+                >
+                  Save
+                </button>
+              </div>
+              <p id="workspaceDraftStatus" class="workspace-draft-status" role="status" aria-live="polite">Open a file or enter a new path</p>
+              <textarea
+                id="workspaceEditor"
+                spellcheck="false"
+                aria-label="File editor"
+              ></textarea>
+            </div>
+            <div class="panel terminal-panel" data-workspace-pane="terminal">
+              <div class="terminal-head">
+                <div>
+                  <div class="eyebrow">SAFE TERMINAL</div>
+                  <h3>Workspace commands</h3>
+                </div>
+                <span id="terminalMode">Uses active permissions</span>
+              </div>
+              <pre id="terminalOutput">
+HexiGrid safe terminal. Type help to see available commands.</pre
+              >
+              <form id="terminalForm" class="terminal-form">
+                <span>›</span
+                ><input
+                  id="terminalInput"
+                  aria-label="Workspace command"
+                  autocomplete="off"
+                  placeholder="help"
+                /><button class="secondary-button" type="submit">Run</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-games" class="view workspace-view">
+          <section class="panel games-library" aria-labelledby="gamesLibraryHeading">
+            <div class="media-library-heading"><div><h2 id="gamesLibraryHeading">Games</h2><p id="gamesDeviceNote">Use the HexiGrid desktop app to add game files, choose emulators, and play.</p></div></div>
+            <form class="vm-form" id="gamesAddForm" hidden>
+              <label>System<select id="gamesAddSystem" required></select></label>
+              <label>Title (optional)<input id="gamesAddTitle" type="text" maxlength="180" autocomplete="off"></label>
+              <button type="submit" class="primary-button">Choose game file</button>
+            </form>
+            <p id="gamesStatus" class="media-status" role="status"></p>
+            <div class="game-row-actions"><button id="gamesRetry" class="secondary-button" type="button" hidden>Retry library</button></div>
+            <div id="gamesLibraryRows" class="media-library-list" aria-label="Local games"></div>
+            <details class="entertainment-transfer" id="gamesImport" hidden>
+              <summary>Import from HexOS</summary>
+              <p>Copy your game list from a HexOS library export. Attach your original files and choose an emulator on this device before you play.</p>
+              <button type="button" class="secondary-button" id="gamesImportChoose">Choose library export</button>
+              <input type="file" id="gamesImportFile" accept=".json,application/json" hidden>
+            </details>
+          </section>
+          <section class="panel games-library" aria-labelledby="gamesSetupHeading">
+            <h3 id="gamesSetupHeading">Supported systems</h3>
+            <p id="gamesSetupInstructions" hidden>Choose an installed emulator for each system you play. For RetroArch, choose the executable first, then select its core.</p>
+            <ul id="gamesSupportedSystems" class="game-system-list" aria-label="Supported game systems"></ul>
+            <div id="gamesEngineRows" class="games-engine-list"></div>
+            <details class="entertainment-transfer">
+            <summary>Get game software</summary>
+            <p>Use the official installers. Games, firmware, BIOS files, and emulator cores are supplied by you.</p>
+            <div class="vm-action-row">
+              <a href="https://www.retroarch.com/?page=platforms" target="_blank" rel="noopener noreferrer">RetroArch downloads</a>
+              <a href="https://store.steampowered.com/about/" target="_blank" rel="noopener noreferrer">Get Steam</a>
+              <a href="https://store.steampowered.com/remoteplay" target="_blank" rel="noopener noreferrer">Set up Steam Link</a>
+            </div>
+            </details>
+          </section>
+        </section>
+        <section id="view-steamos" class="view workspace-view">
+          <section id="steamOsPanel" class="panel games-library" aria-labelledby="steamOsHeading">
+            <h2 id="steamOsHeading">SteamOS</h2>
+            <p id="steamOsHostStatus" role="status">Checking VM support…</p>
+            <p>Import a bootable SteamOS QCOW2 made for a virtual machine. SteamOS VM compatibility is experimental.</p>
+            <a href="https://help.steampowered.com/en/faqs/view/65B4-2AA3-5F37-4227" target="_blank" rel="noopener noreferrer">SteamOS installation and repair for compatible hardware</a>
+            <div class="vm-form" id="steamOsImportControls" hidden>
+              <label>SteamOS image <input id="steamOsImageFile" type="file" accept=".qcow2" hidden /></label>
+              <button id="importSteamOs" class="primary-button" type="button">Import SteamOS image</button>
+            </div>
+            <p id="steamOsVmStatus" class="vm-flow-note" role="status" hidden></p>
+            <ul id="steamOsGuestLibrary" class="vm-list" aria-label="SteamOS virtual machines"></ul>
+            <div id="steamOsScreenOutlet"></div>
+          </section>
+        </section>
+        <section id="view-media" class="view workspace-view">
+          <section class="panel media-library-panel" aria-labelledby="localMediaHeading">
+            <div class="media-library-heading">
+              <div><h2 id="localMediaHeading">Media</h2><p id="hostMediaStorage" class="media-storage-note">Checking local storage…</p></div>
+              <div class="media-add-actions">
+                <button id="hostMediaAddFiles" class="secondary-button" type="button">Add files</button>
+                <button id="hostMediaAddLink" class="secondary-button" type="button">Add supported link</button>
+                <input id="hostMediaFile" type="file" accept="audio/*,video/*,.mp3,.wav,.ogg,.oga,.opus,.m4a,.aac,.flac,.mp4,.webm,.m4v,.mov,.ogv" multiple hidden>
+                <input id="hostMediaCoverFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+              </div>
+            </div>
+            <p id="hostMediaStatus" class="media-status" role="status" aria-live="polite"></p>
+            <button id="hostMediaRetry" class="secondary-button" type="button" hidden>Retry library</button>
+            <div id="hostMediaPlayer" class="host-media-player" aria-live="polite"></div>
+            <details class="media-audio-settings" id="hostMediaSettings">
+              <summary>Audio settings</summary>
+              <div class="media-settings-body">
+                <p class="media-settings-note">EQ, bass, stereo and dynamics processing apply to local audio files. Remote media keeps playback at its original source when cross-origin rules do not allow audio processing.</p>
+                <div class="media-settings-topline">
+                  <label>EQ preset<select id="hostMediaEqPreset"><option value="flat">Flat</option><option value="bass">Bass Boost</option><option value="vocal">Vocal</option><option value="electronic">Electronic</option><option value="rock">Rock</option><option value="custom">Custom</option></select></label>
+                  <label class="media-toggle"><input id="hostMediaCompressor" type="checkbox"> Dynamics compressor</label>
+                  <label class="media-toggle"><input id="hostMediaPitch" type="checkbox" checked> Preserve pitch when changing speed</label>
+                  <label class="media-range-setting">Bass boost <output id="hostMediaBassValue">0 dB</output><input id="hostMediaBass" type="range" min="0" max="12" step="1" value="0" aria-label="Bass boost"></label>
+                  <label class="media-range-setting">Stereo balance <output id="hostMediaPanValue">Center</output><input id="hostMediaPan" type="range" min="-1" max="1" step="0.05" value="0" aria-label="Stereo balance"></label>
+                  <label class="media-range-setting">Preamp <output id="hostMediaPreampValue">0 dB</output><input id="hostMediaPreamp" type="range" min="-24" max="12" step="1" value="0" aria-label="Audio preamp"></label>
+                </div>
+                <div id="hostMediaEqBands" class="media-eq-bands" aria-label="Ten band graphic equalizer"></div>
+              </div>
+            </details>
+            <div class="media-library-tools">
+              <label class="media-filter">Filter library<input id="hostMediaFilter" type="search" placeholder="Search titles, artists, albums" autocomplete="off"></label>
+              <label>Show<select id="hostMediaCollection"><option value="library">Library</option><option value="trash">Recently removed</option></select></label>
+              <label>Type<select id="hostMediaType"><option value="all">All media</option><option value="audio">Audio</option><option value="video">Video</option></select></label>
+              <label>Sort<select id="hostMediaSort"><option value="recent">Recently added</option><option value="title">Title</option><option value="artist">Artist</option></select></label>
+            </div>
+            <form id="hostMediaLinkForm" class="media-link-form" hidden>
+              <label>Direct HTTPS media link or YouTube, Vimeo, or Spotify page<input id="hostMediaLinkUrl" type="url" inputmode="url" placeholder="https://…" autocomplete="url" required></label>
+              <label>Library title<input id="hostMediaLinkTitle" type="text" maxlength="180" placeholder="Optional title"></label>
+              <div><button id="hostMediaLinkCancel" class="secondary-button" type="button">Cancel</button><button class="primary-button" type="submit">Add link</button></div>
+            </form>
+            <div id="hostMediaLibrary" class="media-library-list" aria-label="Media library"></div>
+            <details class="entertainment-transfer">
+              <summary>Import from HexOS</summary>
+              <p>Export your library from HexOS Settings. Import the export here, then attach the original files you want to play.</p>
+              <button type="button" class="secondary-button" id="hostMediaImport">Choose library export</button>
+              <input type="file" id="hostMediaImportFile" accept=".json,application/json" hidden>
+              <input type="file" id="hostMediaRelinkFile" accept="audio/*,video/*,.mp3,.wav,.ogg,.oga,.opus,.m4a,.aac,.flac,.mp4,.webm,.m4v,.mov,.ogv" hidden>
+            </details>
+          </section>
+        </section>
+        <section id="view-browser" class="view" aria-label="HexOS Browser">
+          <header class="dimension-toolbar">
+            <strong>HexOS Browser</strong>
+            <div class="dimension-actions">
+              <button type="button" id="ownerBrowserMinimize" class="ghost-button" title="Minimize browser" aria-label="Minimize browser">−</button>
+              <button type="button" id="ownerBrowserFullscreen" class="ghost-button" title="Full screen" aria-label="Full screen" aria-pressed="false">⛶</button>
+              <button type="button" id="ownerBrowserClose" class="ghost-button" title="Close browser" aria-label="Close browser"><span data-icon="close" aria-hidden="true"></span></button>
+            </div>
+          </header>
+          <div id="embeddedBrowserOutlet" class="hexos-browser-outlet"></div>
+        </section>
+        <section id="view-virtual-computer" class="view">
+          <div class="page-intro">
+            <div>
+              <div class="eyebrow">WORKSPACE EXTENSION</div>
+              <h2>HexOS</h2>
+            </div>
+          </div>
+          <section class="panel vm-integration-panel" aria-labelledby="vmIntegrationHeading">
+            <div class="vm-integration-mark"><span data-icon="vm" aria-hidden="true"></span></div>
+            <div class="vm-integration-copy">
+              <div class="vm-integration-status"><span class="vm-integration-status-dot" aria-hidden="true"></span><span id="vmHostStatus" role="status">Checking this host…</span></div>
+              <h3 id="vmIntegrationHeading">Your shared virtual machine</h3>
+              <p>HexOS runs on the device hosting this workspace.</p>
+                <dl class="vm-integration-details">
+                <div><dt>Shared access</dt><dd>Designed for you and agents with permission</dd></div>
+                <div><dt>Host-aware resources</dt><dd>CPU, memory, and storage controls use this host’s current hardware and available capacity</dd></div>
+                <div><dt>Guest internet</dt><dd>Uses NAT through this PC’s existing connection. HexiGrid does not change the host’s Wi-Fi, VPN, or network settings.</dd></div>
+              </dl>
+              <div class="vm-action-row">
+                <button id="startHexos" class="primary-button" type="button" hidden>Start HexOS on this PC</button>
+                <button id="openHexos" class="primary-button" type="button" hidden>Open HexOS in HexiGrid</button>
+                <button id="stopHexos" class="secondary-button" type="button" hidden>Shut down HexOS</button>
+              </div>
+              <p id="vmActionStatus" class="vm-flow-note" role="status" hidden></p>
+              <details class="vm-resource-settings" id="hexosResourceSettings">
+                <summary>Configure HexOS resources</summary>
+                <form id="hexosResourceForm" class="vm-resource-form" data-vm-config="hexos">
+                  <div class="vm-resource-control">
+                    <label for="hexosCpuCount">Virtual processors <output data-resource-value="cpuCount">2 vCPU</output></label>
+                    <div class="vm-resource-input-row"><input type="range" data-resource-range="cpuCount" min="1" max="2" step="1" aria-label="Virtual processor allocation" /><input id="hexosCpuCount" name="cpuCount" type="number" min="1" max="2" step="1" required /></div>
+                    <small data-resource-hint="cpuCount">Checking host CPU capacity…</small>
+                  </div>
+                  <div class="vm-resource-control">
+                    <label for="hexosMemoryGiB">Memory (fixed) <output data-resource-value="memoryGiB">2 GiB</output></label>
+                    <div class="vm-resource-input-row"><input type="range" data-resource-range="memoryGiB" min="0.5" max="2" step="0.5" aria-label="VM memory allocation" /><input id="hexosMemoryGiB" name="memoryGiB" type="number" min="0.5" max="2" step="0.5" required /></div>
+                    <small data-resource-hint="memoryGiB">Checking available host memory…</small>
+                  </div>
+                  <div class="vm-resource-control">
+                    <label for="hexosDiskGiB">Virtual disk maximum <output data-resource-value="diskGiB">4 GiB</output></label>
+                    <div class="vm-resource-input-row"><input type="range" data-resource-range="diskGiB" min="4" max="4" step="1" aria-label="Virtual disk capacity" /><input id="hexosDiskGiB" name="diskGiB" type="number" min="4" max="4" step="1" required /></div>
+                    <small data-resource-hint="diskGiB">Checking available host storage…</small>
+                  </div>
+                  <button class="secondary-button" type="submit">Save resources</button>
+                </form>
+                <p class="vm-resource-note">Changes apply after the next start. RAM stays assigned while the VM runs. HexOS uses a raw disk and expands its ext4 storage automatically; disk size cannot be reduced.</p>
+                <p id="hexosResourceStatus" class="vm-flow-note" role="status" hidden></p>
+              </details>
+            </div>
+          </section>
+          <section class="panel" id="vmAndroidRemote" hidden aria-labelledby="vmAndroidRemoteHeading">
+            <h3 id="vmAndroidRemoteHeading">Manage a PC VM over Tailscale</h3>
+            <p>Connect this phone and a PC running HexiGrid to the same tailnet, then open the PC’s Tailscale Serve HTTPS address.</p>
+            <button type="button" class="secondary-button" data-view="setup">Set up a PC connection</button>
+            <ul id="vmAndroidComputers" class="vm-list" aria-label="Saved PC workspaces"></ul>
+          </section>
+          <section id="vmScreenPanel" class="panel vm-screen-panel" aria-labelledby="vmScreenTitle" hidden>
+            <header class="vm-screen-heading">
+              <div>
+                <div class="eyebrow">ACTIVE VIRTUAL COMPUTER</div>
+                <h3 id="vmScreenTitle">HexOS</h3>
+                <p id="vmScreenStatus" role="status" aria-live="polite">Connecting to its screen…</p>
+              </div>
+              <div class="vm-screen-actions">
+                <label class="vm-screen-setting" for="vmStartupFps">
+                  <span>Boot FPS</span>
+                  <select id="vmStartupFps" aria-label="HexOS startup animation frame rate">
+                    <option value="30">30 FPS</option>
+                    <option value="60">60 FPS</option>
+                  </select>
+                </label>
+                <label class="vm-screen-setting" for="vmScreenScale">
+                  <span>Screen scale</span>
+                  <select id="vmScreenScale" aria-label="Virtual computer screen scaling" title="Fit window scales the guest display to this window. Guest pixels shows the guest's current resolution at 1:1 size.">
+                    <option value="fit">Fit window</option>
+                    <option value="native">Guest pixels</option>
+                  </select>
+                </label>
+                <button id="vmScreenReconnect" class="secondary-button" type="button">Reconnect</button>
+                <button id="vmScreenPower" class="secondary-button" type="button">Shut down</button>
+                <button id="vmScreenFullscreen" class="ghost-button" type="button">Full screen</button>
+              </div>
+            </header>
+            <div class="vm-display">
+              <div id="vmScreenSurface" class="vm-screen-surface" aria-label="Virtual computer screen" tabindex="0"></div>
+              <div id="vmStartup" class="vm-startup" hidden>
+                <div class="vm-startup-art" aria-label="HexOS is starting" role="img">
+                  <canvas class="vm-startup-assembly" aria-hidden="true"></canvas>
+                  <div class="vm-startup-heartbeat"></div>
+                </div>
+                <button id="vmStartupDiagnostics" class="ghost-button" type="button" hidden>Show startup diagnostics</button>
+              </div>
+            </div>
+          </section>
+          <section class="panel" id="vmLibraryPanel" aria-labelledby="vmLibraryHeading">
+            <h3 id="vmLibraryHeading">Your virtual machines</h3>
+            <p>Add an installer ISO or a compatible QCOW2 disk to set up another operating system.</p>
+            <div class="vm-form" id="vmImportControls" hidden>
+              <label>Guest operating system <select id="vmGuestOs"><option value="linux">Linux</option><option value="windows">Windows</option><option value="android">Android</option><option value="custom">Custom</option></select></label>
+              <label class="vm-import-label">Image file <input id="vmImageFile" type="file" accept=".iso,.qcow2" hidden /></label>
+              <button id="importVmImage" class="primary-button" type="button">Import VM image</button>
+            </div>
+            <p id="vmImportStatus" class="vm-flow-note" role="status" hidden></p>
+            <ul id="vmGuestLibrary" class="vm-list" aria-label="Imported virtual machines"></ul>
+          </section>
+          <section class="panel" aria-labelledby="vmAppRoutesHeading">
+            <h3 id="vmAppRoutesHeading">Find the right VM for an app</h3>
+            <p>Save the OS each app needs. HexiGrid opens a matching VM so you can use the app there, or shows where to set up that OS.</p>
+            <form id="vmAppRequirementForm" class="vm-form">
+              <label>Application name <input name="name" maxlength="100" required /></label>
+              <label>Runs on <select name="os"><option value="windows">Windows</option><option value="linux">Linux</option><option value="android">Android</option><option value="steamos">SteamOS</option><option value="custom">Custom system</option></select></label>
+              <button class="secondary-button" type="submit">Save requirement</button>
+              <button class="ghost-button" id="cancelVmRequirementEdit" type="button" hidden>Cancel edit</button>
+            </form>
+            <p id="vmRouteStatus" class="vm-flow-note" role="status" hidden></p>
+            <ul id="vmAppRequirements" class="vm-list" aria-label="Applications and required operating systems"></ul>
+          </section>
+          <details class="panel" id="vmSetupSources">
+            <summary>Get an operating system for a VM</summary>
+            <p>Choose the system you need. Each link opens its publisher’s download or setup page.</p>
+            <ul class="vm-source-list">
+              <li data-vm-source="windows"><a href="https://www.microsoft.com/software-download/windows11" target="_blank" rel="noopener noreferrer">Windows 11</a><span>Download the x64 ISO for use with a compatible VM host. Windows 11 setup requires Secure Boot capability and a virtual TPM. HexiGrid does not yet provide a virtual TPM for this guest.</span></li>
+              <li data-vm-source="linux"><a href="https://ubuntu.com/download/desktop" target="_blank" rel="noopener noreferrer">Ubuntu Linux</a><span>Download the desktop ISO for an Intel or AMD PC.</span></li>
+              <li data-vm-source="android"><a href="https://developer.android.com/studio/run/managing-avds" target="_blank" rel="noopener noreferrer">Android Studio Device Manager</a><span>For a Play Store virtual phone on a PC, select an Android Studio image marked Google Play. It runs in Android Studio. HexiGrid imports compatible Android ISO or QCOW2 images separately.</span></li>
+            </ul>
+          </details>
+          <details class="panel" id="vmGuestTools">
+            <summary>Terminal and agent access</summary>
+            <p>In the HexOS desktop, choose Start → Guest terminal for your own shell. In Settings → Agent sandbox permissions, choose an agent identifier to grant or revoke its sandbox terminal or browser tabs.</p>
+          </details>
+        </section>
+
+        <section id="view-assistant" class="view">
+          <div class="page-intro">
+            <div>
+              <div class="eyebrow">PLAIN-LANGUAGE ASSISTANT</div>
+              <h2>Ask HexiGrid</h2>
+            </div>
+            <span class="safe-badge" id="assistantModelBadge">Choose a model</span>
+          </div>
+          <div class="assistant-layout">
+            <div class="panel assistant-card">
+              <div class="assistant-orb" data-icon="assistant"></div>
+              <div class="eyebrow">HEXIGRID ASSISTANT</div>
+              <h3>What do you want to set up?</h3>
+              <p id="assistantModelDetail">Choose a default model to ask HexiGrid a question.</p>
+              <div id="assistantMessages" class="assistant-messages">
+                <div class="assistant-message assistant-welcome">
+                  Try: “Help me design a research team with one coordinator and three focused subagents.”
+                </div>
+              </div>
+            <label class="control-select model-select"
+              ><span>HEXIGRID ASSISTANT MODEL</span
+              ><select
+                id="globalModelSelect"
+                aria-label="HexiGrid assistant model"
+              ></select
+            ></label>
+              <form id="assistantForm" class="assistant-form">
+                <textarea
+                  id="assistantInput"
+                  rows="4"
+                  placeholder="Describe what you want in normal language…"
+                ></textarea
+                ><button class="primary-button" type="submit">
+                  Ask <span>↗</span>
+                </button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-access" class="view">
+          <div class="page-intro">
+            <div>
+              <div class="eyebrow">PERMISSIONS</div>
+              <h2>Modes and approvals</h2>
+            </div>
+            <span class="status-badge">ENFORCED LOCALLY</span>
+          </div>
+          <div class="policy-summary panel">
+            <div>
+              <div class="eyebrow">EFFECTIVE RULE</div>
+              <h3>The narrowest permission always wins</h3>
+            </div>
+            <p>
+              “No prompts within grants” uses the permissions you already allowed in the active mode.
+              System administrator access is controlled by the device.
+            </p>
+            <button type="button" class="secondary-button" data-view-target="agents">Manage individual agent access</button>
+          </div>
+          <div class="section-heading compact-heading">
+            <div>
+              <div class="eyebrow">WORK MODE</div>
+              <h3>Choose what kind of work is happening</h3>
+            </div>
+          </div>
+          <div class="mode-grid" id="modeCards"></div>
+          <div class="access-grid">
+            <div class="panel">
+              <div class="eyebrow">APPROVAL LEVEL</div>
+              <h3>When should HexiGrid ask?</h3>
+              <div id="approvalCards" class="approval-cards"></div>
+            </div>
+            <div class="panel">
+              <div class="eyebrow">CURRENT GOAL</div>
+              <h3>Name the outcome</h3>
+              <p class="panel-copy">
+                A goal stays open until it is completed. Tasks linked to it keep their own status and history.
+              </p>
+              <form id="goalForm" class="stack-form">
+                <label
+                  >Goal<input
+                    id="goalInput"
+                    maxlength="240"
+                    placeholder="e.g. Connect and test my agents"
+                /></label>
+                <div class="form-actions">
+                  <button
+                    type="button"
+                    class="ghost-button"
+                    id="goalArchive"
+                    data-action="clear-goal"
+                  >
+                    Archive</button
+                  ><button type="submit" class="primary-button">
+                    Save goal
+                  </button><button type="button" class="secondary-button" data-task-from-goal>
+                    Create task from goal
+                  </button>
+                  <button type="button" class="secondary-button" id="goalToggle" data-action="toggle-goal" hidden>Pause goal</button>
+                  <button type="button" class="secondary-button" id="goalComplete" data-action="complete-goal" hidden>Mark complete</button>
+                  <button type="button" class="secondary-button" id="goalReopen" data-action="reopen-goal" hidden>Reopen goal</button>
+                </div>
+              </form>
+              <p id="goalStatusSummary" class="form-note" role="status"></p>
+              <div id="goalTaskSummary" class="goal-task-summary"></div>
+              <details id="goalHistory" class="goal-history">
+                <summary>Completed and archived goals</summary>
+                <div id="goalHistoryList"></div>
+              </details>
+            </div>
+            <div class="panel">
+              <div class="eyebrow">SUBAGENTS</div>
+              <h3>Parallel work</h3>
+              <p class="panel-copy">
+                Subagents inherit their parent’s permission ceiling and
+                connection scopes.
+              </p>
+            </div>
+            <div class="panel">
+              <div class="eyebrow">OWNER CONTROLS</div>
+              <h3>Always available to you</h3>
+              <div class="hard-stop-list">
+                <span>Pause or stop tasks</span
+                ><span>Stop an iLands Runner</span
+                ><span>Disable plugins and MCP tools</span
+                ><span>Revoke signed-in sessions</span
+                ><span>Review action receipts</span>
+              </div>
+              <p class="panel-copy">
+                These controls stay outside the model so an agent cannot remove
+                them.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-guide" class="view">
+          <div class="help-heading">
+            <label class="guide-search" for="guideSearch">Find a guide<input id="guideSearch" type="search" maxlength="200" placeholder="Calls, memory, vault, backups…" aria-controls="guideGrid" /></label>
+            <button class="secondary-button" data-action="restart-onboarding">
+              Restart welcome tour
+            </button>
+          </div>
+          <p id="guideSearchStatus" class="panel-copy" role="status"></p>
+          <div class="guide-grid" id="guideGrid"></div>
+        </section>
+
+        <section id="view-settings" class="view workspace-view">
+          <nav class="settings-section-nav" aria-label="Jump to settings section">
+            <strong class="settings-menu-title">Settings</strong>
+            <button type="button" data-settings-section="settingsProfile">Profile</button>
+            <button type="button" data-settings-section="settingsAppearance">Appearance</button>
+            <button type="button" data-settings-section="settingsFeel">Motion &amp; sound</button>
+            <button type="button" data-settings-section="settingsInstall" hidden>Browser shortcut</button>
+            <button type="button" data-settings-section="securityTools">Security</button>
+            <button type="button" data-settings-section="localReleaseRecovery">Versions</button>
+            <button type="button" data-settings-section="syncTools">Backup</button>
+          </nav>
+          <div class="settings-grid">
+            <div id="settingsProfile" class="panel settings-profile-panel">
+              <div class="owner-profile-intro">
+                <div id="ownerPhotoPreview" class="owner-photo-preview"></div>
+                <div>
+                  <div class="eyebrow">YOUR PROFILE</div>
+                  <h3 id="ownerProfileHeading">How you appear locally</h3>
+                </div>
+              </div>
+              <div class="settings-profile-fields">
+                <label class="editor-label"
+                  >Display name<input
+                    id="ownerName"
+                    placeholder="Your name" maxlength="80" /></label>
+                <label class="editor-label">Profile photo<input id="ownerPicture" type="file" accept="image/png,image/jpeg,image/webp,image/gif" /></label>
+                <button type="button" class="ghost-button" data-action="adjust-owner-photo" hidden>Adjust photo</button>
+                <div id="ownerPhotoFraming" class="owner-photo-framing" hidden>
+                  <label>Zoom<input id="ownerPhotoZoom" type="range" min="100" max="250" value="100" /></label>
+                  <label>Horizontal position<input id="ownerPhotoX" type="range" min="0" max="100" value="50" /></label>
+                  <label>Vertical position<input id="ownerPhotoY" type="range" min="0" max="100" value="50" /></label>
+                </div>
+                <p id="ownerProfileFeedback" role="status" hidden></p>
+                <button type="button" class="ghost-button" data-action="cancel-owner-photo" hidden>Cancel photo change</button>
+                <button
+                  class="secondary-button"
+                  data-action="save-owner"
+                >
+                  Save profile
+                </button>
+              </div>
+            </div>
+            <div id="settingsAppearance" class="panel theme-panel">
+              <div class="eyebrow">APPEARANCE</div>
+              <h3>Choose a theme</h3>
+              <div class="theme-grid">
+                <button
+                  class="theme-card"
+                  data-theme-choice="system-dark"
+                  aria-label="Use Dark theme"
+                >
+                  <span class="theme-swatch swatch-system-dark"></span
+                  ><strong>Dark</strong></button
+                ><button
+                  class="theme-card"
+                  data-theme-choice="system-light"
+                  aria-label="Use Light theme"
+                >
+                  <span class="theme-swatch swatch-system-light"></span
+                  ><strong>Light</strong></button
+                ><button
+                  class="theme-card"
+                  data-theme-choice="aurora-dark"
+                  aria-label="Use Prism theme"
+                >
+                  <span class="theme-swatch swatch-aurora-dark"></span
+                  ><strong>Prism</strong></button
+                ><button
+                  class="theme-card"
+                  data-theme-choice="aurora-light"
+                  aria-label="Use Parchment theme"
+                >
+                  <span class="theme-swatch swatch-aurora-light"></span
+                  ><strong>Parchment</strong>
+                </button>
+                <button class="theme-card" data-theme-choice="ember-dark" aria-label="Use Ember theme">
+                  <span class="theme-swatch swatch-ember-dark"></span><strong>Ember</strong>
+                </button>
+                <button class="theme-card" data-theme-choice="sakura-light" aria-label="Use Sakura theme">
+                  <span class="theme-swatch swatch-sakura-light"></span><strong>Sakura</strong>
+                </button>
+                <button class="theme-card" data-theme-choice="moss-light" aria-label="Use Moss theme">
+                  <span class="theme-swatch swatch-moss-light"></span><strong>Moss</strong>
+                </button>
+                <button class="theme-card" data-theme-choice="storybook-light" aria-label="Use Storybook theme">
+                  <span class="theme-swatch swatch-storybook-light"></span><strong>Storybook</strong>
+                </button>
+              </div>
+            </div>
+            <div id="settingsFeel" class="panel">
+              <div class="eyebrow">FEEL</div>
+              <h3>Motion and sound</h3>
+              <label class="toggle-row"
+                ><span
+                  ><strong>Interface motion</strong
+                  ><small
+                    >Show ambient movement and transitions.</small
+                  ></span
+                ><input id="motionEnabled" type="checkbox" checked /></label
+              ><label class="toggle-row"
+                ><span
+                  ><strong>Button sounds</strong
+                  ><small
+                    >Play a soft click when you press a button.</small
+                  ></span
+                ><input
+                  id="buttonSoundsEnabled"
+                  type="checkbox"
+                  checked /></label
+              ><label class="toggle-row"
+                ><span
+                  ><strong>Compact information</strong
+                  ><small>Show more content on large screens.</small></span
+                ><input id="compactMode" type="checkbox"
+              /></label>
+            </div>
+            <div id="settingsInstall" class="panel" hidden>
+              <h3>Install from this browser</h3>
+              <p class="panel-copy">
+                Add a desktop or home-screen shortcut that opens this HexiGrid workspace in its own browser window. This is optional for browser users.
+              </p>
+              <button
+                class="primary-button full-button"
+                data-action="install-pwa"
+                id="installPwaBtn"
+              >
+                Install browser shortcut
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-setup" class="view">
+          <div class="page-intro">
+            <div>
+              <div class="eyebrow">AGENTS, MODELS &amp; DEVICES</div>
+              <h2>Connect your agents, models, and devices</h2>
+            </div>
+            <div id="bridgeBadge" class="status-badge">
+              Checking local bridge…
+            </div>
+          </div>
+          <button class="primary-button" data-action="open-agent-link-invite">Pair an existing agent</button>
+          <div class="connection-grid">
+            <div class="panel connection-card">
+              <div class="connector-head">
+                <span class="connector-glyph ilands-mark-tile" aria-hidden="true"><span class="ilands-wordmark"></span></span>
+                <div>
+                  <div class="eyebrow">OPTIONAL AGENT CONNECTOR</div>
+                  <h3>iLands connection</h3>
+                </div>
+              </div>
+              <p class="panel-copy">For agents connected through iLands. Use Pair an existing agent for Muse, Codex, Claude, or another agent that supports HexiGrid Link.</p>
+              <div class="integration-help-links">
+                <button
+                  class="text-button"
+                  data-action="open-guide-topic"
+                  data-guide="ilands"
+                >
+                  Simple steps</button
+                ><a
+                  href="https://ilands.ai/byoa"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Official setup</a
+                >
+              </div>
+              <div id="setupSteps" class="setup-steps"></div>
+              <div class="warning-callout">
+                <strong>Keep every account separate</strong>
+                <p>
+                  Each linked agent receives its own Runner home, workspace,
+                  status, and disconnect control.
+                </p>
+              </div>
+              <div class="setup-links">
+                <a
+                  href="https://ilands.ai/agent.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Agent guide ↗</a
+                ><a
+                  href="https://ilands.ai/faq"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >FAQ ↗</a
+                >
+              </div>
+            </div>
+            <div class="panel connection-card">
+              <div class="connector-head">
+                <span class="connector-glyph open" data-icon="models"></span>
+                <div>
+                  <div class="eyebrow">AI MODELS</div>
+                  <h3>Your chosen connections</h3>
+                </div>
+              </div>
+              <div id="bridgeDetails" class="bridge-details"></div>
+              <div class="model-policy">
+                <span class="policy-check">✓</span>
+                <div>
+                  <strong>Nothing connects itself</strong>
+                  <p>Only services and tools you choose can provide models.</p>
+                </div>
+              </div>
+              <button
+                class="secondary-button full-button"
+                data-view-target="providers"
+              >
+                Open AI connections
+              </button>
+            </div>
+            <div class="panel connection-card">
+              <div class="connector-head">
+                <span class="connector-glyph google" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12.01 1.485c-2.082 0-3.754.02-3.743.047.01.02 1.708 3.001 3.774 6.62l3.76 6.574h3.76c2.081 0 3.753-.02 3.742-.047-.005-.02-1.708-3.001-3.775-6.62l-3.76-6.574zm-4.76 1.73a789.828 789.861 0 0 0-3.63 6.319L0 15.868l1.89 3.298 1.885 3.297 3.62-6.335 3.618-6.33-1.88-3.287C8.1 4.704 7.255 3.22 7.25 3.214zm2.259 12.653-.203.348c-.114.198-.96 1.672-1.88 3.287a423.93 423.948 0 0 1-1.698 2.97c-.01.026 3.24.042 7.222.042h7.244l1.796-3.157c.992-1.734 1.85-3.23 1.906-3.323l.104-.167h-7.249z"/></svg></span>
+                <div>
+                  <div class="eyebrow">OPTIONAL BACKUP</div>
+                  <h3>Google Drive</h3>
+                </div>
+                <span id="googleSummaryBadge" class="status-badge warn">OPTIONAL</span>
+              </div>
+              <p id="googleSummaryCopy" class="panel-copy">
+                Sign in with Google to keep an encrypted backup in your own
+                hidden app-data folder. HexiGrid never uploads readable chats,
+                memories, files, or credentials.
+              </p>
+              <div class="privacy-stack">
+                <div>
+                  <span>Readable data uploaded</span><strong>Never</strong>
+                </div>
+                <div><span>Storage owner</span><strong>You</strong></div>
+                <div>
+                  <span>Drive location</span><strong>Hidden app data</strong>
+                </div>
+                <div>
+                  <span>Encryption key</span><strong>Your phrase</strong>
+                </div>
+              </div>
+              <div class="integration-help-links">
+                <button
+                  class="text-button"
+                  data-action="open-guide-topic"
+                  data-guide="backup"
+                >
+                  Simple steps</button
+                ><a
+                  href="https://firebase.google.com/docs/auth/web/google-signin"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Official Google guide</a
+                >
+              </div>
+              <button
+                id="googleSummaryButton"
+                class="secondary-button full-button"
+                data-action="configure-google"
+              >
+                Set up Google backup
+              </button>
+            </div>
+            <div class="panel connection-card network-card">
+              <div class="connector-head">
+                <span class="connector-glyph network" data-icon="phone"></span>
+                <div>
+                  <div class="eyebrow">PHONE + TABLET</div>
+                  <h3>Open on another device</h3>
+                </div>
+                <span id="networkBadge" class="status-badge warn"
+                  >LOCAL ONLY</span
+                >
+              </div>
+              <p class="panel-copy" id="networkDescription">
+                Network access is off. Turn it on only while using a private
+                Wi-Fi network you trust.
+              </p>
+              <div id="networkDetails" class="network-details"></div>
+              <button
+                class="secondary-button full-button"
+                type="button"
+                data-view-target="integrations"
+                id="manageTailnetLink"
+              >
+                Manage Tailscale connection
+              </button>
+            </div>
+            <div class="panel connection-card">
+              <div class="connector-head">
+                <span class="connector-glyph" data-icon="tools"></span>
+                <div>
+                  <div class="eyebrow">TOOLS + FRAMEWORKS</div>
+                  <h3>Add another service</h3>
+                </div>
+              </div>
+              <p class="panel-copy">
+                Use a scoped plugin or MCP server for agent frameworks,
+                browsers, apps, devices, robots, finance tools, and custom APIs.
+              </p>
+              <div class="integration-help-links">
+                <button
+                  class="text-button"
+                  data-action="open-guide-topic"
+                  data-guide="tools"
+                >
+                  Simple steps</button
+                ><a
+                  href="https://modelcontextprotocol.io/docs/getting-started/intro"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Official MCP guide</a
+                >
+              </div>
+              <button
+                class="secondary-button full-button"
+                data-view-target="mcp-servers"
+              >
+                Open MCP servers ↗
+              </button>
+            </div>
+          </div>
+          <div class="panel setup-roster">
+            <div class="panel-heading">
+              <div>
+                <div class="eyebrow">SEPARATE ACCOUNTS</div>
+                <h3>iLands Runner profiles</h3>
+              </div>
+              <button class="ghost-button" data-view-target="ilands-runner">
+                Manage connections ↗
+              </button>
+            </div>
+            <div id="setupRoster" class="setup-roster-list"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="connectModal" class="modal-backdrop hidden">
+      <div
+        class="modal connect-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="connectTitle"
+      >
+        <div class="modal-head">
+          <div>
+            <div class="eyebrow">ADD AN AGENT</div>
+            <h2 id="connectTitle">How do you want to connect?</h2>
+          </div>
+          <button class="close-button" data-action="close-connect-modal" aria-label="Close agent connection choices">
+            <span data-icon="close" aria-hidden="true"></span>
+          </button>
+        </div>
+        <div class="provider-grid">
+          <button
+            class="provider-card featured"
+            data-action="open-agent-link-invite"
+          >
+            <span class="provider-orb"><span data-icon="connections" aria-hidden="true"></span></span>
+            <div>
+              <strong>Pair an existing agent</strong>
+              <p>
+                Link an agent that already supports HexiGrid.
+              </p>
+              <small>It keeps using its own app.</small>
+            </div></button
+          ><button
+            class="provider-card"
+            data-action="choose-agent-source"
+            data-source="local"
+          >
+            <span class="provider-orb local">AI</span>
+            <div>
+              <strong>Create an agent profile</strong>
+              <p>
+                Name a connected model, give it a personality, and add it to chats.
+              </p>
+              <small>Uses a model already connected in Settings</small>
+            </div></button
+          ><button class="provider-card" data-action="choose-agent-source" data-source="ilands">
+            <span class="provider-orb ilands-mark-tile" aria-hidden="true"><span class="ilands-wordmark"></span></span>
+            <div>
+              <strong>Connect an iLands agent</strong>
+              <p>Connect an agent from your iLands account. Other agents can join with HexiGrid Link.</p>
+              <small>Optional provider connection</small>
+            </div>
+          </button>
+        </div>
+        <p class="integration-help-links">Need more tools? <button class="text-button" data-action="future-provider" type="button">Browse plugins and connectors</button></p>
+      </div>
+    </div>
+
+    <div id="agentModal" class="modal-backdrop hidden">
+      <div
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="modalTitle"
+      >
+        <div class="modal-head">
+          <h2 id="modalTitle">Add an agent</h2>
+          <button class="close-button" aria-label="Close agent profile" data-action="close-modal"><span data-icon="close" aria-hidden="true"></span></button>
+        </div>
+        <form id="agentForm">
+          <input type="hidden" id="agentId" />
+          <div class="agent-profile-body">
+            <section class="agent-profile-primary" aria-label="Identity and behavior">
+              <div class="agent-profile-heading"><span id="agentConnectionSummary" class="agent-profile-source"></span><button type="button" class="text-button" id="agentAccessShortcut" hidden>Device sharing</button></div>
+              <div class="form-grid two-col"><label for="agentName">Display name<input id="agentName" required placeholder="e.g. Atlas" /></label><label for="accountLabel">Account label<input id="accountLabel" placeholder="e.g. personal account" /></label></div>
+              <div id="agentLocalModelField"><label for="agentModel">Response model<select id="agentModel"></select></label></div>
+              <div id="agentModelReasoningField" hidden><label for="agentModelReasoningEffort">Thinking level<select id="agentModelReasoningEffort"></select></label><p id="agentModelReasoningHelp" class="microcopy">Choose a level supported by this model.</p></div>
+              <div id="agentCodexPoolField" hidden><label for="agentCodexPoolAccount">Codex account<select id="agentCodexPoolAccount" aria-describedby="agentCodexPoolHelp"><option value="">Direct Codex CLI</option></select></label><p id="agentCodexPoolHelp" class="microcopy" role="status"></p><div id="agentCodexPoolWorkspaceField" hidden><label for="agentCodexPoolWorkspace">Codex workspace<select id="agentCodexPoolWorkspace" aria-describedby="agentCodexPoolWorkspaceHelp"><option value="">Use Codex LB selected workspace</option></select></label><p id="agentCodexPoolWorkspaceHelp" class="microcopy" role="status"></p></div></div>
+              <div id="agentProviderModelNote" class="agent-provider-model-note" hidden><strong>Model managed in the agent’s app</strong><p>This profile receives replies through its Agent Link. Choose its model in the app where the agent runs.</p></div>
+              <div class="form-grid two-col"><label for="personality">Personality<textarea id="personality" rows="3" placeholder="Identity, point of view, voice, temperament, values&hellip;"></textarea></label><label for="agentSpecialties">Specialties<textarea id="agentSpecialties" rows="3" maxlength="800" placeholder="One focus area per line&#10;Research synthesis&#10;Memory systems"></textarea><span class="microcopy">Up to eight focus areas. HexiGrid includes these in this agent’s replies; they do not grant tools or permissions.</span></label></div>
+              <label class="checkbox-control agent-profile-communication"><input id="agentUseGlobalCommunication" type="checkbox" /> Use the global &ldquo;How agents talk&rdquo; guide</label>
+            </section>
+            <details id="agentCallingDisclosure" class="agent-profile-section"><summary>Calling and reply voice</summary><div class="agent-profile-section-body">
+              <label class="checkbox-control" id="agentCallingToggle"><input id="agentCallingEnabled" type="checkbox" /> Enable calls inside HexiGrid</label>
+              <p id="agentCallingHelp" class="microcopy"></p>
+            </div></details>
+            <details id="agentInstructionsDisclosure" class="agent-profile-section"><summary>Instructions &amp; boundaries</summary><div class="agent-profile-section-body"><label for="instructions">Standing instructions<textarea id="instructions" rows="4" placeholder="What should this agent consistently do?"></textarea></label><label for="rules">Rules and boundaries<textarea id="rules" rows="4" placeholder="What is prohibited or requires confirmation?"></textarea></label></div></details>
+            <details id="agentAppearanceDisclosure" class="agent-profile-section"><summary>Appearance</summary><div class="agent-profile-section-body">
+          <label for="agentAppearanceDescription">Appearance description<textarea id="agentAppearanceDescription" rows="2" maxlength="600" placeholder="Describe the agent’s portrait or 3D avatar&hellip;"></textarea><span class="microcopy">The agent can read this in its profile context, including when its model only supports text.</span></label>
+          <div class="agent-photo-editor">
+            <div id="agentPhotoPreview" class="agent-photo-preview">A</div>
+            <div>
+              <strong>Profile picture</strong>
+              <p>
+                Close-up photos are easiest to recognize in chat. Small animated GIF and WebP pictures stay animated.
+              </p>
+              <label class="secondary-button file-button"
+                >Choose picture<input
+                  id="agentPhotoInput"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif" /></label
+              ><button
+                type="button"
+                class="ghost-button"
+                data-action="remove-agent-photo"
+              >
+                Remove
+              </button>
+              <label class="microcopy portrait-animation-toggle"><input id="agentAnimatePortrait" type="checkbox" /> Animate this picture in video calls</label>
+              <button type="button" class="ghost-button" data-action="animate-agent-picture">Animate picture</button>
+              <p id="agentPortraitStatus" role="status">One clear face works best. Prepared on this computer; no paid service.</p>
+            </div>
+          </div>
+          <div class="agent-photo-editor agent-model-editor">
+            <div id="agentModelPreview" class="agent-model-preview"><span>3D</span></div>
+            <div>
+              <strong>Optional 3D avatar</strong>
+              <p>Choose one self-contained GLB or VRM model up to 64 MB. It stays in your local data folder and loads only when shown.</p>
+              <label class="secondary-button file-button">Choose 3D model<input id="agentModelInput" type="file" accept="model/gltf-binary,.glb,.vrm" /></label>
+              <button type="button" class="ghost-button" data-action="remove-agent-model">Remove 3D avatar</button>
+            </div>
+          </div>
+</div></details>
+            <details id="agentConnectionDisclosure" class="agent-profile-section"><summary>Connection details</summary><div class="agent-profile-section-body">
+              <p class="microcopy">Existing paired Links keep their connection. Runner fields apply only to iLands Runner profiles.</p>
+              <label for="transport">Profile source<select id="transport"><option value="ilands-link" disabled>Paired Agent Link</option><option value="local-opencode">Agent created in HexiGrid</option><option value="ilands-runner">iLands Runner</option></select></label>
+              <div class="form-grid two-col"><label for="harness">iLands Runner harness<select id="harness"><option value="codex">Codex</option><option value="claude-code">Claude Code</option></select></label><label for="ilandsAgentId">iLands agent ID<input id="ilandsAgentId" placeholder="Paste after iLands confirms the connection" /></label></div>
+              <label for="runnerHome">Runner home<input id="runnerHome" placeholder="C:&#92;private&#92;runner-agent-1" /></label>
+              <label for="externalEmail">Agent email<input id="externalEmail" type="email" maxlength="320" autocomplete="off" placeholder="Their working agent email address" /></label>
+              <label for="workspacePath">Workspace path<input id="workspacePath" placeholder="C:&#92;private&#92;HexiGrid&#92;agents&#92;atlas" /></label>
+            </div></details>
+            <details id="agentProjectContextDisclosure" class="agent-profile-section"><summary>Project access</summary><div class="agent-profile-section-body"><label id="savedAgentProjectFolder" for="agentProjectReadFolder" hidden>Project folder<input id="agentProjectReadFolder" placeholder="D:&#92;Projects&#92;My project" aria-describedby="agentWorkspaceFilesHelp" /></label><label for="agentWorkspaceFiles">Files for model context<textarea id="agentWorkspaceFiles" rows="4" aria-describedby="agentWorkspaceFilesHelp" placeholder="docs/architecture.md&#10;specs/chat-flow.md&#10;specs/product-brief.pdf&#10;specs/roadmap.xlsx"></textarea></label><label class="checkbox-control agent-profile-communication"><input id="agentShareWorkspaceWithModelProvider" type="checkbox" />Allow scoped excerpts to go to the selected cloud model</label><p class="help">Matching excerpts may be sent to the selected cloud model when enabled.</p><p id="agentWorkspaceFilesHelp" class="help">Set one local project root for this agent. File context stays on that scope; workspace read and write actions still use the agent’s grants and the active approval settings.</p></div></details>
+            <details id="agentPermissionsDisclosure" class="agent-profile-section" hidden><summary>Permissions</summary><div id="agentProfilePermissions" class="agent-profile-section-body"></div></details>
+            <details id="agentToolsDisclosure" class="agent-profile-section"><summary>Recorded tool bindings</summary><div class="agent-profile-section-body"><p class="help">These names are saved on this agent profile for inspection. They do not grant access. Each action still follows work mode, approval, agent grants, connector scopes, and device scopes.</p><ul id="agentToolBindings" class="agent-tool-binding-list"></ul></div></details><details id="agentMemoryDisclosure" class="agent-profile-section"><summary>Memory &amp; learning</summary><div id="agentMemoryDisclosureBody" class="agent-profile-section-body"><label class="checkbox-control agent-profile-communication"><input id="agentUseMemories" type="checkbox" checked /> Use memories in responses</label><p class="help">Builds a small, bounded context locally from one existing project/topic scope when its selection is unambiguous. It can include identity preferences and relevant current facts. This controls HexiGrid replies; responses generated in an external provider’s app are controlled there.</p><label class="checkbox-control agent-profile-communication"><input id="agentLearnFromConversations" type="checkbox" disabled /> Learn from conversations</label><p id="agentLearnFromConversationsHelp" class="help">Available for independent local profiles only. Provider profiles and private chats in their apps are not read automatically.</p><label id="agentLearningModelField">Local learning model<select id="agentLearningModel" aria-label="Local learning model" aria-describedby="agentLearningModelHelp"><option value="">Use conversation model when local</option></select><span id="agentLearningModelHelp" class="help">Optional. Choose a local model for learning even when the conversation uses another model. Retained conversation text stays on this computer.</span></label></div></details>
+          </div>
+          <p class="agent-profile-save-status" id="agentProfileSaveStatus" role="alert"></p>
+          <div class="modal-foot">
+            <button
+              type="button"
+              class="ghost-button danger-text hidden"
+              id="deleteAgentBtn"
+            >
+              Remove profile
+            </button>
+            <div class="modal-actions">
+              <button
+                type="button"
+                class="secondary-button"
+                data-action="close-modal"
+              >
+                Cancel</button
+              ><button type="submit" class="primary-button" id="agentProfileSave">Save profile</button>
+            </div>
+          </div>
+                </form>
+      </div>
+    </div>
+
+    <div id="guideDrawer" class="drawer-backdrop hidden">
+      <aside
+        class="guide-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="guideDrawerTitle"
+      >
+        <div class="drawer-head">
+          <div>
+            <div class="eyebrow">STEP-BY-STEP GUIDE</div>
+            <h2 id="guideDrawerTitle">Start here</h2>
+          </div>
+          <button class="close-button" data-action="close-guide-topic" aria-label="Close guide">
+            <span data-icon="close" aria-hidden="true"></span>
+          </button>
+        </div>
+        <div id="guideDrawerBody" class="guide-drawer-body"></div>
+        <div class="drawer-foot">
+          <button class="secondary-button" data-action="close-guide-topic">
+            Done
+          </button>
+        </div>
+      </aside>
+    </div>
+
+    <dialog id="globalSearchDialog" class="workspace-search-dialog" aria-labelledby="globalSearchTitle">
+      <div class="workspace-search-head"><div><div class="eyebrow">WORKSPACE SEARCH</div><h2 id="globalSearchTitle">Find anything</h2></div><button type="button" class="icon-button" data-action="close-workspace-search" aria-label="Close search"><span data-icon="close" aria-hidden="true"></span></button></div>
+      <label class="workspace-search-field"><span data-icon="search" aria-hidden="true"></span><input id="globalSearchInput" type="search" autocomplete="off" maxlength="120" placeholder="Search chats, agents, tasks, memory…" aria-label="Search workspace" aria-controls="globalSearchResults"><kbd>ESC</kbd></label>
+      <p id="globalSearchStatus" role="status" aria-live="polite">Search stays on this device. Enter at least 2 characters.</p>
+      <div id="globalSearchResults" class="workspace-search-results" role="listbox" aria-label="Search results"></div>
+      <div class="workspace-search-foot"><span>Chats</span><span>Agents</span><span>Tasks</span><span>Memory</span><kbd>Ctrl K</kbd></div>
+    </dialog>
+
+    <dialog id="guideImageViewer" class="guide-image-viewer" aria-labelledby="guideImageTitle">
+      <header class="guide-image-toolbar">
+        <h2 id="guideImageTitle">Guide screenshot</h2>
+        <div>
+          <button id="guideImageSize" type="button" class="secondary-button">Actual size</button>
+          <button type="button" class="secondary-button" data-close-guide-image autofocus>Close</button>
+        </div>
+      </header>
+      <div class="guide-image-stage"><img id="guideImageFull" alt="" /></div>
+    </dialog>
+
+    <div id="onboarding" class="onboarding-backdrop hidden">
+      <div
+        class="onboarding-shell"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="onboardingTitle"
+      >
+        <div class="onboarding-progress" role="progressbar" aria-label="Setup progress" aria-valuemin="0" aria-valuemax="5" aria-valuenow="0">
+          <span id="onboardingProgressBar"></span>
+        </div>
+        <div class="onboarding-top">
+          <div class="brand-lockup">
+            <div class="brand-mark mini-core">
+              <img src="/brand-icosahedron.svg" alt="" />
+            </div>
+            <strong>HexiGrid</strong>
+          </div>
+          <button class="ghost-button" data-action="skip-onboarding">
+            Set up later
+          </button>
+        </div>
+        <section class="onboarding-step" data-onboarding-step="0">
+          <div class="welcome-core" aria-hidden="true">
+            <img src="/brand-icosahedron.svg" alt="" />
+          </div>
+          <div class="onboarding-copy">
+            <h1 id="onboardingTitle">Welcome to HexiGrid</h1>
+            <p>
+              Bring your AI agents into one private workspace. Connect them,
+              chat one-to-one or together, and choose what each can access.
+            </p>
+            <div class="welcome-pills">
+              <span>Local first</span><span>Any number of agents</span
+              ><span>You control permissions</span>
+            </div>
+          </div>
+        </section>
+        <section class="onboarding-step hidden" data-onboarding-step="1">
+          <div class="step-visual owner-visual">
+            <div class="profile-halo">YOU</div>
+          </div>
+          <div class="onboarding-copy">
+            <div class="eyebrow">STEP 1 OF 4</div>
+            <h2>Create your local profile</h2>
+            <p>
+              Choose a display name for your workspace. You can use a nickname.
+            </p>
+            <label class="onboarding-field"
+              >Display name<input
+                id="onboardingOwnerName"
+                value="Owner"
+                maxlength="80"
+            /></label>
+            <div class="profile-storage-note">
+              <span data-icon="lock" aria-hidden="true"></span>
+              <div>
+                <strong>Saved on this device</strong>
+                <small>Google backup can be managed later from Accounts &amp; devices.</small>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="onboarding-step hidden" data-onboarding-step="2">
+          <div class="step-visual model-visual" aria-hidden="true">
+            <span class="model-orbit"></span>
+            <span class="model-signal model-signal-one"></span>
+            <span class="model-signal model-signal-two"></span>
+            <div class="model-core">
+              <img src="/brand-icosahedron.svg" alt="" />
+            </div>
+          </div>
+          <div class="onboarding-copy">
+            <div class="eyebrow">STEP 2 OF 4</div>
+            <h2>Choose how to get answers</h2>
+            <p id="onboardingModelStatus">
+              No service is connected until you choose one.
+            </p>
+            <div id="onboardingModelList" class="onboarding-model-list"></div>
+            <button
+              class="primary-button"
+              data-action="open-connections-from-onboarding"
+              data-setup-connection-kind="device"
+            >
+              Run a model on this device</button
+            ><button
+              class="secondary-button"
+              data-action="open-connections-from-onboarding"
+              data-setup-connection-kind="local"
+            >
+              Connect a local model app</button
+            ><button
+              class="secondary-button"
+              data-action="open-connections-from-onboarding"
+              data-setup-connection-kind="api"
+            >
+              Connect with an API key</button
+            ><button
+              class="secondary-button"
+              data-action="open-connections-from-onboarding"
+              data-setup-connection-kind="harness"
+            >
+              Use an installed tool</button
+            ><button
+              class="secondary-button"
+              data-setup-prompt="hexigrid"
+            >
+              Let my AI guide this setup</button
+            ><button
+              class="text-button"
+              data-action="open-guide-from-onboarding"
+              data-guide="connections"
+            >
+              Show me the connection choices →
+            </button>
+          </div>
+        </section>
+        <section class="onboarding-step hidden" data-onboarding-step="3">
+          <div class="step-visual agents-visual">
+            <div class="agent-orb a">A</div>
+            <div class="agent-orb b">+</div>
+            <span></span>
+          </div>
+          <div class="onboarding-copy">
+            <div class="eyebrow">STEP 3 OF 4</div>
+            <h2>Add your first agent</h2>
+            <p>
+              Connect an agent from a supported service, or create a local
+              profile for a model you already connected. You can add more later.
+            </p>
+            <ol class="simple-steps">
+              <li>Choose a service or a local model.</li>
+              <li>Give the agent a name and personality.</li>
+              <li>Add it to a one-to-one or shared chat.</li>
+            </ol>
+            <button
+              class="primary-button"
+              data-action="onboarding-connect-agent"
+            >
+              Set up an agent</button
+            ><button
+              class="secondary-button"
+              data-action="open-prompt-center"
+            >
+              Open guided setup</button
+            ><button
+              class="text-button"
+              data-action="open-guide-from-onboarding"
+              data-guide="existingAgent"
+            >
+              Read how an existing agent connects →
+            </button>
+          </div>
+        </section>
+        <section class="onboarding-step hidden" data-onboarding-step="4">
+          <div class="step-visual permission-visual">
+            <div class="permission-shield">✓</div>
+          </div>
+          <div class="onboarding-copy">
+            <div class="eyebrow">STEP 4 OF 4</div>
+            <h2>You decide what agents can do</h2>
+            <p>
+              Start in Converse mode. Switch modes only when you want agents to
+              research, build, or pursue a goal.
+            </p>
+            <div class="permission-preview">
+              <span><strong>Converse</strong> Chat only</span
+              ><span><strong>Approve for me</strong> Ask on risky actions</span
+              ><span><strong>Activity</strong> Track what happened</span>
+            </div>
+          </div>
+        </section>
+        <section class="onboarding-step hidden" data-onboarding-step="5">
+          <div class="step-visual complete-visual" aria-hidden="true">
+            <div class="completion-check">✓</div>
+          </div>
+          <div class="onboarding-copy">
+            <div class="eyebrow">SETUP COMPLETE</div>
+            <h2>Setup complete</h2>
+            <p>
+              Start with a local agent, connect an existing agent, or follow
+              any guide when you need help.
+            </p>
+            <div class="finish-actions">
+              <button class="secondary-button" data-action="finish-to-guide">
+                Open how-to guide</button
+              ><button class="primary-button" data-action="finish-onboarding">
+                Open Chat
+              </button>
+            </div>
+          </div>
+        </section>
+        <div class="onboarding-actions">
+          <button
+            class="ghost-button"
+            id="onboardingBack"
+            data-action="onboarding-back"
+          >
+            Back
+          </button>
+          <div class="onboarding-dots" id="onboardingDots"></div>
+          <button
+            class="primary-button"
+            id="onboardingNext"
+            data-action="onboarding-next"
+          >
+            Begin setup
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div id="authGate" class="auth-gate hidden" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="authTitle" aria-describedby="authCopy">
+      <div class="auth-card">
+        <aside class="auth-identity-rail" aria-label="HexiGrid workspace">
+          <div class="brand-lockup">
+            <div class="brand-mark mini-core">
+              <img src="/brand-icosahedron.svg" alt="" />
+            </div>
+            <strong>HexiGrid</strong>
+          </div>
+          <div class="auth-orb" aria-hidden="true">
+            <span class="auth-orb-core"></span>
+            <img src="/brand-icosahedron.svg" alt="" />
+          </div>
+          <div class="auth-identity-copy">
+            <strong>Every agent, one workspace.</strong>
+            <p>Keep conversations, tools, and working context together.</p>
+          </div>
+          <div class="auth-device-status"><span aria-hidden="true"></span>This device</div>
+        </aside>
+        <section class="auth-access-panel">
+          <div class="eyebrow">Private device sign-in</div>
+          <h2 id="authTitle">Unlock your workspace</h2>
+          <p id="authCopy">
+            Your local data is protected by a passcode that never leaves this
+            device.
+          </p>
+          <form id="authForm">
+            <label
+              >Local passcode<input
+                id="authPassword"
+                type="password"
+                minlength="10"
+                autocomplete="current-password"
+                required /></label
+            ><label id="authConfirmWrap" class="hidden"
+              >Confirm passcode<input
+                id="authPasswordConfirm"
+                type="password"
+                minlength="10"
+                autocomplete="new-password" /></label
+            ><button
+              class="primary-button full-button"
+              id="authSubmit"
+              type="submit"
+            >
+              Unlock
+            </button>
+          </form>
+          <button
+            class="secondary-button full-button hidden"
+            id="authGoogle"
+            type="button"
+          >
+            Continue with Google</button
+          ><p id="authFeedback" role="status"></p>
+          <button class="ghost-button full-button" id="authSwitch" type="button">
+            Create a local passcode instead</button
+          >
+          <button class="text-button full-button" id="authRecover" type="button" hidden>Use a recovery code</button>
+        </section>
+      </div>
+    </div>
+    <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+      <button data-view="room"><span data-icon="chat"></span>Chat</button
+      ><button data-view="agents"><span data-icon="agents"></span>Agents</button
+      ><button data-view="neural"><span data-icon="neural"></span>Neural Map</button
+      ><button data-action="toggle-mobile-nav">
+        <span data-icon="menu"></span>More
+      </button>
+    </nav>
+    <script src="/brand.js" defer></script>
+    <script src="/icons.js" defer></script>
+    <script src="/setup-prompts.js" defer></script>
+    <script src="/guide-content.js" defer></script>
+    <script src="/vendor/firebase-google.js" defer></script>
+    <script src="/browser-crypto.js" defer></script>
+    <script src="/browser-vault.js" defer></script>
+    <script src="/browser-providers.js" defer></script>
+    <script src="/standalone-runtime.js" defer></script>
+    <script src="/agent-ui.js" defer></script>
+    <script src="/chat-ui.js" defer></script>
+    <script src="/communication-ui.js" defer></script>
+    <script src="/workspace-ui.js" defer></script>
+    <script src="/vm-ui.js" defer></script>
+    <script src="/media-library-store.js" defer></script>
+    <script src="/media-audio-engine.js" defer></script>
+    <script src="/media-visualizer.js" defer></script>
+    <script src="/entertainment-transfer.js" defer></script>
+    <script src="/games-ui.js" defer></script>
+    <script src="/media-metadata-ui.js" defer></script>
+    <script src="/host-media.js" defer></script>
+    <script src="/guide-ui.js" defer></script>
+    <script src="/device-preferences.js" defer></script>
+    <script src="/interactions.js" defer></script>
+    <script src="/on-device-inference.js" defer></script>
+    <script src="/on-device-chat.js" defer></script>
+    <script src="/codex-deliveries-ui.js" defer></script>
+<script src="/view-renderers.js" defer></script>
+    <script src="/auth-ui.js" defer></script>
+    <script src="/app.js" defer></script>
+    <script src="/provider-marks.js" defer></script>
+    <script src="/providers.js" defer></script>
+    <script src="/harnesses.js" defer></script>
+    <script src="/control-shell.js" defer></script>
+    <script src="/task-ui.js" defer></script>
+    <script src="/evaluations-ui.js" defer></script>
+    <script src="/harness-job-ui.js" defer></script>
+    <script src="/plugin-ui.js" defer></script>
+    <script src="/hexikeys-ui.js" defer></script>
+    <script src="/backup-ui.js" defer></script>
+    <script src="/local-release-ui.js" defer></script>
+    <script src="/google-backup.js" defer></script>
+    <script src="/portrait-avatar.js" defer></script>
+    <script src="/desktop-media.js" defer></script>
+    <script src="/incoming-voice-call.js" defer></script>
+    <script src="/integrations.js" defer></script>
+    <script src="/setup-prompt-ui.js" defer></script>
+    <script src="/live-voice.js" defer></script>
+    <script src="/avatar-viewer.js" defer></script>
+    <script src="/avatar-stage.js" defer></script>
+    <script src="/live-recording.js" defer></script>
+    <script src="/live-call.js" defer></script>
+    <script src="/dimensions-ui.js" defer></script>
+    <script src="/embedded-browser.js" defer></script>
+    <script src="/hexispace-embed.js" defer></script>
+    <script src="/live-realtime.js" defer></script>
+    <script src="/agent-mail.js" defer></script>
+    <script src="/agent-link.js" defer></script>
+    <script src="/live-generated-voice.js" defer></script>
+  </body>
+</html>

@@ -1,0 +1,25 @@
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained-dark.css");
+
+@define-color theme_bg_color #101e2d;
+@define-color theme_base_color #0b1827;
+@define-color theme_fg_color #e4f6ff;
+@define-color theme_selected_bg_color #16495b;
+@define-color theme_selected_fg_color #effbff;
+
+#login_window {
+  background-color: rgba(9, 22, 38, 0.96);
+  color: #e4f6ff;
+  border: 1px solid #395063;
+  border-radius: 16px;
+  padding: 10px;
+}
+#login_window entry, #login_window button {
+  background-image: none;
+  background-color: #142738;
+  color: #e4f6ff;
+  border-radius: 8px;
+}
+#login_window entry:focus, #login_window button:focus {
+  border-color: #65d4ed;
+}
+#panel_window { background-color: rgba(7, 17, 30, 0.9); }

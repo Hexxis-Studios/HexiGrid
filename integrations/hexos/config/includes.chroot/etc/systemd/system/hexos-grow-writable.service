@@ -1,0 +1,13 @@
+[Unit]
+Description=Expand HexOS writable storage
+After=local-fs.target
+Before=display-manager.service
+ConditionPathExists=/dev/disk/by-label/writable
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/resize2fs /dev/disk/by-label/writable
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

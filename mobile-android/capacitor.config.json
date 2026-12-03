@@ -1,0 +1,9 @@
+{
+  "appId": "app.hexigrid.mobile",
+  "appName": "HexiGrid",
+  "webDir": "www",
+  "loggingBehavior": "none",
+  "server": {
+    "androidScheme": "https"
+  }
+}

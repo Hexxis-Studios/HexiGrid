@@ -1,0 +1,97 @@
+.dimension-viewer {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.dimension-viewer[hidden], .dimension-output > [hidden] { display: none; }
+.dimension-toolbar, .dimension-actions { display: flex; align-items: center; gap: 6px; }
+.dimension-toolbar {
+  justify-content: space-between;
+  min-width: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.dimension-toolbar strong { min-width: 0; overflow-wrap: anywhere; }
+.dimension-actions button { display: grid; place-items: center; min-width: 40px; min-height: 40px; padding: 0; font-weight: 700; }
+.dimension-actions button[hidden] { display: none; }
+.dimension-actions button[aria-pressed="true"] { color: var(--mint); background: var(--surface-2); }
+.dimension-viewer .form-feedback { margin: 8px 12px; }
+.dimension-output {
+  grid-row: 3;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-height: 0;
+}
+.dimension-output iframe { width: 100%; height: 100%; border: 0; background: white; }
+.dimension-source { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; padding: 12px; gap: 8px; }
+.dimension-source pre { overflow: auto; margin: 0; padding: 12px; background: var(--bg); border-radius: 8px; }
+.dimension-source select { max-width: 100%; }
+.dimension-card { display: flex; flex-direction: column; align-items: flex-start; margin-block: 6px; text-align: left; overflow-wrap: anywhere; }
+.dimension-card small { color: var(--muted); }
+.dimension-library { min-width: 0; }
+.dimension-library .panel-heading { margin: 0 0 14px; }
+.dimension-heading { display:flex; gap:14px; align-items:center; }
+.dimension-heading > span { width:44px; height:44px; flex:none; display:grid; place-items:center; background:var(--mint-soft); color:var(--mint); border:1px solid var(--line); border-radius:14px; }
+.dimension-heading p { color:var(--muted); font-size:13px; margin:4px 0 0; }
+.dimension-tree { border-top:1px solid var(--line); padding-top:8px; }
+.dimension-tree details > div { margin:0 0 8px 7px; border-inline-start:1px solid var(--line-bright); padding-inline-start:12px; }
+.dimension-tree summary { color:var(--text); font-weight:600; }
+.dimension-tree summary::marker { color:var(--mint); }
+.dimension-launch { border:1px solid var(--line-bright); border-radius:8px; padding:8px 13px; font:inherit; font-weight:650; background:var(--mint-soft); color:var(--mint); cursor:pointer; }
+.dimension-caption { display:grid; min-width:0; gap:2px; }
+.dimension-caption small { color:var(--muted); overflow-wrap:anywhere; }
+.dimension-actions { flex-wrap:wrap; justify-content:flex-end; }
+.dimension-open .dimension-heading > span { display:none; }
+.dimension-actions button:focus-visible, .dimension-launch:focus-visible { outline:2px solid var(--mint); outline-offset:2px; }
+.dimension-tree details { padding-inline-start: 12px; margin-block: 6px; }
+.dimension-tree summary { cursor: pointer; padding: 8px 0; overflow-wrap: anywhere; }
+.dimension-open .dimension-library { align-self: start; max-height: 72vh; overflow: auto; }
+#view-dimensions.dimension-open.active-view {
+  display: grid;
+  grid-template-columns: minmax(150px, 240px) minmax(0, 1fr);
+  gap: 12px;
+}
+#view-dimensions .dimension-viewer, #view-live .dimension-viewer { height: min(72dvh, 900px); }
+#view-live .dimension-viewer { margin-top: 12px; }
+#view-room .room-layout.dimension-open {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+#view-room .dimension-open .room-sidebar, #view-room .dimension-open .room-context { display: none; }
+#view-room .chat-browser-panel { display:grid; grid-template-rows: auto minmax(0,1fr); min-width: 0; min-height: 0; padding: 0; margin: 0; overflow: hidden; }
+#view-room .chat-browser-panel[hidden] { display:none; }
+#view-browser.browser-fullscreen,#view-room .chat-browser-panel.browser-fullscreen {
+  position:fixed; inset:0; z-index:40; width:100%; max-width:none; height:100dvh;
+  margin:0; border:0; border-radius:0; background:var(--surface);
+}
+#view-room .room-layout.chat-browser-open {
+  grid-template-columns: clamp(196px, 18vw, 238px) minmax(245px, 1fr) minmax(330px, 1.2fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+#view-room .room-layout.chat-browser-open > :is(.room-context,.dimension-viewer) { display: none; }
+#view-room .room-layout.chat-browser-open:not(.chat-list-collapsed) > .room-sidebar { display: flex; }
+#view-room .room-layout.chat-browser-open.chat-list-collapsed { grid-template-columns: minmax(0,1fr) minmax(330px,1.2fr); }
+#view-room #chatBrowserToggle { display:grid; place-items:center; min-width:38px; min-height:38px; padding:0; }
+#view-room #chatBrowserToggle[aria-expanded="true"] { color: var(--mint); background: var(--surface-2); }
+@container workspace (max-width: 875px) {
+  #view-room .room-layout.chat-browser-open { grid-template-columns: clamp(155px, 18vw, 196px) minmax(0,1fr) minmax(285px,1.15fr); }
+  #view-room .room-layout.chat-browser-open.chat-list-collapsed { grid-template-columns: minmax(0,1fr) minmax(285px,1.15fr); }
+}
+@container workspace (max-width: 650px) {
+  #view-room .room-layout.chat-browser-open:not(.chat-list-collapsed) { grid-template-columns: clamp(155px, 27vw, 196px) minmax(0,1fr); }
+  #view-room .room-layout.chat-browser-open.chat-list-collapsed { grid-template-columns: minmax(0,1fr); }
+  #view-room .room-layout.chat-browser-open { grid-template-rows: minmax(0,1fr) minmax(0,1.1fr); }
+  #view-room .chat-browser-open .chat-browser-panel { grid-column: 1 / -1; }
+  #view-room .room-layout.chat-browser-open.mobile-show-chat > .room-sidebar { display:none; }
+  #view-room .room-layout.chat-browser-open.mobile-show-chat { grid-template-columns: minmax(0,1fr); }
+}
+@container workspace (max-width: 720px) {
+  #view-room .room-layout.dimension-open { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.1fr) minmax(0, 1fr); }
+  #view-room .dimension-viewer { grid-row: 1; }
+  #view-dimensions.dimension-open.active-view { grid-template-columns: minmax(0, 1fr); }
+  .dimension-open .dimension-library { max-height: 30dvh; }
+}

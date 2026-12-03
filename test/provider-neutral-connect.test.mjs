@@ -1,0 +1,200 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { readFile } from 'node:fs/promises';
+
+test('new agent form defaults to a provider-neutral local profile', async () => {
+  const elements = new Map();
+  const element = () => ({ value: '', textContent: '', innerHTML: '', checked: false, hidden: false, disabled: false, open: false, title: '', dataset: {},
+    classList: { add() {}, remove() {}, toggle() {} }, contains() { return false; }, focus() {}, scrollIntoView() {}, insertAdjacentHTML() {} });
+  const $ = selector => { if (!elements.has(selector)) elements.set(selector, element()); return elements.get(selector); };
+  const source = await readFile(new URL('../public/agent-ui.js', import.meta.url), 'utf8');
+  const context = vm.createContext({ $, state: { data: { agentLinks: [], providers: [], settings: { model: 'default' } } },
+    document: { addEventListener() {}, body: { classList: { add() {}, remove() {} } } },
+    window: { HexiGridViewRenderers: {} }, URL: { revokeObjectURL() {} },
+    agent: () => null, agentListLabel: item => item.name, modelOptions: () => '', modelInfo: () => null, availableModels: () => [], isHostBrowser: () => true,
+    renderAgentPhoto() {}, escapeHtml: value => String(value),
+  });
+  vm.runInContext(source, context);
+  vm.runInContext('renderAgentPhoto = () => {}', context);
+  context.openAgentModal();
+  assert.equal($('#transport').value, 'local-opencode');
+  assert.equal($('#agentConnectionSummary').textContent, 'Agent created in HexiGrid');
+  assert.equal($('#agentLearnFromConversations').checked, true);
+});
+
+test('AI connection choices do not recommend one vendor over local routes', async () => {
+  const source = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /OpenCode Zen · recommended|Recommended first cloud option/i);
+  assert.match(source, /<strong>AI account on this computer<\/strong>/);
+  assert.match(source, /<strong>API key<\/strong>/);
+  assert.match(source, /<select id="providerPreset"><option value="" selected disabled>Choose an API provider<\/option>/);
+  assert.match(source, /Choose a local model app/);
+  assert.match(source, /Choose an API provider/);
+  assert.match(source, /OpenCode Zen is an optional cloud connection/);
+  assert.match(source, /For a local route, choose Local model app or This device/);
+  assert.match(source, /<strong>Local model app<\/strong>/);
+  assert.match(source, /<strong>This device<\/strong>/);
+  const shell = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(shell, /<button class="connection-pill"[^>]*data-view="providers"[^>]*aria-label="Open AI connections to choose a model"/);
+  assert.match(source, /class="connection-kind hidden"[^>]*data-connection-kind="phone-app"/);
+  assert.match(source, /querySelectorAll\('\[data-connection-kind\]:not\(\.hidden\)'\)/);
+});
+
+test('provider connect stays disabled until required fields and API key are present', async () => {
+  const source = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function updateProviderSubmitState() {');
+  const end = source.indexOf('\nfunction renderProviders()', start);
+  assert.ok(start >= 0 && end > start, 'provider form state helpers exist');
+  const elements = new Map();
+  let formIsValid = true;
+  const element = () => ({ value: '', textContent: '', innerHTML: '', disabled: false, open: false, firstChild: { textContent: '' } });
+  const form = { checkValidity: () => formIsValid };
+  elements.set('#providerForm', form);
+  const context = vm.createContext({
+    URL,
+    document: { querySelector(selector) { if (!elements.has(selector)) elements.set(selector, element()); return elements.get(selector); } },
+    providerPresets: {
+      openai: { name: 'OpenAI', address: 'https://api.openai.com/v1', style: 'openai-responses', key: 'Paste key', hint: 'Choose OpenAI', guide: 'openai' },
+      ollama: { name: 'Ollama', address: 'http://127.0.0.1:11434/v1', style: 'openai-chat', key: 'Usually blank', hint: 'Start Ollama', guide: 'ollama' },
+      custom: { name: 'Compatible API', address: '', style: 'openai-chat', key: 'If required', hint: 'Set details', guide: 'compatibleApi' }
+    },
+    providerKeyRequired: address => String(address).includes('api.openai.com')
+  });
+  vm.runInContext(source.slice(start, end), context);
+  const get = selector => { if (!elements.has(selector)) elements.set(selector, element()); return elements.get(selector); };
+  get('#providerPreset').value = 'openai';
+  get('#providerAddress').value = 'https://api.openai.com/v1';
+  context.updateProviderSubmitState();
+  assert.equal(get('#providerForm button[type="submit"]').disabled, true, 'a key-required provider cannot be submitted with a blank key');
+  get('#providerKey').value = 'test-placeholder';
+  context.updateProviderSubmitState();
+  assert.equal(get('#providerForm button[type="submit"]').disabled, false, 'a valid key enables the connection action');
+  get('#providerKey').value = '   ';
+  context.updateProviderSubmitState();
+  assert.equal(get('#providerForm button[type="submit"]').disabled, true, 'whitespace does not count as a key');
+
+  get('#providerPreset').value = 'ollama';
+  get('#providerAddress').value = 'http://127.0.0.1:11434/v1';
+  get('#providerKey').value = '';
+  context.updateProviderSubmitState();
+  assert.equal(get('#providerForm button[type="submit"]').disabled, false, 'a local model app does not require a cloud key');
+
+  get('#providerPreset').value = 'custom';
+  formIsValid = false;
+  context.updateProviderSubmitState();
+  assert.equal(get('#providerForm button[type="submit"]').disabled, true, 'custom providers wait for their required name and address');
+});
+
+test('on-device readiness reports WebGPU separately from model memory fit', async () => {
+  const source = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
+  assert.match(source, /WebGPU is available\. Start with a lower-resource chat model; device memory and speed still vary\./);
+  assert.doesNotMatch(source, /models can run in this browser/i);
+});
+
+test('on-device model picker starts small, sorts by memory, and searches chat models only', async () => {
+  const source = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function onDeviceChatModels(');
+  const end = source.indexOf('\nasync function refreshOnDeviceCache(', start);
+  assert.ok(start >= 0 && end > start, 'the on-device model picker functions exist');
+  const elements = new Map();
+  const element = () => ({ value: '', className: '', textContent: '', innerHTML: '', disabled: false });
+  const models = Array.from({ length: 12 }, (_, index) => ({
+    id: `chat-${index}`, label: `Chat model ${index}`, vramRequiredMB: 100 + index * 10, lowResource: index < 10
+  }));
+  models.push({ id: 'snowflake-embed', label: 'Snowflake embedding model', vramRequiredMB: 20, lowResource: true });
+  models.push({ id: 'SmolLM2-360M-Instruct-q4f16_1-MLC', label: 'SmolLM2 360M Instruct q4f16_1', vramRequiredMB: 376.06, lowResource: true });
+  const context = vm.createContext({
+    document: { querySelector(selector) { if (!elements.has(selector)) elements.set(selector, element()); return elements.get(selector); } },
+    onDeviceCatalog: { capabilities: { supported: true }, models, selected: '', cache: { modelId: '', status: 'unknown' } },
+    escapeHtml: value => String(value)
+  });
+  vm.runInContext(source.slice(start, end), context);
+  context.renderOnDeviceCatalog();
+  const select = elements.get('#onDeviceModel');
+  assert.equal((select.innerHTML.match(/<option/g) || []).length, 8, 'the initial phone picker stays short');
+  assert.match(select.value, /^chat-/);
+  assert.doesNotMatch(select.innerHTML, /embedding/i);
+
+  elements.get('#onDeviceModelSearch').value = '360M';
+  context.renderOnDeviceCatalog();
+  assert.equal((select.innerHTML.match(/<option/g) || []).length, 1);
+  assert.equal(select.value, '');
+  assert.match(elements.get('#onDeviceModelChoices').textContent, /1 matching chat model/);
+});
+
+test('on-device connection actions stack cleanly on phone widths', async () => {
+  const providers = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
+  const styles = await readFile(new URL('../public/identity.css', import.meta.url), 'utf8');
+  assert.match(providers, /id="onDeviceModelSearch" type="search"/);
+  assert.match(providers, /Smaller models use less storage and memory, but may follow complex instructions less reliably/);
+  assert.match(styles, /@media\(max-width:650px\)\s*\{\s*#onDevicePanel \.form-actions \{ display:grid; grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(styles, /#onDevicePanel \.form-actions button \{ width:100%; min-height:48px/);
+});
+
+test('provider choices use a compact two-column phone layout', async () => {
+  const styles = await readFile(new URL('../public/identity.css', import.meta.url), 'utf8');
+  assert.match(styles, /@media\(max-width:760px\)\{\.connection-kind\{flex-basis:calc\(50% - 5px\)/);
+  assert.match(styles, /\.connection-kind\{[^}]*grid-template-columns:32px minmax\(0,1fr\);min-height:112px/);
+});
+
+test('Remove download stays disabled until the selected model is cached', async () => {
+  const source = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function onDeviceChatModels(');
+  const end = source.indexOf('\nasync function refreshOnDeviceCache(', start);
+  assert.ok(start >= 0 && end > start, 'the on-device catalog renderer exists');
+  const elements = new Map();
+  const element = () => ({ value: '', className: '', textContent: '', innerHTML: '', disabled: false });
+  const context = vm.createContext({
+    document: { querySelector(selector) { if (!elements.has(selector)) elements.set(selector, element()); return elements.get(selector); } },
+    onDeviceCatalog: { capabilities: { supported: true }, models: [{ id: 'tiny-model', label: 'Tiny model', vramRequiredMB: 256, lowResource: true }, { id: 'another-model', label: 'Another model', vramRequiredMB: 512, lowResource: true }], selected: 'tiny-model', cache: { modelId: 'tiny-model', status: 'empty' } },
+    escapeHtml: value => String(value)
+  });
+  vm.runInContext(source.slice(start, end), context);
+  context.renderOnDeviceCatalog();
+  assert.equal(elements.get('[data-on-device-clear]').disabled, true);
+  assert.match(elements.get('#onDeviceModelInfo').innerHTML, /No downloaded files yet/);
+
+  context.onDeviceCatalog.cache.status = 'cached';
+  context.renderOnDeviceCatalog();
+  assert.equal(elements.get('[data-on-device-clear]').disabled, false);
+  assert.match(elements.get('#onDeviceModelInfo').innerHTML, /already saved in this browser/);
+
+  context.onDeviceCatalog.selected = 'another-model';
+  context.renderOnDeviceCatalog();
+  assert.equal(elements.get('[data-on-device-clear]').disabled, true);
+});
+
+test('Pair an existing agent opens and focuses the existing invitation form', async () => {
+  const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(html, /data-action="open-agent-link-invite"[\s\S]*?<strong>Pair an existing agent<\/strong>/);
+  const setup = html.slice(html.indexOf('<section id="view-setup"'), html.indexOf('</section>', html.indexOf('<section id="view-setup"')) + 10);
+  assert.match(setup, /Connect your agents, models, and devices[\s\S]*?Pair an existing agent[\s\S]*?OPTIONAL AGENT CONNECTOR[\s\S]*?iLands connection/);
+  assert.match(setup, /data-action="open-agent-link-invite">Pair an existing agent<\/button>/);
+  assert.doesNotMatch(setup, /connection-card featured/);
+  const renderers = await readFile(new URL('../public/view-renderers.js', import.meta.url), 'utf8');
+  assert.match(renderers, /bridge\.runnerInstalled \? "iLands Runner detected" : "iLands connection optional"/);
+  const integrations = await readFile(new URL('../public/integrations.js', import.meta.url), 'utf8');
+  assert.match(integrations, /<form id="desktopBridgeForm"/);
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /Run a model on this phone, connect a compatible local model server, or add a provider API key/);
+  const start = app.indexOf('function openAgentLinkInvite() {');
+  const end = app.indexOf('\n}', start);
+  assert.ok(start >= 0 && end > start, 'the pair action has a dedicated navigation helper');
+  const events = [];
+  const context = vm.createContext({
+    continueConnectAction: () => events.push('close'),
+    closeConnectModal: () => events.push('close'),
+    showView: view => events.push(`view:${view}`),
+    setTimeout: (callback, delay) => { assert.equal(delay, 0); callback(); },
+    window: { HexiGridOpenAgentInvitation() { events.push('scroll:start'); } }
+  });
+  vm.runInContext(app.slice(start, end + 2), context);
+  context.openAgentLinkInvite();
+  assert.deepEqual(events, ['close', 'view:integrations', 'scroll:start']);
+  events.length = 0;
+  context.window.HexiGridAndroidProviderHttp = {};
+  context.window.HexiGridOpenAgentInvitation = () => events.push('scroll:start');
+  context.openAgentLinkInvite();
+  assert.deepEqual(events, ['close', 'view:integrations', 'scroll:start'], 'the existing Companion invitation action remains available on mobile');
+});

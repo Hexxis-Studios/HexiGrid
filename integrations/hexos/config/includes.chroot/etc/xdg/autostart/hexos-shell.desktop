@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=HexOS Desktop
+Comment=Start the HexOS desktop shell
+Exec=/usr/bin/python3 /opt/hexos/hexos-shell.py
+OnlyShowIn=LXDE;
+X-GNOME-Autostart-enabled=true

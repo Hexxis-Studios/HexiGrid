@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>HexOS Browser</title>
+  <link rel="stylesheet" href="browser.css">
+</head>
+<body>
+  <div class="stage">
+    <section class="win" id="win" aria-label="HexOS Browser">
+      <div class="titlerow" id="titlebar">
+        <div class="wc" aria-label="Window controls">
+          <button id="closeWindow" aria-label="Close window" title="Close window"><span aria-hidden="true">×</span></button>
+          <button id="minimize" aria-label="Minimize" title="Minimize"><span aria-hidden="true">−</span></button>
+          <button id="maximize" aria-label="Maximize" title="Maximize"><span aria-hidden="true">□</span></button>
+        </div>
+        <div class="tabs" id="tabs" role="tablist" aria-label="Open tabs"></div>
+        <button class="nt" id="newTab" aria-label="New tab" title="New tab · Ctrl+T">+</button>
+      </div>
+      <div class="toolbar" id="toolbar" role="toolbar" aria-label="Navigation and address bar">
+        <button class="rb" id="back" aria-label="Back" title="Back · Alt+Left" disabled><svg viewBox="0 0 24 24"><path d="M15 6 9 12l6 6"/></svg></button>
+        <button class="rb" id="forward" aria-label="Forward" title="Forward · Alt+Right" disabled><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+        <button class="rb" id="reload" aria-label="Reload" title="Reload · Ctrl+R"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg></button>
+        <button class="rb" id="browserHome" aria-label="Home" title="Home" hidden><svg viewBox="0 0 24 24"><path d="m3 11 9-8 9 8v9h-6v-6H9v6H3z"/></svg></button>
+        <div class="omni-wrap" id="addressPill">
+          <form class="omni" id="addressForm">
+            <svg class="lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            <input id="urlbar" aria-label="Address and search bar" type="text" role="combobox" aria-autocomplete="list" aria-controls="addressSuggestions" aria-expanded="false" placeholder="Search Google or type a URL" autocomplete="off" spellcheck="false">
+            <button class="star" id="bookmarkCurrent" type="button" aria-label="Bookmark this page" title="Bookmark · Ctrl+D"><svg viewBox="0 0 24 24"><path d="m12 4 2.4 5 5.4.6-4 3.7 1.1 5.3L12 16l-4.9 2.6 1.1-5.3-4-3.7 5.4-.6z"/></svg></button>
+          </form>
+          <div id="addressSuggestions" class="address-suggestions" role="listbox" aria-label="Matching bookmarks and history" hidden></div>
+        </div>
+        <div class="pchip-wrap">
+          <button class="pchip" id="profileButton" aria-haspopup="dialog" aria-expanded="false"><span class="av" id="profileAvatar">H</span><span class="pn" id="profileName">HexOS</span><svg class="chev" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></svg></button>
+          <div class="pop" id="profileMenu" role="dialog" aria-label="Browser profiles" hidden></div>
+        </div>
+        <button class="rb" id="menuButton" aria-label="Browser menu" title="Browser menu"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+        <div class="pop" id="menu" role="menu" hidden>
+          <button class="pi" id="menuAddress">Search or enter an address <kbd>Ctrl+L</kbd></button>
+          <button class="pi" id="menuBookmark">Bookmark this page <kbd>Ctrl+D</kbd></button>
+          <button class="pi" data-page="history">History <kbd>Ctrl+H</kbd></button>
+          <button class="pi" data-page="downloads">Downloads <kbd>Ctrl+J</kbd></button>
+          <button class="pi" id="closeWindowMenu" type="button">Close window <kbd>Ctrl+Shift+W</kbd></button>
+          <button class="pi" data-page="bookmarks">Bookmark manager</button>
+          <button class="pi" data-page="passwords">Saved logins</button>
+          <button class="pi" data-page="settings">Settings</button>
+          <div class="sep"></div>
+          <div class="pi zoom-row"><span>Zoom</span><button class="zb" id="zoomOut" aria-label="Zoom out">−</button><span id="zoomLabel">100%</span><button class="zb" id="zoomIn" aria-label="Zoom in">+</button></div>
+        </div>
+      </div>
+      <nav class="bmbar" id="bookmarkBar" aria-label="Bookmarks bar"></nav>
+      <div class="content" id="content">
+        <main class="page" id="page" aria-label="Browser page">
+          <div class="lbar" id="loadingBar"></div>
+          <section class="view ntp on" data-view="newtab" aria-label="New tab page">
+            <div class="ntp-wrap">
+              <div class="ntp-clock" id="clock"></div><div class="ntp-date" id="date"></div>
+              <div class="ntp-wm">HEXOS</div><div class="ntp-sub">BROWSER</div>
+              <form class="ntp-srch" id="newTabSearch"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input id="newTabQuery" aria-label="Search or enter a website" placeholder="Search Google or type a URL"><kbd>Enter</kbd></form>
+              <div class="tiles" id="shortcuts" role="list" aria-label="Shortcuts"></div>
+              <button class="clrlink" id="addShortcut" type="button">＋ Add shortcut</button>
+              <div class="ntp-sec" id="recentSection"><div class="ntp-sec-hd"><span>Recent pages</span><button class="clrlink" id="clearRecent" type="button">Hide recent pages</button></div><div id="recentList"></div></div>
+            </div>
+          </section>
+          <section class="view webpage" data-view="site" aria-label="Web page"><div id="webviews"></div></section>
+          <section class="view history" data-view="history" aria-label="History">
+            <div class="internal-hd"><h2>History</h2><button class="clr" id="clearHistory" type="button">Clear history</button></div>
+            <details id="closedTabs" class="closed-tabs" hidden><summary>Recently closed tabs</summary><div id="closedTabList"></div></details>
+            <div id="historyList"></div>
+          </section>
+          <section class="view downloads" data-view="downloads" aria-label="Downloads"><div class="internal-hd"><h2>Downloads</h2><button class="clr" id="openDownloads">Open downloads folder</button></div><div id="downloadList"></div></section>
+          <section class="view bookmarks-page" data-view="bookmarks" aria-label="Bookmarks"><div class="internal-hd"><h2>Bookmarks</h2><button class="clr" id="addBookmark">Add bookmark</button></div><div id="bookmarkList"></div></section>
+          <section class="view passwords-page" data-view="passwords" aria-label="Saved logins">
+            <div class="internal-hd"><div><h2>Saved logins</h2><p class="page-note">Passwords are encrypted with the HexOS system keyring and stay in this profile.</p></div></div>
+            <form class="credential-form" id="passwordForm">
+              <label>Website<input id="passwordOrigin" type="url" autocomplete="url" placeholder="https://example.com" required></label>
+              <label>Username<input id="passwordUsername" type="text" autocomplete="username" maxlength="256" required></label>
+              <label>Password<input id="passwordValue" type="password" autocomplete="new-password" maxlength="4096" required></label>
+              <button class="btn p" type="submit">Save login</button>
+            </form>
+            <div class="note-box" id="passwordVaultNote" role="status"></div>
+            <div id="passwordList"></div>
+          </section>
+          <section class="view settings" data-view="settings" aria-label="Settings">
+            <div class="set-side"><div class="set-sh">HexOS Browser</div><button class="ssi on" data-settings="general">General</button><button class="ssi" data-settings="appearance">Appearance</button><button class="ssi" data-settings="profiles">Profiles</button><button class="ssi" data-settings="sync">Sync</button><button class="ssi" data-settings="drm">DRM</button></div>
+            <div class="set-main" id="settingsContent"></div>
+          </section>
+          <div class="findbar" id="findBar" hidden><input id="findQuery" aria-label="Find in page" placeholder="Find in page"><span id="findCount" class="fc"></span><button id="findPrev" class="rb" aria-label="Previous match">↑</button><button id="findNext" class="rb" aria-label="Next match">↓</button><button id="findClose" class="rb" aria-label="Close find">×</button></div>
+        </main>
+      </div>
+      <div class="statusbar" role="status"><span class="sb-url" id="statusUrl"></span><span class="sb-r"><span>HexOS Browser</span><span>·</span><span id="statusProfile"></span></span></div>
+      <div class="pop" id="tabMenu" role="menu" hidden></div>
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </section>
+  </div>
+  <script src="browser.js"></script>
+</body>
+</html>

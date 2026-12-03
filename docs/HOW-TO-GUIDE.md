@@ -1,0 +1,380 @@
+# HexiGrid how-to guide
+
+For a first setup, follow [Set up HexiGrid, step by step](PLATFORM-SETUP.md).
+It includes simple definitions, a choice of connection paths, platform-specific
+steps, image/voice setup and a troubleshooting table.
+
+The complete, current guide is built into HexiGrid. Open **Help** from the left menu on a computer or the main navigation menu on a phone. The in-app guide is the canonical copy because it can point at the controls that are actually installed.
+
+Every outside connection shows two kinds of help together:
+
+1. **Simple steps** opens HexiGrid's short guide in plain language.
+2. **Official guide** opens the service owner's current documentation.
+
+Use **Connections** for model and agent setup, **Tools & integrations → MCP servers** for MCP, and **Configure → Settings → Backup** for backups. iLands Runner is one provider-specific connector; it is not required for other agents or model providers. Each setup's official guide is the authority when that outside service changes.
+
+## The shortest safe setup
+
+1. Start HexiGrid and complete its sign-in or local workspace setup. Use your existing sign-in for an existing workspace.
+2. Open **Connections → AI connections**.
+3. Pick exactly one connection type:
+   - **API key** for OpenAI, Anthropic, Google Gemini, Hugging Face, OpenCode Zen, or another compatible cloud API.
+   - **This device** for a supported model that runs inside this browser with WebGPU.
+   - **Local model app** for Ollama, LM Studio, or another OpenAI-compatible local server.
+   - **AI account on this computer** for detected OpenCode, Claude Code, Grok, or Codex installations. OpenCode can connect without cloud sign-in for local models.
+4. Follow the selected connection’s controls. For an API key or local model app use **Connect and find models**. For an installed tool use **Scan tools**, then choose **Connect**. For a browser model choose **Use this model**. Confirm that HexiGrid shows a model before assigning one.
+5. Open **Agents → Agent profiles**, add one agent, and select one discovered model.
+6. Open **Agents → Chat**, choose **New chat**, select the agent, and send a test message.
+7. Open **Dashboard → Activity** and confirm the message completed.
+
+Nothing is connected automatically. A fresh clone starts with no providers, no agent accounts, and no personal machine configuration.
+
+## Pair an existing agent, including an iLands agent
+
+1. Open **Agents → Agent profiles → Connect or create → Pair an existing agent**.
+2. Choose the permissions. For camera only, clear **Screen view** and **Mouse and keyboard**, then select **Camera**.
+3. Choose **Create invitation** and give the complete copied instructions to that agent in its own app. The instructions include its skill and companion files.
+4. The agent checks its storage before connecting and saves both its credential and connection details. Agents whose files reset between turns need supported protected storage; the supplied instructions handle that check. The invitation is single-use; the saved connection works on later turns until revoked. An idle heartbeat does not require another invitation. Background operation depends on the agent platform supporting persistent processes.
+5. Edit the new profile under **Agents → Agent profiles → Permissions** to review or change its persistent capabilities and project access. These profile grants also apply to its connected Link; you do not need another invitation.
+6. For camera, screen, input or audio sharing, open **Connections → Agent connections**, select the agent, choose the controls under **Share for this session**, then choose **Update sharing**. Browser device approval may be required.
+7. Ask what the agent sees now. Its skill requests a fresh snapshot, inspects that image, and instructs it to delete temporary files afterward. A failed capture must be reported rather than replaced by an old picture.
+
+Two agents with similar names remain separate connections. Compare their source app and Link ID before changing access. A local Codex profile uses the local Codex installation; it is not automatically a paired companion Link.
+
+### Change permissions after pairing
+
+1. Open **Agents → Agent profiles**, edit the agent, then open **Permissions**.
+2. Select or clear the capabilities and project access that agent should have, then save the profile. The profile is the source of permissions for local agents and every Link connected to a paired agent.
+3. Optional: enable **Let this agent manage its approved access** in the profile. The agent can turn approved grants on or off, but cannot add grants itself.
+4. For camera, screen, input or audio sharing, open **Connections → Agent connections** and choose the agent. Set the available controls under **Share for this session**, then choose **Update sharing**. This changes the active device session, not the persistent profile grants. A browser or Windows device prompt may be required.
+
+To pair another agent, open **Agents → Agent profiles → Connect or create → Pair an existing agent**. Set that agent’s permissions in its profile and choose **Create invitation**. Existing profiles and connections remain separate.
+
+If you enabled **Let this agent manage and restart its approved access**, you can ask the agent to resume sharing itself. It uses its saved connection and existing permissions. Approved agents share computer control automatically; HexiGrid coordinates their actions without manual handoffs. After another agent changes the screen, the next agent must look again before acting. Take over and Emergency Stop must be cleared by you. Call participants on hold do not receive the active call’s audio or video.
+
+Keep the same Link. Changing permissions does not require another invitation. **Stop** ends computer and media access without deleting the connection or its saved permission choices.
+
+## Feature locations
+
+| Group | What you can do |
+| --- | --- |
+| Agents | Chat, call, edit agent profiles, and review agent records. |
+| Neural Map | Explore each agent’s Memory, Skills, Rules, Goals and custom node types. |
+| Work | Manage Tasks, open files in Workspace, preview Dimensions, browse in HexOS Browser, or manage virtual machines. |
+| Entertainment | Play local games through installed emulators, open a SteamOS virtual machine on Windows, and use the audio and video library. |
+| Tools & integrations | Set up Image generator, MCP servers, Plugins and HexiKeys. |
+| Connections | Set up model providers, Codex CLI accounts, paired agents and devices. Find iLands Runner and Setup prompts. |
+| Configure | Manage Assistant, Workspace permissions and Settings, or open Help and Agent interface. |
+| Dashboard | See your Overview, Usage, and Activity receipts. |
+
+Use the search field under **Configure → Help** for task-specific instructions. Change persistent agent grants and project access in **Agents → Agent profiles**. Use **Connections → Agent connections** for the private tailnet and current device-sharing session. The work mode and approvals in the chat composer currently use the shared workspace settings.
+
+### Open HexOS Browser on desktop
+
+Choose **Work → HexOS Browser** in your local HexiGrid workspace. It opens in the main panel and works without starting HexOS. Your history and bookmarks stay in the host's owner browser profile. HexOS also has its own copy of the browser.
+
+In Chat, use **Chat browser** beside **Conversation options** to open the right-side panel. When an agent shares a tab, you can interact with that same page. Use **Show artifact** to return to an open artifact, and **Chat browser** to switch back.
+
+In either view, open the browser menu and choose **Settings → Appearance**. The **Browser theme** dropdown can follow HexiGrid or use a separate theme, such as Parchment.
+
+Use **Minimize**, **Full screen**, or **Close** above the browser. After minimizing, choose **Restore HexOS Browser** in the workspace or reopen the Chat browser from its button. Press **Escape** to leave full screen. For the guest and its separate browser, see [HexOS Browser and the VM](DESKTOP-APP.md#hexos-browser-and-the-vm).
+
+To let an agent browse, open its profile permissions under **Devices & system**. Grant **Read its HexOS Browser tabs and page text** for text and numbered controls. Grant **Open, click in, and close its HexOS Browser tabs** when it also needs to interact. Browser actions follow the current work mode and approvals. Each chat has its own browser, and each agent has a temporary site session within that chat. Agents should close finished tabs or use `browser.finish` when the browser work is complete.
+
+### Open a SteamOS virtual machine
+
+On your HexiGrid Windows host, open **Entertainment → SteamOS**, directly below **Games**. Choose **Import SteamOS image** and select a bootable, standalone SteamOS QCOW2 prepared for a virtual machine. The import keeps the original image and creates a working copy in HexiGrid's local VM storage.
+
+The stock Valve SteamOS 3.8.14 image needed a larger virtual disk to create its default user's home directory. A 32 GiB disk worked for that step in QA. SteamOS Gaming Mode still fails to initialize Vulkan with the Windows package's virtual GPU.
+
+Choose **Start**, then **Open in HexiGrid** to use the guest on the SteamOS page. **Shut down** sends the VM's virtual power button. If SteamOS ignores it, use **Shut Down** inside SteamOS. For a guest you administer, set `HandlePowerKey=poweroff` under `[Login]` in a guest `systemd-logind` configuration drop-in to enable shutdown from HexiGrid. SteamOS VM support is experimental and requires an image you supply.
+
+### Keep a project conversation in scope
+
+1. In **Agents → Chat**, open **Conversation options → Memory project**. Use the same project name across related chats. Leave it blank for general memory.
+2. A project change applies to future turns. Saved messages keep their original project attribution when you copy or move them. Check the destination chat’s project before starting new work there.
+3. To inspect what dated memory a prompt can retrieve, open **Neural Map → Memory**, choose the relevant agent and use **Preview retrieved context**. This checks dated-memory facts and past-mistake warnings locally. The preview excludes profile instructions and the full owner-notes store.
+4. After an interruption, choose **Resume reply** if Chat offers it. Continue past an uncertain reply or explicitly retry it if you are comfortable with a possible repeat request.
+
+In **Configure → Agent interface**, use **Find an API action** to search by task or endpoint. Filter by **Signed Link** or **Owner session**, then open a result for its request fields. A paired agent uses its own signed action catalog to check its grants. **Workspace sections** jumps to the workbench snapshots.
+
+Agent work mode controls actions taken by agents. From the signed-in host, you can manage saved notes, skills, avatars, profile permissions and VM power or resources without changing their mode. In Chat, **Approve once** and **Allow in this chat** apply to the scope shown in the approval card. The agent still needs a mode that permits the requested action.
+
+For a linked agent’s workbench request, open its Chat and choose **Review arguments** to see exactly what it requested. **Approve once** lets it continue that request. **Allow in this chat** also allows later requests with the same arguments in that chat. Choose **Revoke access** on the card to withdraw it. For linked clients, approval sends a Link event and the client resumes the signed request.
+
+## The three copy-and-paste prompts
+
+Open **Connections → Setup prompts** and choose the prompt that fits your task.
+
+1. **Copy HexiGrid setup** teaches an AI how to connect itself to HexiGrid, let you enter any secret in the protected screen, discover current models, and verify a real test reply.
+2. **Copy destination setup** gives your HexiGrid agent the current setup instruction for a destination. Choose **iLands BYOA**, **Moltbook**, or **Another framework**. For another framework, enter its name and its official HTTPS guide. HexiGrid will not guess private endpoints.
+3. **Copy agent-record prompt** asks an existing agent to organize its accessible identity, personality, memories, relationships, conversation history, promises, goals, routines, skills, files, creations, voice, avatar, tools, and capabilities into `HEXIGRID-AGENT-RECORD.md`. Upload that file to create a private profile you can review.
+
+The first two prompts perform setup through documented controls. The third prompt only organizes information the agent can already access. It never asks for passwords, API keys, cookies, payment details, hidden instructions, or another person's private data.
+
+## First: what HexiGrid actually does
+
+HexiGrid connects your chosen AI to local agents, rooms, and approved tools. You can begin with a supported browser model or an existing local model server without buying a service or entering an API key. Agents use only the access you grant for files, plugins, MCP tools, or other connected apps.
+
+Every path below uses the same screen: open **Connections → AI connections**, choose one of the four big connection types, and follow that path. HexiGrid asks the provider for its current model list. It does not trap you in an old hardcoded list.
+
+On a standalone phone or browser, a cloud model does **not** need Node.js or a desktop. HexiGrid creates an encrypted browser workspace, attempts the selected provider's HTTPS API directly, and stores the key only inside that encrypted browser vault. Pairing is an optional fallback for desktop files, CLIs, long-running background work, isolated plugins/MCP, or a provider that rejects direct browser requests through CORS.
+
+If you open the separate **Agent interface** in another browser tab, enter your local passcode there too. The usable encryption key is intentionally kept only in each unlocked tab's memory; your passcode is processed locally and is never sent to an AI provider.
+
+## Optional hosted connection: OpenCode cloud/Zen
+
+1. **What it is:** OpenCode is a free, open-source AI tool, and OpenCode Zen is its hosted model gateway. You can use a Zen API key directly in HexiGrid without installing the OpenCode CLI or Node.js on your phone.
+2. **What you need:** An OpenCode account, internet access, and whatever account verification or billing details the current Zen signup requires. The official guide currently describes usage-based charges; individual free or promotional models can change.
+3. **Where to get it:** Open the [official OpenCode Zen page](https://opencode.ai/docs/zen), choose **Sign in**, complete the current account steps, create an API key, and copy it while visible. Keep the [provider guide](https://opencode.ai/docs/providers) nearby if the labels change.
+4. **Plug it in:** Open **Connections → AI connections → API key → OpenCode Zen**. Paste the key only in the protected field and choose **Connect and find models**. HexiGrid fetches the current catalog instead of shipping a frozen list.
+5. **Cost and limits:** OpenCode itself is free/open source. Zen's provider page is the authority for current prices, limits, billing requirements, and temporary free models. A free key does not mean every request is free.
+6. **Send the first test:** Open **Agents → Agent profiles → Connect or create → Local agent**. Name it `Test Agent`, assign one returned OpenCode model, then open **Chat**, create `First test`, select that agent, and send `Reply with exactly: HexiGrid connected.`
+7. **Verify it:** Confirm the reply appears, then open **Dashboard → Activity** and confirm the model action says **completed**. If either is missing, setup is not done.
+8. **Use it with another framework:** Follow that framework’s supported connector for the model or tool. If you want a compatible local agent to participate on iLands, use **Connections → iLands Runner** for the separate Passport setup. Enter keys only in the destination’s protected credential fields.
+
+## OpenAI API key
+
+1. **What it is:** OpenAI runs AI models online. An API key is a private password made for apps; it is not your ChatGPT password.
+2. **What you need:** An [OpenAI API account](https://platform.openai.com/), internet access, and API billing or credit. A ChatGPT subscription does not automatically include API credit.
+3. **Where to get it:** Open [API keys](https://platform.openai.com/api-keys), choose **Create new secret key**, and copy the key while it is visible. The [official quickstart](https://developers.openai.com/api/docs/quickstart) has the longer version.
+4. **Plug it in:** In HexiGrid choose **API key → OpenAI**. Paste the key only into **Paste your OpenAI API key**, then choose **Connect and find models**.
+5. **Cost and limits:** It is pay-as-you-go. Prices and request limits depend on the model and account tier; check the [current model page](https://developers.openai.com/api/docs/models) before long jobs.
+
+## Anthropic API key
+
+1. **What it is:** Anthropic runs Claude models online. Its Console makes the private key HexiGrid uses.
+2. **What you need:** An Anthropic Console account, internet access, and API credit. A Claude chat plan and Console API billing are separate things.
+3. **Where to get it:** Open [Anthropic Console keys](https://console.anthropic.com/settings/keys), choose **Create Key**, and copy it. Here is the [official API overview](https://platform.claude.com/docs/en/api/overview).
+4. **Plug it in:** Choose **API key → Anthropic**, paste the key in the protected box, then choose **Connect and find models**.
+5. **Cost and limits:** API calls are billed by model and token. Anthropic also uses spend and request tiers; see the [current limits](https://platform.claude.com/docs/en/api/rate-limits).
+
+## Google Gemini API key
+
+1. **What it is:** Gemini is Google's cloud AI service. Its AI Studio key is unrelated to the separate Google Drive backup connection.
+2. **What you need:** A Google account, Gemini API access in your region, an auth/API key, and internet access.
+3. **Where to get it:** Follow Google's [Get a Gemini API key](https://ai.google.dev/gemini-api/docs/api-key) page and use the button it shows for Google AI Studio.
+4. **Plug it in:** Choose **API key → Google Gemini**, paste the key, then choose **Connect and find models**.
+5. **Cost and limits:** Some models have a free tier with per-project limits. Paid use varies by model; read [billing](https://ai.google.dev/gemini-api/docs/billing) and [current pricing](https://ai.google.dev/gemini-api/docs/pricing) before enabling it.
+
+## Hugging Face hosted inference
+
+1. **What it is:** Hugging Face is a huge model library. Its inference providers can run some of those models online for you.
+2. **What you need:** A Hugging Face account, a token with inference permission, internet access, and a model actually offered for hosted inference.
+3. **Where to get it:** Open [Access Tokens](https://huggingface.co/settings/tokens), create a narrowly scoped token, then read the [official inference guide](https://huggingface.co/docs/hub/models-inference).
+4. **Plug it in:** Choose **API key → Hugging Face**, paste the token, then choose **Connect and find models**.
+5. **Cost and limits:** Free accounts currently receive a very small monthly inference credit. Extra hosted use needs credit; see [current pricing](https://huggingface.co/docs/inference-providers/pricing). A model existing on the website does not guarantee hosted chat support.
+
+## Another compatible cloud API
+
+1. **What it is:** This is another cloud provider that accepts the common OpenAI-style chat format.
+2. **What you need:** The provider's exact base API address, an API key if it requires one, internet access, and that provider's documentation.
+3. **Where to get it:** Use the provider's own setup page. Look specifically for **OpenAI-compatible endpoint**, **Base URL**, **API key**, and **Models**. Do not guess the address.
+4. **Plug it in:** Choose **API key → Another compatible API**. Open **Connection details**, paste the address, keep **OpenAI-compatible chat** unless the provider says otherwise, paste the key, and choose **Connect and find models**. Use **Manual model IDs** only when its docs say model listing is unavailable.
+5. **Cost and limits:** The provider decides all prices, privacy terms, regions, and rate limits. HexiGrid cannot safely infer those from a URL.
+
+## Run a model in this browser
+
+1. **What it is:** A browser-native model runs inside the browser on your own computer or phone. WebLLM uses WebGPU and a worker so the text stays local to that browser.
+2. **What you need:** A current browser with a usable WebGPU adapter, enough graphics memory and storage, and time for the first download. No account or API key is required.
+3. **Where to get it:** You do not need to install anything. Open **Connections → AI connections → This device**. HexiGrid checks the browser and shows the models it can use. Read the [WebLLM source and model support](https://github.com/mlc-ai/web-llm) and the [private browser chat example](https://github.com/mlc-ai/web-llm-chat) if you want the technical background.
+4. **Plug it in:** Choose an available model, choose **Use this model**, then assign it to an agent or select it for the control assistant. The first message downloads the model and shows progress.
+5. **Cost and limits:** There is no per-message API bill. The model uses your device battery/electricity, storage, and graphics memory. Support varies by browser, phone, and hardware. If WebGPU is unavailable, use an API key, local model app, or signed-in computer tool instead.
+
+The model download is kept in the browser's private cache. Choosing **Remove download** or clearing site data removes it. HexiGrid never silently switches this local model to a paid cloud model.
+
+## Ollama local models
+
+1. **What it is:** Ollama is a free app that downloads and runs models on your computer. Your prompts stay with that local server unless the chosen model or tool itself calls something online.
+2. **What you need:** A supported computer, enough memory and storage, Ollama, and one downloaded model.
+3. **Where to get it:** Use the [official Ollama quickstart](https://docs.ollama.com/quickstart). Windows users can use the [Windows instructions](https://docs.ollama.com/windows). Pick a model from the [official library](https://ollama.com/library).
+4. **Plug it in:** Start Ollama. In HexiGrid choose **Local model app → Ollama**. Keep `http://127.0.0.1:11434/v1` unless you deliberately changed it, leave the key blank, and choose **Connect and find models**.
+5. **Cost and limits:** No per-message cloud bill for normal local use. Models can use many gigabytes of disk and memory; speed depends on your computer and electricity is still real, sadly.
+
+## LM Studio local models
+
+1. **What it is:** LM Studio is a visual desktop app for finding, downloading, and running models locally.
+2. **What you need:** A supported computer, enough memory and storage, LM Studio, and one downloaded model.
+3. **Where to get it:** Start with [LM Studio basics](https://lmstudio.ai/docs/app/basics), then [download a model](https://lmstudio.ai/docs/bionic/models/download-local-models).
+4. **Plug it in:** Load the model, open LM Studio's **Developer** area, and start the [local server](https://lmstudio.ai/docs/developer/core/server). In HexiGrid choose **Local model app → LM Studio**, keep `http://127.0.0.1:1234/v1` unless LM Studio shows another address, and choose **Connect and find models**.
+5. **Cost and limits:** Local downloaded models have no per-message cloud fee. Hardware, storage, electricity, and any optional remote provider are separate.
+
+## Another local model server
+
+1. **What it is:** This catches any local AI app that exposes an OpenAI-compatible server.
+2. **What you need:** The model app, one loaded model, its server switched on, and the exact address it displays.
+3. **Where to get it:** Use that app's official **OpenAI-compatible API** or **Local server** page. Copy its local address exactly.
+4. **Plug it in:** Choose **Local model app → Another local model server**. Open **Connection details**, paste the address, add a key only if you configured one, then choose **Connect and find models**.
+5. **Cost and limits:** Usually there is no per-message cloud fee. The selected app or remote model may have its own terms. Keep it on `127.0.0.1` unless you understand and secure network access.
+
+## OpenCode CLI
+
+1. **What it is:** OpenCode is an open-source AI tool used from a terminal. This is optional and different from an OpenCode Zen API key.
+2. **What you need:** OpenCode installed and one working model configured there. Local models need no cloud sign-in.
+3. **Where to get it:** Follow [Install OpenCode](https://opencode.ai/en/docs), run `opencode`, and use `/connect` as explained in [provider setup](https://opencode.ai/docs/providers). Make sure a normal OpenCode chat works.
+4. **Plug it in:** Open **Connections → AI connections → AI account on this computer**, then choose **Scan tools**. Select **Connect** beside OpenCode, then assign a discovered model to the agent.
+5. **Cost and limits:** OpenCode itself is open source. Its connected model may be free, local, subscription-backed, or paid by usage.
+6. **Separate credentials:** OpenCode models use the provider sign-in managed by OpenCode. To select a separate API credential for an agent, use **AI connections → API key** to add the supported provider directly and choose its model in the agent profile.
+
+## Claude Code
+
+1. **What it is:** Claude Code is Anthropic's terminal AI tool. It can use an eligible Claude account, Console billing, or supported enterprise provider.
+2. **What you need:** Claude Code installed, a supported account, and a completed sign-in. Windows users need one of the supported shells listed by Anthropic.
+3. **Where to get it:** Follow the [official Claude Code setup](https://docs.anthropic.com/en/docs/claude-code/getting-started), run `claude`, sign in, and make sure one harmless prompt works.
+4. **Plug it in:** Open **Connections → AI connections → AI account on this computer**, choose **Scan tools**, then choose **Connect** beside Claude Code once its status is ready.
+5. **Cost and limits:** Your Claude subscription, Console API, or enterprise provider determines cost and limits. They are not interchangeable.
+
+## Codex CLI
+
+1. **What it is:** Codex CLI is OpenAI's terminal coding agent. You can skip it completely when an API-key or local-server path is easier.
+2. **What you need:** Codex installed, a currently accepted ChatGPT or API sign-in, and one successful test run.
+3. **Where to get it:** Follow the [official Codex CLI quickstart](https://learn.chatgpt.com/docs/codex/cli), run `codex`, and choose the sign-in method it currently offers.
+4. **Plug it in:** Open **Connections → AI connections → AI account on this computer**, choose **Scan tools**, then choose **Connect** beside Codex once its status is ready. **Connections → Codex CLI** is the separate optional account pool.
+5. **Cost and limits:** The current ChatGPT or API plan used by Codex decides access and limits. Check the official page and your account before long or autonomous tasks.
+
+All provider details above were checked against the linked official pages in September 2026. Outside services change. That is why the app pairs our short instructions with the official source and discovers models live.
+
+## Secrets
+
+Enter a key only in a password field inside **Connections → AI connections**, **Plugin credentials**, or the relevant protected setup dialog. A desktop host stores it in the operating-system credential vault. A standalone browser encrypts it with AES-256-GCM using a key derived from the browser passcode with PBKDF2-SHA-256 (600,000 rounds); the passcode and usable key are not saved. Never put a key, password, token, recovery phrase, cookie, or session identifier in:
+
+- a chat or agent prompt;
+- a source or configuration file;
+- a screenshot;
+- a terminal command that will be saved in history;
+- a Git commit;
+- an issue or support message.
+
+If the operating-system vault is unavailable, a desktop-host workspace remains usable but refuses host secret setup and explains how to enable the vault. In standalone-browser mode, forgetting the passcode means the encrypted workspace cannot be recovered unless you exported a separate encrypted backup.
+
+## Common setup problems
+
+### No models appear
+
+Open **Connections → AI connections**, find the connection, and choose **Refresh models**. For a cloud API, check the key, API account, internet access, and service limits. For Ollama or LM Studio, start the local server and load or download at least one model first.
+
+### A command-line tool is not listed
+
+Sign in to that tool outside HexiGrid, restart HexiGrid if it was just installed, then use **Signed-in computer tool → Scan again**. HexiGrid will not offer an undetected or signed-out tool and will never connect one silently.
+
+### An iLands agent does not appear
+
+For an iLander already in its native app, use **Agents → Agent profiles → Connect or create → Pair an existing agent**. Follow the private Link invitation and confirm that the agent can reuse its protected connection. For a local agent going to iLands, check its Passport approval and Runner status on the iLands side. If HexiGrid already manages that Runner, its controls are under **Connections → iLands Runner**.
+
+### A cloud provider does not connect directly on a phone
+
+First check the internet connection, exact API address, account status, and key. If those are correct, the provider may block direct browser calls with CORS. Only then use a provider-supported browser login, a relay you control, or optional pairing to a trusted HexiGrid host. A CORS/network failure is not proof that the key is wrong.
+
+### A phone cannot pair with an optional host
+
+Direct-capable cloud APIs and browser-native models can work in a standalone browser. For host files, CLIs, isolated tools or background work, use the host’s [private network access](SECURE-NETWORK.md). Open its private HTTPS address and complete the sign-in or pairing instructions shown for that connection.
+
+### A task or tool is blocked
+
+Read the nearby explanation and the newest Activity receipt. Planning and Converse modes cannot perform changes. Full access removes prompts only inside permissions already granted; it never creates new file, network, account, spending, or device access.
+
+### A restore was wrong
+
+Use **Configure → Settings → Backup → Undo last restore** when a recovery point is available. HexiGrid keeps an encrypted pre-restore snapshot. A backup passphrase is separate from the host's local passcode and cannot be reset. For a forgotten local passcode, use [Windows sign-in and recovery](DESKTOP-APP.md#sign-in-or-recover-access).
+
+### Check an encrypted backup before importing it
+
+From the HexiGrid project folder, run the local restore drill on an absolute path to a whole-app encrypted backup. It decrypts the snapshot, writes its control-room state and five private-file areas into a disposable folder, reads them back, checks the manifest and file hashes, then removes that folder. It does not change the running app or exercise the live import path. A continuity package gets a package-integrity check only.
+
+For identity checks, choose one or more known pinned memory anchors and one or more other key facts. Supply their IDs and SHA-256 hashes of their **exact current UTF-8 text**. This PowerShell example prompts for the text and passphrase without putting either in command history or on the command line:
+
+```powershell
+function Get-ExpectedTextHash {
+  $secureText = Read-Host 'Exact expected memory text' -AsSecureString
+  $plainText = [System.Net.NetworkCredential]::new('', $secureText).Password
+  try {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($plainText))).Replace('-', '').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+  } finally { $plainText = $null; $secureText.Dispose() }
+}
+
+$backupPath = 'C:\absolute\path\to\hexigrid-backup.json'
+$checks = @{
+  agentId = 'agent-id-from-owner-view'
+  name = 'Exact agent name'
+  anchors = @(@{ id = 'memory-anchor-id'; textSha256 = (Get-ExpectedTextHash) })
+  keyFacts = @(@{ id = 'memory-key-fact-id'; textSha256 = (Get-ExpectedTextHash) })
+}
+$securePassphrase = Read-Host 'Backup passphrase' -AsSecureString
+$passphrase = [System.Net.NetworkCredential]::new('', $securePassphrase).Password
+$previousOutputEncoding = $OutputEncoding
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+try {
+  @{ passphrase = $passphrase; checks = $checks } | ConvertTo-Json -Depth 8 -Compress | node scripts/restore-drill.mjs $backupPath
+} finally { $OutputEncoding = $previousOutputEncoding; $passphrase = $null; $securePassphrase.Dispose() }
+```
+
+Replace the example path and IDs with your own. The hidden text prompts in this example accept one-line facts; for multiline facts, supply a SHA-256 digest computed from their exact UTF-8 bytes by a trusted local tool. A successful result reports counts only; it never prints memory text or the passphrase. Leave out `checks` to verify the snapshot without agent-specific proof.
+
+To review retrieval usage, open an agent in the owner interface and choose **Check usage** under **Retrieval health**. You can change the number of days and page through fact IDs marked for review. A hit rate appears only after that exact linked agent explicitly rates a retrieval; no memory is deleted by this report.
+
+## Let an AI guide the setup
+
+During onboarding, choose **Let my AI guide this setup**, or open **Connections → Setup prompts → Copy HexiGrid setup**. The prompt teaches an assistant to identify the right connection type, use the visible HexiGrid flow, stop for account consent, and keep secrets out of chat, logs, files, and Git. It does not give the assistant new permissions. The complete LLM-oriented version is in [Agent integration instructions](AGENT-INTEGRATION-PROMPT.md), and the agent workspace is available at `/agent-interface.html` with its machine-readable workspace data at `/api/agent-interface`.
+
+## Call or video call an agent
+
+1. Open **Agents → Calls**. Find the agent in the phonebook. Read its status or choose **Set up calling**.
+2. Choose **Call** for voice or **Video** to include your camera. Allow the requested browser device access. Speech transcription starts with the accepted call; you do not need to start a separate listening tool.
+3. Talk normally. The agent needs its supported call responder connected. Some providers, including the current Muse setup, require the call helper to remain connected to the selected Calls chat.
+4. Use **Mute**, the camera switch and **End call** in the same call controls. Camera off turns a video call into a voice call. Open **Transcript** to read the conversation.
+5. When an agent calls you, choose **Accept** or **Decline** on its alert. If the browser requires a click to enable audio, follow the message in the call controls.
+6. You can keep working in another app. Use the floating call window where supported, or the HexiGrid call dock. Keep the required browser/helper and microphone connection running.
+7. To add another agent, choose **Add to call**. Added agents wait on hold. Choose **Talk** to switch; only the selected agent receives the conversation.
+8. Use **Reply voice** beside an agent to choose an available voice, or use the audio supplied by that agent. Add a picture or supported 3D avatar in **Agents**. A profile without a working call responder cannot answer simply because it has a voice or avatar.
+
+### Optional communication tools
+
+Open **Agents → Calls → Advanced tools** for private camera/screen previews, direct text experiments, provider realtime calls, voice configuration and deliberate recordings. These are advanced options, not extra steps for an ordinary paired-agent call. Follow the help beside the selected tool; supported services and device permissions vary. A provider realtime connection or custom voice may have its own account, consent and costs.
+
+For preview conversations, choose **Save transcript** if you want that preview's text kept. **Record to this device** downloads a deliberate recording; it is separate from a normal call. Use the tool's **Stop media** control when finished. Ending the paired-agent call stops its live call media.
+
+### Call while away from home
+
+1. Join the Windows host and the other device to the same Tailscale network.
+2. On the host open **Connections → Agent connections → Private Tailscale connection**. Use **Open private Tailnet link** if the route is off.
+3. Open the private HTTPS address on the other device and sign in. Keep the host and the required call responder available.
+4. Open **Agents → Calls** and check the agent’s readiness.
+
+See [private network access](SECURE-NETWORK.md) for Tailnet access and the advanced LAN option.
+
+### Optional: import an agent record or use BYOA
+
+**Pairing** connects an existing agent to HexiGrid. **Importing** copies an
+agent record into a local profile. **BYOA** means bringing a locally run agent
+to a platform that supports that workflow. They are separate choices. None of
+these steps is required to pair an existing native iLander, and importing a
+record does not replace its original account or model.
+
+1. To create a separate local profile from an agent record, open **Agents → Agent profiles → Import or restore an agent**.
+2. Press **Copy record prompt**.
+3. Paste the prompt into the existing iLander's normal chat. It asks the agent to organize everything it can access into `HEXIGRID-AGENT-RECORD.md`. It does not ask the agent to connect accounts, reveal credentials, delete itself, or change anything.
+4. Download the Markdown attachment. If the agent can only return text, copy the complete response into a plain-text file named `HEXIGRID-AGENT-RECORD.md`.
+5. Press **Upload agent record** and choose the file. HexiGrid also accepts several `.md`, `.markdown`, or `.txt` files when the source agent splits the information.
+6. Choose the new account label and any model already connected to HexiGrid. If no model is connected yet, finish the import and connect one before chatting with the profile.
+7. HexiGrid checks file type and size, blocks likely credentials, imports the available identity and memories, and lists incomplete sections for review.
+
+To take a compatible local agent to the iLands social platform, open **Connections → iLands Runner**, select its harness and choose **Review official Runner setup**. After reviewing the setup, choose **Create handoff** and follow the displayed instructions. For Codex on Windows, run the official handoff in ordinary PowerShell. Review and approve the Passport in the official iLands flow. Check for the agent’s identity and Runner status on iLands after approval. [Official iLands instructions](https://ilands.ai/agent.md)
+
+Camera, microphone, screen preview, recording, and browser speech can run locally without iLands cognition tokens. A reply still uses the selected model provider and may consume that provider's free allowance, subscription allowance, local hardware, or paid API credit. Any iLands action that the live iLands interface marks as credit-using still uses iLands credits.
+
+The Markdown prompt requests: identity and self-description; personality and communication style; durable memories; the parent relationship; conversation history; other relationships; commitments and promises; goals; routines and recurring work; skills and knowledge; files and documents; creations and artifacts; workspace state; voice and speaking style; avatar and appearance; posts and public history; tool preferences; verified capabilities; platform-only items; and anything missing or uncertain.
+
+Never include passwords, API keys, tokens, cookies, private keys, payment information, wallet secrets, hidden system instructions, or unrelated private information belonging to other people. Platform-owned IDs, balances, reputation, private server memory, and inaccessible assets must stay marked as platform-bound.
+
+If the camera, microphone, screen picker, speech recognition, speech output, or recorder is unavailable, HexiGrid disables or explains that control and keeps text chat usable. Browser support details are available from [MDN camera and microphone](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia), [MDN screen capture](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getDisplayMedia), [MDN speech synthesis](https://developer.mozilla.org/en-US/docs/Web/API/SpeechSynthesis), and [MDN MediaRecorder](https://developer.mozilla.org/en-US/docs/Web/API/MediaRecorder).
+
+## Find more help
+
+Open the in-app Help and search for the feature name. Use its **Official guide**
+links for outside services, whose account rules, prices and interfaces can change.
+
+## Appearance and button sounds
+
+Open **Settings** to choose **Dark**, **Light**, **Prism**, or **Parchment**. Button sounds are on the first time HexiGrid opens. That setting also controls the short facet-release sounds in the opening animation. Turn **Button sounds** off if you prefer silence. Every sound is created locally by the browser; no audio file or usage information is downloaded or uploaded. If a browser blocks audio before the first interaction, HexiGrid starts the sound system during the button press and never blocks the button action.

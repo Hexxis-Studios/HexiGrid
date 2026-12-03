@@ -1,0 +1,78 @@
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+width = Window.GetWidth();
+height = Window.GetHeight();
+black = Image("boot.png").Scale(width, height);
+background = Sprite(black);
+artWidth = Math.Min(width * 0.90, height * 0.50);
+artHeight = artWidth * 7 / 6;
+for (i = 0; i < 256; i++) {
+  assembly[i] = Image("assembly-" + i + ".png");
+}
+art = Sprite();
+artY = (height - artHeight - height * 0.12) / 2;
+art.SetPosition((width-artWidth)/2, artY, 1);
+meshSize = artWidth * 5 / 6;
+mesh = Sprite();
+mesh.SetPosition((width-meshSize)/2, artY, 1);
+wordWidth = artWidth * 340 / 384;
+wordHeight = wordWidth * 120 / 560;
+word = Sprite(Image("wordmark.png").Scale(wordWidth, wordHeight));
+word.SetPosition((width-wordWidth)/2, artY + artWidth * 370 / 384 - wordHeight / 2, 1);
+word.SetOpacity(0);
+pulseWidth = Math.Min(Math.Min(width * 0.8, artWidth * 1.4), 620);
+for (i = 0; i < 24; i++) {
+  heartbeatFrames[i] = Image("heartbeat-" + i + ".png").Scale(pulseWidth, pulseWidth * 0.15);
+}
+pulse = Sprite(heartbeatFrames[0]);
+pulse.SetPosition((width-pulseWidth)/2, artY + artHeight + height * 0.05, 1);
+flat = Sprite(Image("heartbeat-flat.png").Scale(pulseWidth, Math.Max(1, pulseWidth / 380)));
+flat.SetPosition((width-pulseWidth)/2, artY + artHeight + height * 0.05 + pulseWidth * 0.075, 1);
+flat.SetOpacity(0);
+frame = 0;
+bootFrame = 0;
+targetFrame = 0;
+lastArt = -1;
+lastMesh = -1;
+assembledAt = -1;
+fun showAssembly(index) {
+  if (lastArt != index) {
+    lastArt = index;
+    art.SetImage(assembly[index].Scale(artWidth, artHeight));
+  }
+}
+fun bootProgress(duration, progress) {
+  targetFrame = Math.Max(targetFrame, Math.Min(255, Math.Int(progress * 255)));
+}
+fun refresh () {
+  frame++;
+  // Plymouth refreshes at 50 Hz. Advancing by 0.6 frames per refresh gives a 30 FPS boot animation.
+  timeFrame = Math.Min(255, Math.Int(frame * 0.60));
+  if (bootFrame < timeFrame) { bootFrame = timeFrame; }
+  if (frame % 2 == 0 && bootFrame < targetFrame && bootFrame < timeFrame + 6) { bootFrame++; }
+  if (bootFrame < 255) {
+    showAssembly(bootFrame);
+    pulse.SetImage(heartbeatFrames[Math.Int(frame / 2) % 24]);
+  } else {
+    if (assembledAt < 0) {
+      assembledAt = frame;
+      word.SetOpacity(1);
+      art.SetOpacity(0);
+      pulse.SetOpacity(0);
+      flat.SetOpacity(1);
+    }
+    meshIndex = (10 + Math.Int((frame - assembledAt) / 7)) % 48;
+    if (meshIndex != lastMesh) {
+      lastMesh = meshIndex;
+      mesh.SetImage(Image("mesh-" + meshIndex + ".png").Scale(meshSize, meshSize));
+    }
+  }
+}
+fun finish() {
+  if (assembledAt < 0) { showAssembly(255); }
+  pulse.SetOpacity(0);
+  flat.SetOpacity(1);
+}
+Plymouth.SetBootProgressFunction(bootProgress);
+Plymouth.SetRefreshFunction(refresh);
+Plymouth.SetQuitFunction(finish);

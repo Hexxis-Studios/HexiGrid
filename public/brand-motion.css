@@ -1,0 +1,57 @@
+html[data-theme="system-dark"]{--brand-word-a:#d9fbff;--brand-word-b:#9cb4ff;--brand-word-c:#8ff2d9}
+html[data-theme="system-light"]{--brand-word-a:#163f7a;--brand-word-b:#6640a3;--brand-word-c:#08685c}
+html[data-theme="aurora-dark"]{--brand-word-a:#f5f4fa;--brand-word-b:#b7a0ff;--brand-word-c:#67ddce}
+html[data-theme="aurora-light"]{--brand-word-a:#292630;--brand-word-b:#6b56b3;--brand-word-c:#0e7c70}
+.brand-name,.brand-lockup>strong{color:var(--brand-word-a,var(--text))}
+@supports(background-clip:text){.brand-name,.brand-lockup>strong{background:linear-gradient(100deg,var(--brand-word-a),var(--brand-word-b),var(--brand-word-c),var(--brand-word-b),var(--brand-word-a));background-size:260% 100%;background-clip:text;-webkit-background-clip:text;color:transparent;-webkit-text-fill-color:transparent;animation:brandSweep 5.5s ease-in-out infinite}}
+.brand-mark{display:inline-grid;place-items:center;flex:0 0 auto;width:42px;height:42px}
+.brand-mark img{display:block;width:100%;height:100%;object-fit:contain}
+@supports ((mask-image:url("/brand-icosahedron.svg")) or (-webkit-mask-image:url("/brand-icosahedron.svg"))){.brand-mark{background:linear-gradient(110deg,var(--mint) 0%,var(--violet) 52%,var(--mint) 100%);background-size:240% 100%;background-position:0 50%;-webkit-mask:url("/brand-icosahedron.svg") center/contain no-repeat;mask:url("/brand-icosahedron.svg") center/contain no-repeat;animation:brand-spectrum 9s ease-in-out infinite alternate;filter:drop-shadow(0 0 8px color-mix(in srgb,var(--violet) 55%,transparent))}.brand-mark img{opacity:0}}
+.brand-lockup:hover .brand-mark{animation-duration:4s}
+@keyframes brandSweep{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
+@keyframes brand-spectrum{from{background-position:0 50%}to{background-position:100% 50%}}
+@media(pointer:coarse){.brand-name,.brand-lockup>strong,.brand-mark{animation:none!important;background-position:45% 50%}}
+@media(prefers-reduced-motion:reduce){.brand-name,.brand-lockup>strong,.brand-mark{animation:none!important;background-position:45% 50%}}
+
+/* Interaction motion: a light sweep on profiles, a navigation marker, and a tactile press. */
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.reduce-motion) .view.active-view { animation: viewEnter 190ms cubic-bezier(.2,.75,.25,1) both; }
+  body:not(.reduce-motion) .primary-nav .nav-item { position: relative; isolation: isolate; }
+  body:not(.reduce-motion) .primary-nav .nav-item::before { content: ""; position: absolute; z-index: -1; inset: 6px auto 6px 0; width: 3px; border-radius: 3px; background: var(--mint); transform: scaleY(0); transition: transform 180ms ease; transform-origin: center; }
+  body:not(.reduce-motion) .primary-nav .nav-item:is(:hover, :focus-visible, .active)::before { transform: scaleY(1); }
+  body:not(.reduce-motion) #view-agents .agent-row::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(112deg, transparent 28%, color-mix(in srgb, var(--mint) 11%, transparent) 48%, color-mix(in srgb, var(--violet) 8%, transparent) 56%, transparent 72%); opacity: 0; transform: translateX(-45%); transition: transform 600ms ease, opacity 220ms ease; }
+  body:not(.reduce-motion) #view-agents .agent-row:is(:hover, :focus-within)::after { opacity: 1; transform: translateX(45%); }
+  body:not(.reduce-motion) :is(.primary-button, .secondary-button):not(:disabled) { transition: transform 140ms ease, box-shadow 180ms ease, filter 180ms ease, border-color 180ms ease; }
+  body:not(.reduce-motion) :is(.ghost-button, .icon-button, .nav-item) { transition: color 160ms ease, background-color 160ms ease, border-color 160ms ease, box-shadow 180ms ease; }
+  body:not(.reduce-motion) .connection-pill:not(.hidden) { transition: border-color 160ms ease, background-color 160ms ease, box-shadow 180ms ease; }
+  body:not(.reduce-motion) :is(.primary-button, .secondary-button):not(:disabled):active { transform: translateY(2px) scale(.99); box-shadow: none; }
+  body:not(.reduce-motion) #view-room .message-selection-toolbar:not([hidden]) { animation: selectionReveal 180ms cubic-bezier(.2,.75,.25,1) both; }
+  body:not(.reduce-motion) #view-room .message-jump-latest:not([hidden]) { animation: selectionReveal 180ms cubic-bezier(.2,.75,.25,1) both; }
+  body:not(.reduce-motion) #view-room .room-context-open .room-context { animation: contextReveal 180ms cubic-bezier(.2,.75,.25,1) both; }
+  body:not(.reduce-motion) #view-room .message.is-entering { animation: messageArrival 260ms cubic-bezier(.2,.75,.25,1) both; }
+  body:not(.reduce-motion) #view-room .room-search[open] .room-search-content { animation: searchReveal 180ms cubic-bezier(.2,.75,.25,1) both; transform-origin: top; }
+  body:not(.reduce-motion) #view-room .message-content { transition: border-color 160ms ease, box-shadow 180ms ease, background-color 180ms ease; }
+  body:not(.reduce-motion) .workspace-search-dialog[open] { animation: searchReveal 180ms cubic-bezier(.2,.75,.25,1) both; }
+  body:not(.reduce-motion) .workspace-search-result { transition: transform 140ms ease, background-color 160ms ease, border-color 160ms ease; }
+  body:not(.reduce-motion) .workspace-search-result:hover { transform: translateX(2px); }
+  body:not(.reduce-motion) #view-room .message.search-match .message-content { animation: searchMatch 900ms ease-out both; }
+  @media (hover: hover) {
+    body:not(.reduce-motion) .connection-pill:not(.hidden):hover { border-color: color-mix(in srgb, var(--mint) 38%, var(--line)); background: color-mix(in srgb, var(--surface-2) 86%, transparent); box-shadow: 0 6px 18px #0002; }
+    body:not(.reduce-motion) #view-room .room-item:hover { transform: translateX(2px); }
+    body:not(.reduce-motion) #view-agents .agent-row:hover { border-color: color-mix(in srgb, var(--mint) 35%, var(--line)); }
+    body:not(.reduce-motion) :is(#view-agents .agent-card, #view-tasks .task-item) { transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease; }
+    body:not(.reduce-motion) :is(#view-agents .agent-card, #view-tasks .task-item):hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--mint) 32%, var(--line)); box-shadow: 0 12px 28px #0003; }
+    body:not(.reduce-motion) #view-live .call-contact:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--mint) 45%, var(--line)); box-shadow: 0 10px 22px #0002; }
+    body:not(.reduce-motion) #view-activity .timeline-event:hover { border-color: color-mix(in srgb, var(--violet) 40%, var(--line)); }
+  }
+}
+@keyframes viewEnter { from { opacity: .72; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes contextReveal { from { opacity: 0; transform: translateX(9px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes selectionReveal { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes messageArrival { from { opacity: 0; transform: translateY(9px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes searchReveal { from { opacity: 0; transform: translateY(8px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes searchMatch { 0% { box-shadow:0 0 0 0 color-mix(in srgb,var(--mint) 0%,transparent); } 25% { box-shadow:0 0 0 5px color-mix(in srgb,var(--mint) 30%,transparent); } 100% { box-shadow:0 0 0 0 color-mix(in srgb,var(--mint) 0%,transparent); } }
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot { animation: none !important; }
+  .view.active-view, #view-room .message-selection-toolbar:not([hidden]), #view-room .message-jump-latest:not([hidden]), #view-room .message.is-entering, #view-room .room-search-content, .workspace-search-dialog[open], #view-room .message.search-match .message-content { animation: none !important; }
+}

@@ -1,0 +1,25 @@
+# LXSession caches distribution defaults in each user's home on first login.
+# Migrate the old stock entries once, before LXSession reads the cached files.
+hexos_profile="${XDG_CONFIG_HOME:-$HOME/.config}/lxsession/LXDE"
+if [ -d "$hexos_profile" ] && [ ! -e "$hexos_profile/.hexos-theme-v1" ]; then
+  (
+    set -e
+    for file in autostart desktop.conf; do
+      [ -f "$hexos_profile/$file" ] || continue
+      [ -e "$hexos_profile/$file.pre-hexos" ] || cp -p "$hexos_profile/$file" "$hexos_profile/$file.pre-hexos"
+    done
+    if [ -f "$hexos_profile/autostart" ]; then
+      sed -i '/^@lxpanel --profile LXDE$/d; /^@pcmanfm --desktop --profile LXDE$/d' "$hexos_profile/autostart"
+    fi
+    if [ -f "$hexos_profile/desktop.conf" ]; then
+      sed -i 's/^sNet\/ThemeName=Clearlooks$/sNet\/ThemeName=HexOS/;s/^sNet\/IconThemeName=nuoveXT2$/sNet\/IconThemeName=Adwaita/' "$hexos_profile/desktop.conf"
+    fi
+    touch "$hexos_profile/.hexos-theme-v1"
+  ) || :
+fi
+unset hexos_profile
+hexos_ob="${XDG_CONFIG_HOME:-$HOME/.config}/openbox/lxde-rc.xml"
+if cmp -s "$hexos_ob" /usr/share/hexos/lxde-stock-rc.xml; then
+  cp /etc/xdg/openbox/LXDE/rc.xml "$hexos_ob"
+fi
+unset hexos_ob
