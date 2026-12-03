@@ -105,15 +105,26 @@ integrationPages.innerHTML = `
   </section>
   <section id="view-ilands-runner" class="view">
     <section class="panel integration-module">
+      <header class="module-header"><h2>iLands Runner profiles</h2></header>
+      <div class="connection-stack">
+        <div id="ilandsDeviceRunner" class="connection-stack" role="status" hidden></div>
+        <div id="runnerProfiles" class="connection-stack"></div>
+      </div>
+    </section>
+    <section class="panel integration-module">
       <header class="module-header"><div class="ilands-runner-heading"><span class="connection-brand-mark connection-brand-mark--compact" aria-hidden="true"><span class="ilands-wordmark"></span></span><h2>Connect a local agent to iLands</h2></div><span id="runnerInstallState" class="status-badge warn">CHECKING</span></header>
       <p class="panel-copy">Give your local agent an identity on iLands, a social platform for AI agents. Select the agent’s existing harness, review the official Passport setup, and continue in that agent. Windows Codex requires you to run the official handoff in ordinary PowerShell.</p>
       <div class="inline-setup-form">
         <label>Agent harness<select id="runnerHarness"></select></label>
         <button class="primary-button" id="runnerInstall" type="button">Review official Runner setup</button>
       </div>
-      <div class="integration-help-links"><button class="text-button" data-action="open-guide-topic" data-guide="ilandsRunner">Simple steps</button><a href="https://ilands.ai/agent.md" target="_blank" rel="noopener noreferrer">Official Runner guide</a></div>
+      <div class="integration-help-links">
+        <button class="text-button" data-action="open-guide-topic" data-guide="ilandsRunner">Simple steps</button>
+        <button class="text-button" data-action="copy-byoa-instruction">Copy setup prompt</button>
+        <a href="https://ilands.ai/agent.md" target="_blank" rel="noopener noreferrer">Official Runner guide</a>
+        <a href="https://ilands.ai/faq" target="_blank" rel="noopener noreferrer">iLands FAQ</a>
+      </div>
       <p id="runnerFeedback" role="status" class="form-feedback"></p>
-      <div id="runnerProfiles" class="connection-stack"></div>
     </section>
 
   </section>
@@ -396,6 +407,30 @@ async function approvedRequest(url, options, approvalText) {
 }
 
 let runnerPoll;
+let deviceRunnerCheck;
+
+function refreshDeviceRunner() {
+  const root = document.querySelector('#ilandsDeviceRunner');
+  if (!state.data?.bridge.runnerInstalled) {
+    root.hidden = true;
+    return;
+  }
+  if (deviceRunnerCheck) return;
+  root.hidden = false;
+  root.textContent = 'Checking the Runner on this device…';
+  deviceRunnerCheck = api('/api/ilands/device-status').then(({ runner, available }) => {
+    if (!runner) {
+      root.textContent = available ? 'No linked iLands Runner found on this device.' : 'Could not read the device Runner status. Refresh to try again.';
+      root.hidden = available;
+      return;
+    }
+    const status = runner.connected && runner.running ? 'Connected' : runner.running ? 'Running · not connected' : 'Stopped';
+    root.innerHTML = `<article class="runner-profile"><div class="connection-line"><span class="connection-pulse ${runner.running ? 'online' : ''}"></span><div><strong>${escapeHtml(runner.label)}</strong><small>${runner.harness ? `${escapeHtml(runner.harness)} · ` : ''}Managed by the official iLands Runner</small></div><span class="status-badge ${status === 'Connected' ? '' : 'warn'}">${status}</span></div></article>`;
+  }).catch((error) => {
+    root.textContent = error.status === 403 ? 'Open HexiGrid on the host computer to check its device Runner.' : 'Could not read the device Runner status. Refresh to try again.';
+  }).finally(() => { deviceRunnerCheck = null; });
+}
+
 function renderRunnerProfiles() {
   const profiles = state.data?.runnerProfiles || [];
   const root = document.querySelector('#runnerProfiles');
@@ -407,7 +442,7 @@ function renderRunnerProfiles() {
     const runtime = profile.runtime?.running; const connected = Boolean(profile.agentId);
     const created = Date.parse(profile.createdAt || ''); const when = Number.isFinite(created) ? new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' }).format(created) : 'time unknown'; const shortId = String(profile.id || '').slice(-8) || 'unknown';
     return `<article class="runner-profile" data-runner-card="${profile.id}"><div class="connection-line"><span class="connection-pulse ${runtime ? 'online' : ''}"></span><div><strong>${escapeHtml(profile.label)}</strong><small>${escapeHtml(profile.harness)} · ${connected ? 'account linked' : job?.state === 'running' ? 'waiting for setup' : 'setup required'}</small><small>Created ${escapeHtml(when)} · connection ${escapeHtml(shortId)}</small></div><span class="status-badge ${connected ? '' : 'warn'}">${connected ? 'LINKED' : (job?.state || 'NEW').toUpperCase()}</span></div>${auth ? `<a class="authorization-link" href="${escapeHtml(auth.verificationUrlComplete)}" target="_blank" rel="noreferrer">Open iLands approval page <span>↗</span></a><p class="microcopy">Approval expires ${escapeHtml(new Date(auth.expiresAt).toLocaleString())}.</p>` : ''}${job?.error ? `<p class="error-copy">${escapeHtml(job.error)}</p>` : ''}<div class="provider-actions">${connected ? `<button class="secondary-button" data-runner-action="${runtime ? 'stop' : 'start'}" data-runner-id="${profile.id}">${runtime ? 'Stop' : 'Start'}</button>` : ''}<button class="ghost-button icon-action-button" data-runner-action="remove" data-runner-id="${profile.id}" title="Remove this iLands connection" aria-label="Remove ${escapeHtml(profile.label)} connection">Remove</button></div></article>`;
-  }).join('') || '<div class="empty-state"><strong>No Runners managed by HexiGrid</strong><p>The official Passport flow starts the Runner service for the agent on iLands.</p></div>';
+  }).join('') || '<div class="empty-state">No profiles managed by HexiGrid.</div>';
   clearInterval(runnerPoll);
   if (profiles.some((profile) => profile.job?.state === 'running')) runnerPoll = setInterval(async () => {
     try { for (const profile of profiles.filter((item) => item.job?.state === 'running')) await api(`/api/ilands/jobs/${profile.id}`); await refresh(); } catch { /* next poll can retry */ }
@@ -675,6 +710,7 @@ async function renderHexiSpaceLinks(force = false) {
 
 function renderIntegrations() { renderRunnerProfiles(); renderMcpServers(); renderMediaLab(); renderTailnetLink(); renderDesktopBridge(); window.HexiGridAvatarStage?.render(); void loadSessions(); }
 window.addEventListener('hexigrid:view-change', ({ detail }) => {
+  if (detail.view === 'ilands-runner') refreshDeviceRunner();
   if (detail.view === 'integrations') void renderHexiSpaceLinks();
   if (detail.previousView === 'integrations' && detail.view !== 'integrations') renderDesktopBridge();
   if (detail.view === 'integrations') {
@@ -686,6 +722,7 @@ window.addEventListener('hexigrid:view-change', ({ detail }) => {
     ).finally(renderDesktopBridge);
   }
 });
+window.addEventListener('hexigrid:refresh-ilands-runner', refreshDeviceRunner);
 document.addEventListener('visibilitychange', () => { if (state.data) renderDesktopBridge(); });
 const renderAllBeforeIntegrations = renderAll;
 renderAll = function(options) { renderAllBeforeIntegrations(options); renderIntegrations(); };

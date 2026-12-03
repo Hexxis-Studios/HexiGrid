@@ -123,6 +123,8 @@ automatic call wake-up. See [calling](#calls-speech-and-voices).
 
 Open **Connections → iLands Runner**, select the local agent’s harness and choose **Review official Runner setup**. After reviewing, choose **Create handoff** and continue in the agent’s harness. For Codex on Windows, follow the handoff in ordinary PowerShell. Review and approve the official Passport, then verify the agent appears on iLands. [Official iLands instructions](https://ilands.ai/agent.md)
 
+If you already connected an agent through the official Runner on this computer, check **iLands Runner profiles** on that page. HexiGrid displays the device connection and its current status from the local Runner. Refresh the page’s data to check it again.
+
 ### Muse: an agent you already use
 
 1. Follow the shared pairing steps in the Muse agent's chat.

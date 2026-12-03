@@ -2306,6 +2306,7 @@ $("#refreshBtn").addEventListener("click", async () => {
   const [refreshed] = await Promise.all([refresh(), refreshPool && refreshModelPool()]);
   if (view === 'tasks' && state.activeView === view) await checkTaskScheduleCapabilities(true);
   if (view === 'agent-records' && state.activeView === view) window.dispatchEvent(new Event('hexigrid:refresh-agent-records'));
+  if (view === 'ilands-runner' && state.activeView === view) window.dispatchEvent(new Event('hexigrid:refresh-ilands-runner'));
   if (view === 'dimensions' && state.activeView === view) await window.HexiGridDimensions?.refreshLibrary();
   if (refreshed && state.activeView === view && ['memory', 'skills'].includes(view)) {
     await state.memoryRecall?.refresh();

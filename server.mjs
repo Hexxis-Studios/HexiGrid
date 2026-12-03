@@ -51,7 +51,7 @@ import { commitProviderLimitPatch } from './lib/provider-limits.mjs';
 import { encryptBackup, decryptBackup } from './lib/backup.mjs';
 import { EncryptedStateStore, createStateSaveQueue, assertSupportedLocalState } from './lib/local-state.mjs';
 import { retainedHarnessJobs } from './lib/harness-job-history.mjs';
-import { managedRunnerStatus, publicRunnerJob, resolveIlandsRunner, runnerProfileStatus, startManagedRunner, startRunnerJob, stopAllManagedRunners, stopAllRunnerJobs, stopManagedRunner, stopManagedRunnerAndWait, stopRunnerJob, supportedRunnerHarnesses } from './lib/ilands-runner.mjs';
+import { describeDeviceRunner, managedRunnerStatus, publicRunnerJob, resolveIlandsRunner, runnerProfileStatus, startManagedRunner, startRunnerJob, stopAllManagedRunners, stopAllRunnerJobs, stopManagedRunner, stopManagedRunnerAndWait, stopRunnerJob, supportedRunnerHarnesses } from './lib/ilands-runner.mjs';
 import { executeOpenCode } from './lib/opencode-runtime.mjs';
 import { openCodeCommand } from './lib/opencode-command.mjs';
 import { parseOpenCodeModels } from './lib/opencode-models.mjs';
@@ -7823,6 +7823,11 @@ async function route(req, res) {
   }
   if (method === "GET" && pathname === "/api/bridge") return json(res, 200, bridgeStatus());
   if (method === "GET" && pathname === "/api/ilands/status") return json(res, 200, await officialRunnerStatus());
+  if (method === 'GET' && pathname === '/api/ilands/device-status') {
+    if (!isHostRequest(req) || !authStatus(req).authenticated) return json(res, 403, { error: 'Check the device Runner from the signed-in HexiGrid host.' });
+    const status = await runnerProfileStatus();
+    return json(res, 200, { runner: describeDeviceRunner(status, state), available: !status.error });
+  }
   if (method === 'GET' && pathname === '/api/ilands/profiles') {
     const profiles = await Promise.all((state.runnerProfiles || []).map(async (profile) => ({
       id: profile.id, label: profile.label, harness: profile.harness, agentId: profile.agentId || null,

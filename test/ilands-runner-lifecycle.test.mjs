@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { managedRunnerStatus, startManagedRunner, startRunnerJob, stopManagedRunner, stopManagedRunnerAndWait } from '../lib/ilands-runner.mjs';
+import { describeDeviceRunner, managedRunnerStatus, startManagedRunner, startRunnerJob, stopManagedRunner, stopManagedRunnerAndWait } from '../lib/ilands-runner.mjs';
+
+test('the official device Runner can appear without a HexiGrid-managed profile', () => {
+  const native = { agentId: 'fixture-agent', harness: 'codex', process: 'running', connection: 'connected', lastError: 'private detail' };
+  assert.deepEqual(describeDeviceRunner(native), {
+    label: 'iLands Runner on this device', harness: 'codex', running: true, connected: true,
+  });
+  assert.equal(describeDeviceRunner({ ...native, agentId: null }), null);
+  assert.deepEqual(describeDeviceRunner({ ...native, process: 'stopped', connection: 'disconnected' }, {
+    agents: [{ name: 'Wrong agent', ilandsAgentId: 'other-agent' }, { name: 'Fixture Scout', ilandsAgentId: native.agentId }],
+    runnerProfiles: [{ label: 'Local connection', agentId: native.agentId }],
+  }), { label: 'Fixture Scout', harness: 'codex', running: false, connected: false });
+});
 
 test('legacy first-connect jobs stop before starting Runner and direct the owner to Passport setup', () => {
   assert.throws(() => startRunnerJob({ id: 'qa-unlinked', harness: 'codex' }, 'bind'), /Passport setup/);
