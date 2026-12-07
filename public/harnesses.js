@@ -52,15 +52,15 @@ function renderHarnesses() {
   const savedList = document.querySelector('#harnessList');
   const setupList = document.querySelector('#harnessSetupList');
   if (!savedList || !setupList) return;
-  const tools = state.data?.harnesses || [];
+  const tools = (state.data?.harnesses || []).filter(item => !activeConnectionPage || item.id === activeConnectionPage.harness);
   const saved = tools.filter(item => item.connected);
   const setup = tools.filter(item => !item.connected);
-  savedList.hidden = !saved.length;
-  savedList.innerHTML = saved.map(renderHarnessOption).join('');
+  const showSaved = saved.length > 0 && !(activeConnectionPage?.harness === 'opencode' && activeProviderKind !== 'harness');
+  savedList.hidden = !showSaved;
+  savedList.innerHTML = showSaved ? saved.map(renderHarnessOption).join('') : '';
   setupList.innerHTML = setup.map(renderHarnessOption).join('') || (state.data
     ? `<p class="form-note">${saved.length ? 'All listed tools have a saved connection.' : 'No computer tools listed. Select Scan tools to check.'}</p>`
     : '<p class="microcopy">Loading computer tools…</p>');
-  document.querySelector('#providerListEmpty').hidden = !state.data || Boolean(state.data.providers?.length || saved.length);
 }
 
 let harnessScan = null;

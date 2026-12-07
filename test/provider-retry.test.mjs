@@ -30,6 +30,19 @@ test('401, 403, and invalid request statuses fail immediately', async () => {
   }
 });
 
+test('Grok reports zero account-model quota without retrying or exposing the team identifier', async () => {
+  const grok = { baseUrl: 'https://api.x.ai/v1', apiStyle: 'grok-oauth' };
+  let calls = 0;
+  await assert.rejects(completeWithProvider(grok, 'fixture', 'grok-test', 'Reply READY', {
+    fetcher: async () => {
+      calls++;
+      return Response.json({ error: 'Too many requests for team fixture-team. Requests per Minute (actual/limit): 0/0.' }, { status: 429 });
+    },
+    sleep: async () => { assert.fail('Zero quota should not retry'); }
+  }), error => error.code === 'PROVIDER_MODEL_NO_QUOTA' && /0 requests per minute/.test(error.message) && !error.message.includes('fixture-team'));
+  assert.equal(calls, 1);
+});
+
 test('abort during backoff cancels before another attempt', async () => {
   const controller = new AbortController(); let calls = 0;
   await assert.rejects(completeWithProvider(provider, '', 'm', 'p', {

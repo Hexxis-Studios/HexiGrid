@@ -16,6 +16,7 @@ import { DatedMemoryStore, normalizeContextScope } from '../lib/dated-memory.mjs
 import { LocalMemoryRag } from '../lib/local-memory-rag.mjs';
 import { buildMemoryTurnContext } from '../lib/memory-turn-context.mjs';
 import { agentAppearancePrompt } from '../lib/profile-image.mjs';
+import { providerReasoningFields } from '../public/provider-reasoning.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -712,7 +713,9 @@ test('signed memory grant revocation during real local RAG and protected-key awa
     agentSpecialtiesPrompt: () => '',
     assertAgentActivity: () => {},
     connectorPolicy: () => null,
-    credentialVault: { get: () => { announceCredentialRead(); return credentialGate; } },
+    effectiveWorkMode: () => state.settings.workMode,
+    providerReasoningFields,
+    modelProviderSecret: () => { announceCredentialRead(); return credentialGate; },
     allowedModel: () => ({ providerId: 'provider-dispatch-test', remoteModel: 'model', browser: false }),
     completeWithProvider: async (...args) => { dispatched.push(args); return { content: 'synthetic reply' }; },
     recordUsage: () => {},

@@ -4,9 +4,9 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 
 const source = await readFile(new URL('../public/backup-ui.js', import.meta.url), 'utf8');
-function render(available, browser = false, picker = false, scheduleEnabled = false, localPasscode = false) {
+function render(available, browser = false, picker = false, scheduleEnabled = false) {
   const root = { innerHTML: '', insertAdjacentHTML(position, value) { this.innerHTML += value; } };
-  const ctx = vm.createContext({ document: { querySelector: () => root }, state: { data: { settings: { auth: { localPasscode }, backupSchedule: { enabled: scheduleEnabled, intervalHours: 24, directory: 'synthetic-folder' } }, backupRecovery: { localRollbackAvailable: available } } }, isStandaloneBrowser: () => browser, escapeHtml: value => String(value),
+  const ctx = vm.createContext({ document: { querySelector: () => root }, state: { data: { settings: { backupSchedule: { enabled: scheduleEnabled, intervalHours: 24, directory: 'synthetic-folder' } }, backupRecovery: { localRollbackAvailable: available } } }, isStandaloneBrowser: () => browser, escapeHtml: value => String(value),
     window: picker ? { hexigridDesktop: { chooseBackupDirectory() {} } } : {} });
   vm.runInContext(source.slice(0, source.indexOf('async function makeBackup')), ctx);
   ctx.renderSecurity();
@@ -26,10 +26,14 @@ test('desktop and browser recoveries expose only their currently available point
   assert.match(render(true, true), /browser vault uses its own backup format/);
 });
 
-test('browser-vault backups report the passcode that actually protects the vault', () => {
-  assert.match(render(false, true), /status-badge ">PASSCODE ON<\/span>/);
-  assert.match(render(false, false, false, false, true), /status-badge ">PASSCODE ON<\/span>/);
-  assert.match(render(false, false), /status-badge warn">GOOGLE SIGN-IN<\/span>/);
+test('local backup copy describes encrypted workspace data and excludes device keys', () => {
+  const browser = render(false, true);
+  assert.match(browser, /Encrypted backups include .*saved workspace files, and locally stored media/);
+  assert.match(browser, /Provider keys are device-specific/);
+  assert.match(browser, /Download encrypted backup/);
+  const desktop = render(false);
+  assert.match(desktop, /Encrypted backups include .*private files, and dated memory/);
+  assert.match(desktop, /Provider API keys stay in the operating system vault/);
 });
 
 test('prepared backups retain a clickable download until replaced and never claim a saved file', async () => {
@@ -58,7 +62,7 @@ test('prepared backups retain a clickable download until replaced and never clai
 
 test('snapshot failure status is escaped, actionable, and includes retry without claiming completion', () => {
   const root = { innerHTML: '', insertAdjacentHTML(position, value) { this.innerHTML += value; } };
-  const ctx = vm.createContext({ document: { querySelector: () => root }, state: { data: { settings: { backupSchedule: { enabled: true, intervalHours: 24, directory: 'synthetic', lastError: '<script>broken</script>' } } } }, isStandaloneBrowser: () => false, escapeHtml: value => String(value).replaceAll('<', '&lt;').replaceAll('>', '&gt;') });
+  const ctx = vm.createContext({ document: { querySelector: () => root }, state: { data: { settings: { backupSchedule: { enabled: true, intervalHours: 24, directory: 'synthetic', lastError: '<script>broken</script>' } } } }, window: {}, isStandaloneBrowser: () => false, escapeHtml: value => String(value).replaceAll('<', '&lt;').replaceAll('>', '&gt;') });
   vm.runInContext(source.slice(0, source.indexOf('async function makeBackup')), ctx); ctx.renderSecurity();
   assert.match(root.innerHTML, /Snapshot needs attention/); assert.match(root.innerHTML, /Retry snapshot now/);
   assert.match(root.innerHTML, /&lt;script&gt;/); assert.doesNotMatch(root.innerHTML, /<script>/);
@@ -185,7 +189,7 @@ test('Android restore validates the encrypted envelope before confirmation and i
   const button = { dataset: { controlAction: 'import-backup' } };
   const ctx = vm.createContext({
     document: { querySelector: () => ({ value: '' }), addEventListener(type, handler) { listeners.push(handler); } },
-    window: { HexiGridAndroidBackup: { open: async () => ({ selected: true, name: 'fixture.json', content: JSON.stringify(envelope) }) } },
+    window: { HexiGridStandalone: { isActive: () => true }, HexiGridAndroidBackup: { open: async () => ({ selected: true, name: 'fixture.json', content: JSON.stringify(envelope) }) } },
     notify(message, error) { notices.push({ message, error }); },
     async modalRequest(options) { prompted = true; assert.equal(options.title, 'Restore encrypted backup?'); return ['synthetic passphrase']; },
     async approvedRequest(url, options, approval) { requests.push({ url, body: JSON.parse(options.body), approval }); },
@@ -195,7 +199,7 @@ test('Android restore validates the encrypted envelope before confirmation and i
   await listeners[1]({ target: { closest: () => button }, stopImmediatePropagation() {} });
   assert.equal(prompted, true); assert.equal(requests.length, 1);
   assert.equal(requests[0].url, '/api/backup/import');
-  assert.deepEqual(requests[0].body, { envelope, passphrase: 'synthetic passphrase', confirmReplace: true });
+  assert.deepEqual(requests[0].body, { envelope, passphrase: 'synthetic passphrase', confirmReplace: true, approved: true });
   assert.match(requests[0].approval, /pause imported automation/);
   assert.deepEqual(notices, [{ message: 'Backup restored.', error: undefined }]); assert.equal(refreshed, 1);
 });

@@ -15,7 +15,9 @@
   });
 
   const harnessMarks = Object.freeze({ opencode: 'opencode', 'claude-code': 'claudecode', grok: 'grok', codex: 'openai' });
-  const presetMarks = Object.freeze({ opencodezen: 'opencode', openai: 'openai', anthropic: 'anthropic', google: 'googlegemini', hf: 'huggingface', ollama: 'ollama', lmstudio: 'lmstudio' });
+  const presetMarks = Object.freeze({ opencodezen: 'opencode', openai: 'openai', anthropic: 'anthropic', google: 'googlegemini', hf: 'huggingface', ollama: 'ollama', lmstudio: 'lmstudio', glm: 'z-ai', deepseek: 'deepseek', grok: 'grok' });
+  const productIcons = Object.freeze({ chatgpt: 'chatgpt.svg', cursor: 'cursor.svg', deepseek: 'deepseek.svg',
+    tailscale: 'tailscale.svg', mcp: 'mcp.svg', muse: 'muse.svg', hermes: 'hermes.png', ilands: 'ilands.png', 'z-ai': 'z-ai.png', 'google-drive': 'google-drive.png' });
   const namedMarks = Object.freeze({
     'opencode': 'opencode', 'opencode zen': 'opencode', 'openai': 'openai', 'codex': 'openai',
     'claude': 'claude', 'claude code': 'claudecode', 'anthropic': 'anthropic', 'grok': 'grok',
@@ -24,10 +26,12 @@
   });
   const hostMarks = [
     ['opencode.ai', 'opencode'], ['openai.com', 'openai'], ['anthropic.com', 'anthropic'],
-    ['googleapis.com', 'googlegemini'], ['huggingface.co', 'huggingface'], ['x.ai', 'grok'], ['grok.com', 'grok']
+    ['googleapis.com', 'googlegemini'], ['huggingface.co', 'huggingface'], ['x.ai', 'grok'], ['grok.com', 'grok'],
+    ['deepseek.com', 'deepseek'], ['z.ai', 'z-ai']
   ];
 
   function providerMark(provider) {
+    if (provider?.apiStyle === 'chatgpt-plan') return 'chatgpt';
     if ((provider?.modelMeta || []).some((model) => model.kind === 'android-app')) return 'meta';
     if (provider?.kind === 'browser-webllm') return '';
     let hostname = '';
@@ -44,10 +48,11 @@
 
   function render(key, compact = false) {
     const mark = Object.hasOwn(marks, key) ? marks[key] : null;
-    const svg = mark
+    const icon = Object.hasOwn(productIcons, key) ? productIcons[key] : '';
+    const content = icon ? `<img src="/connection-icons/${icon}" alt="" width="24" height="24" draggable="false">` : mark
       ? `<svg viewBox="${mark.viewBox}" focusable="false">${mark.paths.map((path) => `<path d="${path}"/>`).join('')}</svg>`
       : '<svg viewBox="0 0 24 24" focusable="false"><path d="M8.8 14.7 7.3 16.2a3.2 3.2 0 0 1-4.5-4.5l3.7-3.7A3.2 3.2 0 0 1 11 8m4.2 1.3 1.5-1.5a3.2 3.2 0 1 1 4.5 4.5l-3.7 3.7A3.2 3.2 0 0 1 13 16m-4.5-.5 7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
-    return `<span class="connection-brand-mark${compact ? ' connection-brand-mark--compact' : ''}${key === 'openai' ? ' connection-brand-mark--openai' : ''}" aria-hidden="true">${svg}</span>`;
+    return `<span class="connection-brand-mark${compact ? ' connection-brand-mark--compact' : ''}${key === 'openai' ? ' connection-brand-mark--openai' : ''}" aria-hidden="true">${content}</span>`;
   }
 
   globalThis.HexiGridProviderMarks = Object.freeze({ forHarness: (id) => Object.hasOwn(harnessMarks, id) ? harnessMarks[id] : '', forPreset: (id) => Object.hasOwn(presetMarks, id) ? presetMarks[id] : '', forProvider: providerMark, render });

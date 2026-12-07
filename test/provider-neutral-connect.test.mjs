@@ -3,6 +3,115 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 
+const providerSource = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
+
+function signInFixture(overrides) {
+  const code = providerSource.slice(providerSource.indexOf('const accountSignIns ='), providerSource.indexOf('function updateProviderSubmitState'));
+  const panel = { hidden: true, scrollIntoView() {} };
+  const status = { parentElement: panel, textContent: '' };
+  const element = () => ({ classList: { toggle() {} }, focus() {}, removeAttribute(key) { delete this[key]; }, click() {} });
+  const elements = new Map();
+  const document = { hidden: true, querySelector(selector) {
+    if (selector === '#chatGPTConnectionStatus') return status;
+    if (!elements.has(selector)) elements.set(selector, element());
+    return elements.get(selector);
+  }, querySelectorAll() { return []; } };
+  const context = vm.createContext({ document, URL, window: {}, notify() {},
+    accountServices: {
+      grok: { name: 'Grok', view: 'connect-grok', origin: 'https://accounts.x.ai', device: true },
+      chatgpt: { name: 'ChatGPT', view: 'connect-openai', origin: 'https://auth.openai.com', path: '/api/accounts/authorize' }
+    }, activeConnectionPage: { view: 'connect-grok' }, activeProviderKind: 'account', ...overrides });
+  vm.runInContext(code, context);
+  return { context, document, panel, status };
+}
+
+test('Android device sign-in polls after returning from the browser and retains a terminal error', async () => {
+  const polls = [];
+  const copied = [];
+  let waits = 0;
+  const button = {};
+  const { context, document, panel, status } = signInFixture({ isStandaloneBrowser: () => true,
+    async copyPlainText(value) { copied.push(value); return true; },
+    setTimeout(fn) { document.hidden = ++waits === 1; fn(); },
+    async api(_url, options) {
+      const { action } = JSON.parse(options.body);
+      if (action === 'start') return { id: 'fixture-attempt', url: 'https://accounts.x.ai/activate', code: 'FIXTURE-123' };
+      if (action === 'cancel') return { cancelled: true };
+      polls.push(waits);
+      if (polls.length === 1) {
+        assert.equal(document.querySelector('#providerSignInCode').hidden, false);
+        assert.match(status.textContent, /Authorize your Grok account in the browser/);
+        await document.querySelector('[data-copy-provider-sign-in-code]').onclick();
+        throw Object.assign(new Error('Network interrupted'), { code: 'PROVIDER_NETWORK_INTERRUPTED' });
+      }
+      throw new Error('Grok declined this authorization.');
+    }
+  });
+  await context.startAccountConnection(button, 'grok');
+  assert.deepEqual(polls, [2, 3]);
+  assert.deepEqual(copied, ['FIXTURE-123']);
+  assert.equal(document.querySelector('#providerSignInCode').hidden, true);
+  assert.equal(document.querySelector('#providerSignInCodeValue').value, '');
+  assert.equal(document.querySelector('[data-copy-provider-sign-in-code]').onclick, null);
+  assert.equal(panel.hidden, false);
+  assert.equal(status.textContent, 'Grok declined this authorization.');
+  assert.equal(button.disabled, false);
+});
+
+test('switching account pages isolates each consent link and cancels the selected attempt only', async () => {
+  const starts = new Map();
+  const calls = [];
+  const waiting = [];
+  const { context, document, panel, status } = signInFixture({ isStandaloneBrowser: () => false,
+    setTimeout(fn) { waiting.push(fn); },
+    api(url, options) {
+      const { action, id, providerId } = JSON.parse(options.body);
+      calls.push({ url, action, id, providerId });
+      if (action === 'start') return new Promise(resolve => starts.set(url, resolve));
+      return Promise.resolve({});
+    }
+  });
+  const link = document.querySelector('#chatGPTConsentLink');
+  const code = document.querySelector('#providerSignInCodeValue');
+  const select = (view, kind = 'account') => {
+    context.activeConnectionPage = { view };
+    context.activeProviderKind = kind;
+    context.renderAccountSignIn();
+  };
+  const grokPath = '/api/providers/grok-signin';
+  const chatGPTPath = '/api/providers/chatgpt-signin';
+  const grok = context.startAccountConnection({}, 'grok', 'saved-grok-profile-route');
+  starts.get(grokPath)({ id: 'grok-attempt', url: 'https://accounts.x.ai/activate', code: 'FIXTURE-123' });
+  await new Promise(setImmediate);
+  assert.equal(link.href, 'https://accounts.x.ai/activate');
+  assert.equal(code.value, 'FIXTURE-123');
+  select('connect-openai');
+  assert.equal(panel.hidden, true);
+  assert.equal(link.href, undefined);
+  assert.equal(code.value, '');
+  const chatgpt = context.startAccountConnection({}, 'chatgpt', 'saved-chatgpt-profile-route');
+  await context.startAccountConnection({}, 'chatgpt');
+  assert.equal(calls.filter(({ url }) => url === chatGPTPath).length, 1);
+  assert.match(status.textContent, /Preparing ChatGPT/);
+  context.cancelVisibleAccountSignIn();
+  starts.get(chatGPTPath)({ id: 'chatgpt-attempt', url: 'https://auth.openai.com/api/accounts/authorize' });
+  await chatgpt;
+  assert.equal(panel.hidden, true);
+  assert.equal(link.href, undefined);
+  assert.deepEqual(calls.filter(({ action }) => action === 'cancel').map(({ url, id }) => [url, id]), [[chatGPTPath, 'chatgpt-attempt']]);
+  select('connect-grok', 'api');
+  assert.equal(panel.hidden, true);
+  select('connect-grok');
+  assert.equal(code.value, 'FIXTURE-123');
+  assert.equal(link.href, 'https://accounts.x.ai/activate');
+  context.cancelVisibleAccountSignIn();
+  assert.equal(code.value, '');
+  for (const resolve of waiting) resolve();
+  await grok;
+  assert.deepEqual(calls.filter(({ action }) => action === 'cancel').map(({ url, id }) => [url, id]), [[chatGPTPath, 'chatgpt-attempt'], [grokPath, 'grok-attempt']]);
+  assert.deepEqual(calls.filter(({ action }) => action === 'start').map(({ providerId }) => providerId), ['saved-grok-profile-route', 'saved-chatgpt-profile-route']);
+});
+
 test('new agent form defaults to a provider-neutral local profile', async () => {
   const elements = new Map();
   const element = () => ({ value: '', textContent: '', innerHTML: '', checked: false, hidden: false, disabled: false, open: false, title: '', dataset: {},
@@ -107,6 +216,8 @@ test('on-device model picker starts small, sorts by memory, and searches chat mo
   const context = vm.createContext({
     document: { querySelector(selector) { if (!elements.has(selector)) elements.set(selector, element()); return elements.get(selector); } },
     onDeviceCatalog: { capabilities: { supported: true }, models, selected: '', cache: { modelId: '', status: 'unknown' } },
+    onDeviceSetupPending: false,
+    useNativeModelSetup: () => false,
     escapeHtml: value => String(value)
   });
   vm.runInContext(source.slice(start, end), context);
@@ -148,6 +259,8 @@ test('Remove download stays disabled until the selected model is cached', async 
   const context = vm.createContext({
     document: { querySelector(selector) { if (!elements.has(selector)) elements.set(selector, element()); return elements.get(selector); } },
     onDeviceCatalog: { capabilities: { supported: true }, models: [{ id: 'tiny-model', label: 'Tiny model', vramRequiredMB: 256, lowResource: true }, { id: 'another-model', label: 'Another model', vramRequiredMB: 512, lowResource: true }], selected: 'tiny-model', cache: { modelId: 'tiny-model', status: 'empty' } },
+    onDeviceSetupPending: false,
+    useNativeModelSetup: () => false,
     escapeHtml: value => String(value)
   });
   vm.runInContext(source.slice(start, end), context);
@@ -158,7 +271,7 @@ test('Remove download stays disabled until the selected model is cached', async 
   context.onDeviceCatalog.cache.status = 'cached';
   context.renderOnDeviceCatalog();
   assert.equal(elements.get('[data-on-device-clear]').disabled, false);
-  assert.match(elements.get('#onDeviceModelInfo').innerHTML, /already saved in this browser/);
+  assert.match(elements.get('#onDeviceModelInfo').innerHTML, /already saved on this device/);
 
   context.onDeviceCatalog.selected = 'another-model';
   context.renderOnDeviceCatalog();
@@ -169,11 +282,9 @@ test('Pair an existing agent opens and focuses the existing invitation form', as
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /data-action="open-agent-link-invite"[\s\S]*?<strong>Pair an existing agent<\/strong>/);
   const setup = html.slice(html.indexOf('<section id="view-setup"'), html.indexOf('</section>', html.indexOf('<section id="view-setup"')) + 10);
-  assert.match(setup, /Connect your agents, models, and devices[\s\S]*?Pair an existing agent[\s\S]*?OPTIONAL AGENT CONNECTOR[\s\S]*?iLands connection/);
+  assert.match(setup, /Connect your agents, models, and devices[\s\S]*?Pair an existing agent/);
   assert.match(setup, /data-action="open-agent-link-invite">Pair an existing agent<\/button>/);
   assert.doesNotMatch(setup, /connection-card featured/);
-  const renderers = await readFile(new URL('../public/view-renderers.js', import.meta.url), 'utf8');
-  assert.match(renderers, /bridge\.runnerInstalled \? "iLands Runner detected" : "iLands connection optional"/);
   const integrations = await readFile(new URL('../public/integrations.js', import.meta.url), 'utf8');
   assert.match(integrations, /<form id="desktopBridgeForm"/);
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');

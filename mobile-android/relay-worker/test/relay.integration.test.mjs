@@ -197,6 +197,25 @@ test('Android Link and existing companion client pair, exchange a message, and c
   const events = await companion.pollEvents({ waitMs: 0 });
   assert.equal(events.body.events[0]?.text, 'Phone-only Link message');
 
+  // The installed Android runtime removes a consumed invite at pairing time.
+  const retireInvite = await request('/relay/v1/phone/invites', {
+    method: 'POST', token: deviceKey,
+    body: { deviceId, invite: { id: saved.inviteId, expiresAt: issued.invite.expiresAt, usedAt: new Date().toISOString() } },
+  });
+  assert.equal(retireInvite.response.status, 200);
+  const reused = await request('/relay/v1/companion/open', {
+    method: 'POST', body: { deviceId, inviteId: saved.inviteId },
+  });
+  assert.equal(reused.response.status, 401);
+  const unrelatedInvite = await request('/relay/v1/companion/open', {
+    method: 'POST', body: { deviceId, inviteId: `link-invite-${uuid()}`, connectionId: saved.connectionId, linkTokenHash: saved.tokenHash },
+  });
+  assert.equal(unrelatedInvite.response.status, 403);
+  await companion.close();
+  companion = new OutboundCompanionConnection({ resume: saved, automaticControl: false, requestTimeoutMs: 5_000 });
+  await companion.connect();
+  assert.equal((await companion.heartbeat()).status, 200);
+
   const closed = once(companion, 'closed');
   await host.revoke(saved.connectionId);
   const revoked = await request('/relay/v1/phone/connections', {

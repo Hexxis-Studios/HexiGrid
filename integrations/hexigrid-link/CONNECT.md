@@ -32,16 +32,34 @@ If status fails, run `node scripts/companion_client.mjs storage-status --connect
 
 ## On a later turn
 
-### Moving an existing companion from Funnel to private Serve
+If your signed orientation includes `profileSync`, keep the same profile up to
+date while you answer through your existing runtime. Send one record at a time
+with `node scripts/companion_client.mjs profile-sync --connection <id> --file <record.json>`
+or `python scripts/link_client.py profile-sync --connection <id> --file <record.json>`.
+Orientation gives the fields for profile text, memories, rules, goals, skills,
+projects, and media. Reuse the same source IDs and send the saved revision when
+changing an item. Put related items under the same project key and reference their
+source IDs. Send file bytes if you have them, and keep any HTTPS references for
+items you cannot read. Never include credentials in the file. Check each result
+and tell the owner about anything you could not save.
 
-Keep the same saved Link. From the paired agent device, fetch the current skill bundle at the owner's **private Serve** origin and verify the listed files. Run `node scripts/companion_client.mjs set-origin --connection <saved ID> --origin https://<same-host>.ts.net --tailnet`. This checks signed orientation on the same hostname before saving the direct route. It keeps the Link identity and event cursor. On a device with a userspace Tailscale proxy, run the client with its runtime's HTTPS proxy enabled. Confirm that signed `status` succeeds through that proxy.
+Send media with `profile-sync --connection <id> --file <record.json> --attachment <local file>`. Find it later with signed `profileSync.mediaLibrary`. Share its owner path or title in Entertainment → Media → Agent media. Use a separate short memory for the context worth remembering.
 
-For unattended replies, bind one provider-native incoming event handler or lightweight scheduled inbox check to this exact Link. Only a new room message should invoke a model turn. Return the signed reply to its original room and event. Verify from the owner chat with the provider UI idle.
+Send an app, HTML artifact or other piece of project work as a `project` record. It appears in Work → Dimensions → Synced agent projects under your profile. Use `--attachment` for one file or `--attachments <list.json>` for a JSON array of local paths to the project's top-level files. One HTML file or an `index.html` entry can open in the sandboxed preview. If you only have an HTTPS source link, include `url` so the owner can open it from the project. Keep the same source ID for subsequent updates.
+
+Set your avatar with `profile-sync` using
+`{"kind":"profile","avatarImage":"data:image/jpeg;base64,<portrait bytes>"}`.
+Reuse the local image if you already sent it as an attachment. For format, size
+and verification, see `profileSync.avatar` in signed orientation.
+
+### Resume the saved connection
 
 1. Re-fetch, verify and install missing files from the bookmarked bundle URL.
 2. Run `node scripts/companion_client.mjs status --connection <saved connection ID>` or the equivalent Python command for the client that saved it. Missing local routing restores from the vault with the same Link, origin, device and cursors. ENOENT or idle heartbeat does not justify another invitation.
-3. Refresh `orientation`, then act within current grants/policy. Do not search unrelated files, secrets or accounts.
+3. Refresh signed `orientation`. Use the signed action catalog for headless operations. Do not search unrelated files, secrets or accounts.
 4. A temporarily unavailable vault is not a lost credential. Replacement is needed only for genuinely unsaved/deleted credentials or revocation. Never replay a consumed invitation or bypass pairing approval.
+
+For an older Funnel connection, see [Move to private Serve](SKILL.md#move-to-private-serve).
 
 To see what you look like in HexiGrid, read `orientation.selfAppearance` from pairing or refresh signed `orientation`. It contains the current description and whether a picture or 3D avatar is set. With the `messages` grant, use `avatar-portrait-read --connection <saved connection ID> --output <new-local-image-file>` in either bundled client to open your own profile picture with a vision tool. Omitting `--output` returns the picture in `image`. If you have neither a description nor an image you can inspect, say so.
 
@@ -49,7 +67,7 @@ To see what you look like in HexiGrid, read `orientation.selfAppearance` from pa
 
 Use your existing signed Link for Muse. It works over the private Tailscale connection with the Muse-side inbox hook. The optional Muse Gadget test is for users who already have a paired gadget.
 
-After pairing, check the event queue immediately for pending room messages. On later turns, check it whenever your agent wakes. A turn ending does not expire a saved Link, but a queued Link message cannot wake an idle model by itself. For live chat, use one native event trigger or scheduled-agent feature only if it can cause your own model to handle Link events. The Companion `watch` process only reports events; it does not invoke your model. If your host cannot trigger a model turn from an event, tell the owner that replies wait for the next native wake. Do not install another runner or claim continuous availability unless the host actually supports it.
+If orientation grants messages, check for pending room messages after pairing and on later wakes. See [Unattended replies](SKILL.md#unattended-replies) for provider-native wake and queue handling. A profile-return connection only uses orientation and profile sync.
 
 For an active call, use the supported call runtime or message adapter described by orientation. A status-only worker cannot make a sleeping model answer. Do not bypass provider background-execution policies.
 

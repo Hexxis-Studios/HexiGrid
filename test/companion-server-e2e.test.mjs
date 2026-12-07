@@ -272,7 +272,7 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
   assert.equal((await agentEvents(paired.token)).body.events.every((event) => event.acknowledgedAt), true);
 
   const incoming = await agentCall(paired.token, '/agent-link/v1/messages', 'POST', {
-    clientMessageId: 'codex-relay-e2e-0001', text: 'Direct ExampleAgent-to-Codex door probe.'
+    clientMessageId: 'codex-relay-e2e-0001', text: 'Direct Serenity-to-Codex door probe.'
   });
   assert.equal(incoming.status, 201, JSON.stringify(incoming.body));
   const directReply = await runChild(['watch', '--connection', connectionId, '--for-seconds', '3'], agentEnv);
@@ -302,7 +302,7 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
   assert.equal(codexPrompt.threadId, 'thread-companion-e2e');
   assert.match(codexPrompt.text, new RegExp(`Link message ID: ${incoming.body.message.id}`));
   assert.match(codexPrompt.text, /Sender: Isolated companion QA/);
-  assert.match(codexPrompt.text, /Direct ExampleAgent-to-Codex door probe\./);
+  assert.match(codexPrompt.text, /Direct Serenity-to-Codex door probe\./);
 
   assert.equal((await ownerCall('/api/settings', 'PATCH', { workMode: 'plan' })).body.settings.workMode, 'plan');
   const queuedText = 'Deliver this only after the owner restarts and resumes dispatch.';

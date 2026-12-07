@@ -169,7 +169,7 @@ test('live media assets and same-origin media permissions are wired', async () =
   assert.match(await embedMode.text(), /params\.get\('view'\) === 'live'/);
   assert.match(await embedFocus.text(), /button\.click\(\)/);
   assert.match(await (await fetch(`http://127.0.0.1:${port}/boot-loader.js`)).text(), /hexispace-live-embed/);
-  assert.match(html, /data-view-target="integrations"[\s\S]*id="manageTailnetLink"/);
+  assert.match(html, /data-view-target="tailscale"\s+id="manageTailnetLink"/);
   const appSource = await (await fetch(`http://127.0.0.1:${port}/app.js`)).text();
   const viewRenderers = await (await fetch(`http://127.0.0.1:${port}/view-renderers.js`)).text();
   assert.match(viewRenderers, /network\.tailnet/);

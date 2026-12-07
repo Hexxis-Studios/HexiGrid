@@ -2,6 +2,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { build } from 'esbuild';
+import { expressiveVoiceAssets, readExpressiveVoiceAsset } from '../lib/expressive-voice-assets.mjs';
+import { CHATGPT_CLIENT_CONFIG, registeredChatGPTClientId } from '../public/chatgpt-plan.mjs';
+import { HF_CLIENT_CONFIG, registeredHuggingFaceClientId } from '../public/huggingface-oauth.mjs';
 import '../public/pwa-policy.js';
 
 const mobile = import.meta.dirname;
@@ -10,10 +14,14 @@ const output = path.join(mobile, 'www');
 const { stdout } = await promisify(execFile)('git', ['ls-files', '-z', '--', 'public'], { cwd: root });
 const files = [...new Set([
   ...stdout.split('\0').filter(Boolean),
-  ...globalThis.HexiGridPwaPolicy.SHELL_ASSETS.map(url => url === '/' ? 'public/index.html' : 'public' + url)
+  ...[...globalThis.HexiGridPwaPolicy.SHELL_ASSETS, ...globalThis.HexiGridPwaPolicy.LAZY_STATIC_ASSETS]
+    .map(url => url === '/' ? 'public/index.html' : 'public' + url)
 ])];
 if (!files.includes('public/index.html')) throw new Error('HexiGrid browser assets are missing.');
 await fs.rm(output, { recursive: true, force: true });
+const voiceVendor = path.join(output, 'vendor', 'expressive-voice');
+await fs.mkdir(voiceVendor, { recursive: true });
+await Promise.all([...expressiveVoiceAssets.keys()].map(async file => fs.writeFile(path.join(voiceVendor, file), await readExpressiveVoiceAsset(file))));
 for (const file of files) {
   const source = path.join(root, file);
   let stat;
@@ -27,7 +35,18 @@ for (const file of files) {
 // The shared scorer is a new source file and may not yet appear in git ls-files.
 await fs.copyFile(path.join(root, 'public', 'task-output-checks.mjs'), path.join(output, 'task-output-checks.mjs'));
 await fs.copyFile(path.join(root, 'public', 'evaluation-fingerprints.mjs'), path.join(output, 'evaluation-fingerprints.mjs'));
-for (const file of ['agent-skills.mjs', 'agent-skill-context.mjs', 'evaluation-profile.mjs', 'continuity-security.mjs', 'memory-risk.mjs']) await fs.copyFile(path.join(root, 'public', file), path.join(output, file));
+for (const file of ['agent-skills.mjs', 'agent-skill-context.mjs', 'evaluation-profile.mjs', 'continuity-security.mjs', 'agent-profile-sync.mjs', 'memory-risk.mjs']) await fs.copyFile(path.join(root, 'public', file), path.join(output, file));
+for (const file of ['dated-memory-history.mjs', 'memory-entities.mjs']) await fs.copyFile(path.join(root, 'public', file), path.join(output, file));
+await fs.copyFile(path.join(root, 'public', 'chatgpt-plan.mjs'), path.join(output, 'chatgpt-plan.mjs'));
+await fs.copyFile(path.join(root, 'public', 'grok-oauth.mjs'), path.join(output, 'grok-oauth.mjs'));
+for (const [filename, validate] of [[CHATGPT_CLIENT_CONFIG, registeredChatGPTClientId], [HF_CLIENT_CONFIG, registeredHuggingFaceClientId]]) {
+  const config = await fs.readFile(path.join(root, 'public', filename), 'utf8')
+    .catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+  if (config === null) continue;
+  const clientId = validate(JSON.parse(config));
+  if (!clientId) throw new Error(`${filename} has an invalid public client ID.`);
+  await fs.writeFile(path.join(output, filename), JSON.stringify({ clientId }));
+}
 await fs.copyFile(path.join(root, 'public', 'evaluations-ui.js'), path.join(output, 'evaluations-ui.js'));
 // The APK contains no desktop server. Select the existing standalone runtime
 // explicitly rather than probing Android's unrelated localhost services.
@@ -36,16 +55,15 @@ const html = await fs.readFile(index, 'utf8');
 const runtime = '<script src="/standalone-runtime.js" defer></script>';
 if (!html.includes(runtime)) throw new Error('Standalone runtime script was not found.');
 await fs.writeFile(index, html.replace(runtime, '<script src="/android-owner-memory.js" defer></script>\n    ' + `${runtime}\n    <script src="/android-start.js" defer></script>`));
-await fs.writeFile(path.join(output, 'android-start.js'), 'window.HexiGridStandalone.activate();\nwindow.HexiGridConnectivity?.markOnline();\n');
-// Browser and Android share the same no-tap startup animation.
-const authPath = path.join(output, 'auth-ui.js');
-const authSource = await fs.readFile(authPath, 'utf8');
-const authDismiss = 'window.hexigridBoot?.dismissForAuth?.();';
-if (!authSource.includes(authDismiss)) throw new Error('Auth startup changed; review Android boot integration.');
-const bootPath = path.join(output, 'boot-loader.js');
-const bootSource = await fs.readFile(bootPath, 'utf8');
-if (!/window\.hexigridBoot = Object\.freeze\(\{ complete: finish, dismissForAuth: finish \}\);/.test(bootSource)
-  || !/fallbackTimer = setTimeout\(finish, \d+\);/.test(bootSource)) throw new Error('Shared automatic boot flow changed; review Android startup.');
+await fs.writeFile(path.join(output, 'android-start.js'), `
+window.HexiGridStandalone.activate();
+window.HexiGridConnectivity?.markOnline();
+// The APK supplies its own assets. Retire the older browser shell worker.
+navigator.serviceWorker?.getRegistration('/').then(registration => {
+  const worker = registration?.active || registration?.waiting || registration?.installing;
+  if (worker?.scriptURL === new URL('/sw.js', location.origin).href) return registration.unregister();
+}).catch(() => {});
+`);
 const workspaceScript = '<script src="/workspace-ui.js" defer></script>';
 const withWorkspace = await fs.readFile(index, 'utf8');
 if (!withWorkspace.includes(workspaceScript)) throw new Error('Workspace script was not found.');
@@ -63,7 +81,15 @@ await fs.copyFile(path.join(mobile, 'android-companion-endpoint.mjs'), path.join
 await fs.copyFile(path.join(mobile, 'android-link-vault.js'), path.join(output, 'android-link-vault.js'));
 await fs.copyFile(path.join(mobile, 'android-agent-link-runtime.mjs'), path.join(output, 'android-agent-link-runtime.mjs'));
 await fs.copyFile(path.join(mobile, 'android-ilands-room.mjs'), path.join(output, 'android-ilands-room.mjs'));
-await fs.copyFile(path.join(root, 'lib', 'linked-room-chat-core.mjs'), path.join(output, 'linked-room-chat-core.mjs'));
+const hashLicense = await fs.readFile(new URL('../LICENSE', import.meta.resolve('@noble/hashes/sha256')), 'utf8');
+await build({
+  entryPoints: [path.join(root, 'lib', 'linked-room-chat-core.mjs')],
+  outfile: path.join(output, 'linked-room-chat-core.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'browser',
+  banner: { js: `/*! @noble/hashes 1.8.0\n${hashLicense}*/` },
+});
 const companionAssets = path.join(mobile, 'android', 'app', 'src', 'main', 'assets', 'companion');
 await fs.mkdir(companionAssets, { recursive: true });
 for (const file of await fs.readdir(path.join(mobile, 'relay-worker', 'assets'))) await fs.copyFile(path.join(mobile, 'relay-worker', 'assets', file), path.join(companionAssets, file));
@@ -77,9 +103,10 @@ await fs.writeFile(index, withAndroidShare.replace(chatScript, `<script src="/an
 const callScript = '<script src="/live-call.js" defer></script>';
 const withSpeech = await fs.readFile(index, 'utf8');
 if (!withSpeech.includes(callScript)) throw new Error('Live call script was not found.');
-await fs.writeFile(index, withSpeech.replace(callScript, `<script src="/android-call-session.js" defer></script>\n    <script src="/android-speech.js" defer></script>\n    ${callScript}`));
+await fs.writeFile(index, withSpeech.replace(callScript, `<script src="/android-call-session.js" defer></script>\n    <script src="/android-screen-preview.js" defer></script>\n    <script src="/android-speech.js" defer></script>\n    ${callScript}`));
 await fs.copyFile(path.join(mobile, 'android-speech.js'), path.join(output, 'android-speech.js'));
 await fs.copyFile(path.join(mobile, 'android-call-session.js'), path.join(output, 'android-call-session.js'));
+await fs.copyFile(path.join(mobile, 'android-screen-preview.js'), path.join(output, 'android-screen-preview.js'));
 const voiceScript = '<script src="/live-voice.js" defer></script>';
 const withVoice = await fs.readFile(index, 'utf8');
 if (!withVoice.includes(voiceScript)) throw new Error('Live voice script was not found.');

@@ -60,6 +60,83 @@ test('rejected saves and silently ignored server choices never claim success or 
   }
 });
 
+test('connection assignment offers only models from the chosen account and reuses the profile save', async () => {
+  const source = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function availableConnectionModels(');
+  const end = source.indexOf('function renderProviders(', start);
+  const accounts = [{ id: 'personal', name: 'Personal' }, { id: 'business', name: 'Business' }];
+  const profiles = [
+    { id: 'agent-a', name: 'A', transport: 'browser' },
+    { id: 'agent-b', name: 'B', transport: 'local-opencode' },
+    { id: 'agent-linked', name: 'Linked', transport: 'local-opencode', linked: true }
+  ];
+  const modelId = 'provider:business:model';
+  const pricierId = 'provider:business:pricier';
+  const models = [{ id: pricierId, remoteModel: 'pricier' }, { id: modelId, remoteModel: 'model', lowestCost: true }, { id: modelId, remoteModel: 'model', lowestCost: true },
+    { id: 'provider:business:blocked', blocked: true }, { id: 'provider:personal:model' }];
+  let selection = profiles[0].id;
+  const writes = [], notices = [], drafts = [];
+  const context = vm.createContext({
+    state: { data: { providers: accounts, agents: profiles } },
+    availableModels: () => models,
+    modelAllowedByPreference: model => !model.blocked,
+    usesPairedAgentModel: item => item.linked,
+    agentListLabel: item => item.name,
+    providerConnectionLabel: account => account.name,
+    assignAgentModel: (...args) => writes.push(args),
+    openAgentModal: (id, options) => drafts.push([id, options.model]),
+    notify: message => notices.push(message),
+    window: { hexigridModal: async ({ fields }) => {
+      assert.deepEqual(Array.from(fields[0].options, option => option.value), ['agent-a', 'agent-b', 'new-profile']);
+      assert.deepEqual(Array.from(fields[1].options, option => option.value), [pricierId, modelId]);
+      assert.equal(fields[1].value, modelId);
+      return [selection, modelId];
+    } }
+  });
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  vm.runInContext(app.slice(app.indexOf('function modelCostLabel('), app.indexOf('function modelOptions(')), context);
+  vm.runInContext(source.slice(start, end), context);
+  await context.assignConnectionModel('business');
+  selection = profiles[1].id;
+  await context.assignConnectionModel('business');
+  assert.deepEqual(writes, [['agent-a', modelId], ['agent-b', modelId]]);
+  selection = 'new-profile';
+  await context.assignConnectionModel('business');
+  assert.deepEqual(drafts, [[null, modelId]]);
+  selection = 'agent-linked';
+  await context.assignConnectionModel('business');
+  assert.equal(writes.length, 2);
+  assert.match(notices[0], /agent or model has changed/);
+});
+
+test('a saved account check updates its card and catalog without reloading and ignores a replaced account', async () => {
+  const source = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function refreshSavedProvider(');
+  const end = source.indexOf("document.addEventListener('click'", start);
+  assert.ok(start >= 0 && end > start);
+  const original = { id: 'account', lastError: '', modelIds: ['old-model'] };
+  const state = { data: { providers: [original] } };
+  const provider = { ...original, lastError: 'Account check failed', lastCheckedAt: '2026-12-04T12:00:00.000Z' };
+  const failedCheck = Object.assign(new Error('Account check failed'), { body: { provider } });
+  let rendered = 0, catalogRenders = 0;
+  const context = vm.createContext({ state, api: async () => { throw failedCheck; }, refresh: () => assert.fail('Saved account responses update the current view'),
+    renderProviders: () => rendered++, renderAll: () => catalogRenders++, notify: () => {} });
+  vm.runInContext(source.slice(start, end), context);
+  await assert.rejects(context.refreshSavedProvider('account'), /Account check failed/);
+  assert.deepEqual(original, provider);
+  assert.equal(rendered, 1);
+  context.api = async () => ({ provider: { ...original, lastError: '', modelIds: [] }, message: 'No models' });
+  await context.refreshSavedProvider('account');
+  assert.deepEqual(original.modelIds, []);
+  assert.equal(original.lastError, '');
+  assert.equal(catalogRenders, 1);
+  const newer = { id: 'account', lastError: '' };
+  context.api = async () => { state.data.providers = [newer]; throw failedCheck; };
+  await assert.rejects(context.refreshSavedProvider('account'), /Account check failed/);
+  assert.equal(newer.lastError, '');
+  assert.equal(rendered, 1);
+});
+
 test('production renderer shows the requested pending value and keeps every model editor locked after rerenders', () => {
   const window = {}; vm.runInNewContext(views, { window, agentListLabel: item => item.name });
   const nodes = new Map(); const $ = selector => { if (!nodes.has(selector)) nodes.set(selector, { value: '', attributes: {}, selectedOptions: [], setAttribute(key, value) { this.attributes[key] = value; } }); return nodes.get(selector); };

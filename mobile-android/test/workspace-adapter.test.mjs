@@ -3,30 +3,113 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 
-test('Android editor only exposes the file chosen in the system picker and preserves conflict errors', async () => {
-  let listener; let click; let saved;
-  const plugin = {
-    choose: async () => ({ selected: true, name: 'notes.txt', selectionId: 'one' }),
-    read: async () => ({ content: 'hello', sha256: 'old-hash' }),
-    save: async (value) => { saved = value; throw Object.assign(new Error('File changed'), { code: 'workspace_file_changed' }); }
+const [adapterSource, workspaceSource] = await Promise.all([
+  readFile(new URL('../android-workspace.js', import.meta.url), 'utf8'),
+  readFile(new URL('../../public/workspace-ui.js', import.meta.url), 'utf8'),
+]);
+
+function editor(plugin) {
+  const nodes = new Map();
+  const buttons = new Map();
+  const events = new Map();
+  const notifications = [];
+  const node = () => ({ value: '', dataset: {}, classList: { add() {}, toggle() {} }, listeners: {},
+    addEventListener(event, callback) { this.listeners[event] = callback; },
+    append(...items) { for (const button of items) buttons.set(button.textContent, button); },
+  });
+  const $ = selector => {
+    if (selector === '#view-workspace .workspace-layout') return null;
+    if (!nodes.has(selector)) nodes.set(selector, node());
+    return nodes.get(selector);
   };
-  const document = {
-    addEventListener: (_, callback) => { listener = callback; },
-    querySelector: (selector) => selector === '.file-panel-head' ? { append() {} } : { value: '' },
-    createElement: () => ({ addEventListener: (_, callback) => { click = callback; } })
-  };
-  const context = vm.createContext({ window: { Capacitor: { Plugins: { HexiWorkspaceFile: plugin } } }, document,
-    workspaceDraftChanged: () => false, workspaceSavedDraft: null, loadWorkspace: async () => {}, openWorkspaceFile: async () => {}, notify: () => {} });
-  vm.runInContext(await readFile(new URL('../android-workspace.js', import.meta.url), 'utf8'), context);
-  listener(); await click();
+  const context = vm.createContext({
+    window: { Capacitor: { Plugins: { HexiWorkspaceFile: plugin } } },
+    document: { querySelector: $, querySelectorAll: () => [], getElementById: id => [...buttons.values()].find(button => button.id === id),
+      createElement: node, addEventListener: (event, callback) => events.set(event, callback),
+    },
+    $, state: { workspaceFolder: '/' }, userConfirm: async () => true, notify: message => notifications.push(message),
+  });
+  vm.runInContext(adapterSource, context);
   const adapter = context.window.HexiGridAndroidWorkspace;
-  const url = (path) => new URL(path, 'https://localhost');
-  const tree = await adapter.request(url('/api/workspace/tree'));
-  assert.equal(tree.entries[0].name, 'notes.txt');
-  await assert.rejects(adapter.request(url('/api/workspace/file?path=/other')), /Choose a file/);
-  const file = await adapter.request(url('/api/workspace/file?path=/notes.txt'));
-  assert.equal(file.content, 'hello');
-  await assert.rejects(adapter.request(url('/api/workspace/file'), { method: 'PUT', body: JSON.stringify({ path: '/notes.txt', content: 'edited', expectedSha256: file.sha256 }) }), error => error.body.code === 'workspace_file_changed');
-  assert.equal(saved.expectedSha256, 'old-hash');
-  await assert.rejects(adapter.request(url('/api/workspace/file'), { method: 'PUT', body: JSON.stringify({ path: '/other', content: 'edited', expectedSha256: file.sha256 }) }), /Open a selected file/);
+  const request = (route, options) => adapter.request(new URL(route, 'https://localhost'), options);
+  context.api = request;
+  context.approvedRequest = request;
+  vm.runInContext(workspaceSource, context);
+  vm.runInContext('loadWorkspace = async () => {}', context);
+  events.get('DOMContentLoaded')();
+  const click = label => buttons.get(label).listeners.click();
+  const draft = $('#workspaceEditor');
+  function edit(value) { draft.value = value; draft.listeners.input(); }
+  return { $, context, adapter, request, click, buttons, draft, edit, notifications };
+}
+
+test('Android opens a validated picker result and keeps the original selection and edit through cancellation or failure', async () => {
+  let next = async () => ({ selected: true, name: 'notes.txt', selectionId: 'one', content: 'original', sha256: 'original-hash' });
+  let writes = 0;
+  const app = editor({ choose: () => next(), read: async () => assert.fail('Open should reuse the already validated file contents'),
+    save: async (data) => { writes++; assert.equal(data.selectionId, 'one'); assert.equal(data.expectedSha256, 'original-hash'); return { sha256: 'new-hash' }; },
+  });
+  assert.equal(app.$('#workspacePathInput').readOnly, true);
+  await app.click('Choose a file');
+  assert.equal(app.draft.value, 'original');
+  app.edit('retained draft');
+  next = async () => ({ selected: false });
+  await app.click('Choose a file');
+  next = async () => { throw new Error('Cannot read this file as UTF-8 text'); };
+  await app.click('Choose a file');
+  assert.equal(app.draft.value, 'retained draft');
+  assert.equal((await app.request('/api/workspace/tree')).entries[0].path, '/@phone/notes.txt');
+  await assert.rejects(app.request('/api/workspace/file?path=/other.txt'), /Choose a file/);
+  await app.context.saveWorkspaceFile();
+  assert.equal(writes, 1);
+  assert.equal(app.$('#workspaceDraftStatus').textContent, 'No unsaved changes');
+});
+
+test('Android keeps the original path and draft during conflict recovery and only retries from a current read', async () => {
+  let copyResult = { saved: false };
+  let copy;
+  let saveError = 'workspace_file_changed';
+  const writes = [];
+  const app = editor({ choose: async () => ({ selected: true, name: 'notes.txt', selectionId: 'fixture', content: 'original', sha256: 'old-hash' }),
+    read: async () => ({ content: 'other app revision', sha256: 'latest-hash' }),
+    save: async (data) => { writes.push(data.expectedSha256); if (saveError) throw Object.assign(new Error('Write failed'), { code: saveError }); return { sha256: 'verified' }; },
+    saveCopy: async (data) => { copy = data; return copyResult; },
+  });
+  await app.click('Choose a file');
+  app.edit('keep these edits');
+  await app.context.saveWorkspaceFile();
+  assert.match(app.$('#workspaceDraftStatus').textContent, /original file changed/);
+  assert.equal(app.buttons.get('Save a copy').hidden, false);
+  assert.equal(app.$('[data-action="save-workspace-file"]').disabled, true);
+  await app.click('Save a copy');
+  assert.deepEqual(JSON.parse(JSON.stringify(copy)), { selectionId: 'fixture', content: 'keep these edits' });
+  assert.equal(app.notifications.some(message => message.startsWith('Draft copy saved')), false);
+  copyResult = { saved: true };
+  await app.click('Save a copy');
+  assert.equal(app.draft.value, 'keep these edits');
+  assert.equal(app.$('#workspacePathInput').value, '/@phone/notes.txt');
+  await app.context.openWorkspaceFile('/@phone/notes.txt');
+  assert.equal(app.draft.value, 'other app revision');
+  assert.equal(app.buttons.get('Save a copy').hidden, true);
+  app.edit('new edit');
+  saveError = 'workspace_file_write_unconfirmed';
+  await app.context.saveWorkspaceFile();
+  assert.match(app.$('#workspaceDraftStatus').textContent, /could not verify/);
+  assert.equal(app.draft.value, 'new edit');
+  await app.context.openWorkspaceFile('/@phone/notes.txt');
+  app.edit('retry with current revision');
+  saveError = '';
+  await app.context.saveWorkspaceFile();
+  assert.deepEqual(writes, ['old-hash', 'latest-hash', 'latest-hash']);
+  assert.equal(app.$('#workspaceDraftStatus').textContent, 'No unsaved changes');
+});
+
+test('a read-only Android document stays read-only in the shared editor', async () => {
+  const app = editor({ choose: async () => ({ selected: true, name: 'notes.txt', selectionId: 'fixture', content: 'original', sha256: 'hash', readOnly: true }),
+    save: async () => assert.fail('Read-only documents cannot be written'),
+  });
+  await app.click('Choose a file');
+  assert.equal(app.draft.readOnly, true);
+  assert.match(app.$('#workspaceDraftStatus').textContent, /Android opened this file as read-only/);
+  await app.context.saveWorkspaceFile();
 });

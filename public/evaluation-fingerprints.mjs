@@ -18,7 +18,7 @@ export async function createEvaluationFingerprints({ profile, cases, modelRoutes
     agent.name || '', agent.transport || '', agent.personality || '',
     Array.isArray(agent.specialties) ? agent.specialties : [],
     agent.instructions || '', agent.rules || '', agent.useGlobalCommunication !== false,
-    settings.workMode || '', settings.activeGoal?.title || '',
+    settings.activeGoal?.title || '',
     agent.useGlobalCommunication === false ? null : settings.communicationGuide || null
   ];
   if (skillContextFingerprint) profileFields.push('effective-skill-context', skillContextFingerprint);

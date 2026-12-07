@@ -40,7 +40,11 @@ Optional scheduled local snapshots are off by default. When enabled by the owner
 
 Google receives only the encrypted envelope in its private `drive.appdata` area. Firebase keeps the Google sign-in session in the browser; the short-lived Drive access token remains in memory and is never written to HexiGrid state. The backup password is not uploaded or saved by HexiGrid. Losing it makes the ciphertext unrecoverable; that is the cost of keeping cloud storage unable to decrypt the backup.
 
-On a fresh desktop installation, Continue with Google can find the latest encrypted workspace after you grant Drive access with the same Google account. Enter the backup password once to open that snapshot on the new device. HexiGrid keeps the restored copy locally. Set a local passcode to unlock it offline after signing out or restarting the host. Later edits reach another device when you save and open a newer backup. If a device already has local data, open Backup history to review any replacement.
+## Workspace sync
+
+Enable workspace sync once on the device that already has your workspace. HexiGrid asks for Google Drive access and encrypts the records before upload. On another device, **Continue with Google** looks up the saved workspace using the same Google account. Manual **Backup history** is a recovery option. It can require a backup password and explicit confirmation before replacing existing data.
+
+Sync covers supported saved records, including chats, profiles, settings and connection definitions. Live task handoff and running provider sessions do not currently transfer through that path. Existing credentials remain protected by their device or provider credential store.
 
 ## Optional agent email
 

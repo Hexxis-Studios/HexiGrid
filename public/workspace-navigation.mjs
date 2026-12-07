@@ -1,3 +1,38 @@
+export const connectionProviderGroups = [
+  { id: 'providers', label: 'Models & providers', icon: 'models', views: [
+    { view: 'connect-openai', label: 'ChatGPT / OpenAI', mark: 'chatgpt', preset: 'openai', harness: 'codex' },
+    { view: 'connect-claude', label: 'Claude / Anthropic', mark: 'claude', preset: 'anthropic', harness: 'claude-code' },
+    { view: 'connect-gemini', label: 'Gemini / Google', mark: 'googlegemini', preset: 'google' },
+    { view: 'connect-grok', label: 'Grok / xAI', mark: 'grok', preset: 'grok', harness: 'grok' },
+    { view: 'connect-glm', label: 'GLM / Z.ai', mark: 'z-ai', preset: 'glm' },
+    { view: 'connect-deepseek', label: 'DeepSeek', mark: 'deepseek', preset: 'deepseek' },
+    { view: 'connect-opencode', label: 'OpenCode', mark: 'opencode', preset: 'opencodezen', harness: 'opencode' },
+    { view: 'connect-hugging-face', label: 'Hugging Face', mark: 'huggingface', preset: 'hf' }
+  ] },
+  { id: 'local', label: 'Local models', icon: 'server', views: [
+    { view: 'connect-ollama', label: 'Ollama', mark: 'ollama', preset: 'ollama', local: true },
+    { view: 'connect-lm-studio', label: 'LM Studio', mark: 'lmstudio', preset: 'lmstudio', local: true },
+    { view: 'connect-on-device', label: 'On-device models', kind: 'device' },
+    { view: 'connect-local-server', label: 'Local model servers', preset: 'localcustom', local: true }
+  ] },
+  { id: 'external', label: 'External agents', icon: 'agents', views: [
+    { view: 'connect-muse', label: 'Muse / Meta AI', mark: 'muse', kind: 'phone-app' },
+    { view: 'connect-dots', label: 'ChatGPT Dots', mark: 'chatgpt' },
+    { view: 'connect-hermes', label: 'Hermes', mark: 'hermes' },
+    { view: 'connect-cursor', label: 'Cursor', mark: 'cursor' },
+    { view: 'integrations', label: 'Paired agents', icon: 'link' },
+    { view: 'ilands-runner', label: 'iLands Runner', mark: 'ilands', icon: 'runner' }
+  ] },
+  { id: 'destinations', label: 'Tools & destinations', icon: 'tools', views: [
+    { view: 'mcp-servers', label: 'MCP servers', mark: 'mcp', icon: 'server' },
+    { view: 'plugins', label: 'Plugins', icon: 'plugin' },
+    { view: 'connected-browsers', label: 'Connected browsers', icon: 'browser' },
+    { view: 'device-sharing', label: 'Device sharing', icon: 'device' },
+    { view: 'tailscale', label: 'Tailscale', mark: 'tailscale', icon: 'link' },
+    { view: 'google-drive', label: 'Google Drive', mark: 'google-drive', icon: 'folder' }
+  ] }
+];
+
 export const navigationGroups = [
   { id: 'dashboard', label: 'Dashboard', icon: 'home', views: [
     { view: 'overview', label: 'Overview', icon: 'dashboard' },
@@ -31,21 +66,17 @@ export const navigationGroups = [
   ] },
   { id: 'tools', label: 'Tools & integrations', icon: 'tools', views: [
     { view: 'image-generator', label: 'Image generator', icon: 'image' },
-    { view: 'mcp-servers', label: 'MCP servers', icon: 'server' },
-    { view: 'plugins', label: 'Plugins', icon: 'plugin' },
     { view: 'hexikeys', label: 'HexiKeys', icon: 'key' }
   ] },
   {
     id: 'connections', label: 'Connections', icon: 'link',
     views: [
-      { view: 'providers', label: 'AI connections', icon: 'models' },
+      { view: 'providers', label: 'Add connection', icon: 'link' },
+      ...connectionProviderGroups.flatMap(group => group.views.map(item => ({ ...item, icon: item.icon || group.icon, subgroup: group.id }))),
       { view: 'models', label: 'Available models', icon: 'models' },
-      { view: 'codex-cli', label: 'Codex CLI', icon: 'terminal' },
-      { view: 'integrations', label: 'Agent connections', icon: 'link' },
-      { view: 'ilands-runner', label: 'iLands Runner', icon: 'runner' },
-      { view: 'setup-prompts', label: 'Setup prompts', icon: 'guide' },
-      { view: 'setup', label: 'Accounts & devices', icon: 'device' }
-    ]
+      { view: 'setup', label: 'Accounts & devices', icon: 'device' },
+      { view: 'setup-prompts', label: 'Setup prompts', icon: 'guide' }
+    ], subgroups: connectionProviderGroups
   },
   {
     id: 'configure', label: 'Configure', icon: 'settings',

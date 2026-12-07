@@ -4,14 +4,19 @@
   const ITERATIONS = 600000;
 
   function bytesToBase64(bytes) {
+    if (bytes.toBase64) return bytes.toBase64();
     let binary = '';
     for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
     return btoa(binary);
   }
 
   function base64ToBytes(value) {
-    const binary = atob(String(value || ''));
-    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    const base64 = String(value || '');
+    if (Uint8Array.fromBase64) return Uint8Array.fromBase64(base64);
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+    return bytes;
   }
 
   async function deriveKey(passcode, salt, iterations = ITERATIONS) {
@@ -56,5 +61,6 @@
     return open(envelope, key);
   }
 
-  window.HexiGridBrowserCrypto = Object.freeze({ ITERATIONS, bytesToBase64, base64ToBytes, deriveKey, seal, open, encryptWithPassphrase, decryptWithPassphrase });
+  const host = typeof window === 'undefined' ? globalThis : window;
+  host.HexiGridBrowserCrypto = Object.freeze({ ITERATIONS, bytesToBase64, base64ToBytes, deriveKey, seal, open, encryptWithPassphrase, decryptWithPassphrase });
 })();

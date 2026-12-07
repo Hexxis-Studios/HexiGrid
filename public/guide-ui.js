@@ -68,8 +68,13 @@ function openGuideTopic(key) {
 function openOnboardingGuide(key) {
   const onboarding = $("#onboarding");
   guideReturnsToOnboarding = Boolean(onboarding && !onboarding.classList.contains("hidden"));
-  onboarding?.classList.add("hidden");
+  if (guideReturnsToOnboarding) setOnboardingVisible(false);
   openGuideTopic(key);
+  if (guideReturnsToOnboarding) {
+    const heading = $('#guideDrawerTitle');
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
 }
 
 function closeGuideTopic() {
@@ -77,8 +82,7 @@ function closeGuideTopic() {
   $("#guideDrawer").classList.add("hidden");
   document.body.classList.remove("overlay-open");
   if (guideReturnsToOnboarding) {
-    $("#onboarding")?.classList.remove("hidden");
-    document.body.classList.add("overlay-open");
+    setOnboardingVisible(true);
     guideReturnsToOnboarding = false;
   }
 }

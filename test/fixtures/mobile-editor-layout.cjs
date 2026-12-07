@@ -1,0 +1,101 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const { app, BrowserWindow } = require('electron');
+
+const scratch = process.env.HEXIGRID_MOBILE_EDITOR_FIXTURE;
+if (!scratch) throw new Error('A disposable browser profile is required.');
+app.setPath('userData', path.join(scratch, 'profile'));
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-component-update');
+
+const source = name => readFileSync(path.join(__dirname, '../../public', name), 'utf8');
+const html = source('index.html')
+  .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+  .replace(/<link rel="stylesheet" href="\/([^"]+)"\s*\/>/g, (_tag, file) => `<style>${source(file)}</style>`);
+const appSource = source('app.js');
+const viewportHooks = appSource.slice(appSource.indexOf('let mobileEditorFrame = 0;'), appSource.indexOf('$("#assistantForm").addEventListener'));
+const timeout = setTimeout(() => { console.error('Mobile editor fixture timed out.'); app.exit(2); }, 12_000);
+
+app.whenReady().then(async () => {
+  const window = new BrowserWindow({ show: false, useContentSize: true, width: 360, height: 780,
+    minWidth: 1, minHeight: 1, webPreferences: { backgroundThrottling: false } });
+  window.webContents.session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: /^https?:/.test(details.url) }));
+  await window.loadURL(`data:text/html;base64,${Buffer.from(html).toString('base64')}`);
+  const run = script => window.webContents.executeJavaScript(script);
+  await run(`
+    const $ = selector => document.querySelector(selector);
+    const steady = document.createElement('style');
+    steady.textContent = '*{animation:none!important;transition:none!important}';
+    document.head.append(steady);
+    const fixtureViewport = Object.assign(new EventTarget(), { height: innerHeight, offsetTop: 0, scale: 1 });
+    Object.defineProperty(window, 'visualViewport', { value: fixtureViewport });
+    function fixtureKeyboard(height, offsetTop, scale = 1) {
+      Object.assign(fixtureViewport, { height, offsetTop, scale });
+      fixtureViewport.dispatchEvent(new Event('resize'));
+      return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
+    }
+    function bounds(selector) {
+      const { top, right, bottom, left, height } = $(selector).getBoundingClientRect();
+      return { top, right, bottom, left, height };
+    }
+    function usable(selector) {
+      const rect = bounds(selector);
+      const hit = document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+      return $(selector).contains(hit);
+    }
+    ${viewportHooks}
+    document.body.classList.remove('booting');
+    $('#bootLoader').classList.add('hidden');
+    $('.room-layout').classList.add('mobile-show-chat');
+    $('#chatInput').focus();
+  `);
+  await run('fixtureKeyboard(360, 24)');
+  const chat = await run(`({ send: bounds('#chatForm [type="submit"]'), composer: bounds('#chatInput'),
+    focused: document.activeElement.id, nav: getComputedStyle($('.mobile-bottom-nav')).display, hit: usable('#chatForm [type="submit"]'), rootWidth: document.documentElement.scrollWidth, width: innerWidth })`);
+  await run('fixtureKeyboard(360, 24, 1.5)');
+  assert.equal(await run(`document.body.classList.contains('mobile-editor-keyboard')`), false, 'Pinch zoom stays separate from keyboard resizing');
+  await run('fixtureKeyboard(780, 0)');
+  const restored = await run(`getComputedStyle($('.mobile-bottom-nav')).display`);
+  window.setContentSize(736, 97);
+  await run('fixtureKeyboard(innerHeight, 0)');
+  const shortChat = await run(`({ height: innerHeight, layoutHeight: document.documentElement.clientHeight,
+    input: bounds('#chatInput'), send: bounds('#chatForm [type="submit"]'), focused: document.activeElement.id,
+    inputHit: usable('#chatInput'), sendHit: usable('#chatForm [type="submit"]'),
+    nav: getComputedStyle($('.mobile-bottom-nav')).display, overflow: document.documentElement.scrollWidth > innerWidth })`);
+  assert.equal(shortChat.height, 97);
+  assert.equal(shortChat.layoutHeight, shortChat.height, 'The Android keyboard shrinks the layout viewport too');
+  assert.equal(shortChat.focused, 'chatInput');
+  assert.equal(shortChat.nav, 'none');
+  assert.equal(shortChat.overflow, false);
+  for (const control of [shortChat.input, shortChat.send]) assert.ok(control.top >= 0 && control.bottom <= shortChat.height && control.height >= 44);
+  assert.ok(shortChat.inputHit && shortChat.sendHit, 'Compose and Send stay tappable in landscape');
+  window.setContentSize(360, 780);
+  await run(`
+    $('#view-room').classList.remove('active-view');
+    $('#view-agents').classList.add('active-view');
+    $('#agentModal').classList.remove('hidden');
+    document.body.classList.add('overlay-open');
+    $('#agentName').focus();
+  `);
+  await run('fixtureKeyboard(325, 15)');
+  const agent = await run(`({ footer: bounds('#agentForm .modal-foot'), focused: document.activeElement.id,
+    body: bounds('.agent-profile-body'), hit: usable('#agentForm [type="submit"]') })`);
+  await run(`$('#agentInstructionsDisclosure').open = true; $('#rules').focus({ preventScroll: true }); fixtureKeyboard(325, 15)`);
+  const rules = await run(`({ field: bounds('#rules'), pane: bounds('.agent-profile-body'), focus: document.activeElement.id })`);
+  console.log(JSON.stringify({ chat, restored, shortChat, agent }));
+  assert.ok(chat.send.top >= 24 && chat.send.bottom <= 384, 'Chat send fits above the keyboard');
+  assert.ok(chat.send.height >= 44, 'Chat send keeps its mobile touch height');
+  assert.ok(chat.composer.top >= 24 && chat.composer.bottom <= 384 && chat.hit, 'Chat editor and action remain usable');
+  assert.equal(chat.focused, 'chatInput');
+  assert.equal(chat.nav, 'none');
+  assert.equal(chat.rootWidth, chat.width);
+  assert.notEqual(restored, 'none');
+  assert.ok(agent.footer.bottom <= 340 && agent.footer.height >= 44 && agent.hit, 'Agent actions fit above the keyboard');
+  assert.ok(agent.body.height > 0, 'Agent fields retain a scrollable area');
+  assert.equal(agent.focused, 'agentName');
+  assert.equal(rules.focus, 'rules');
+  assert.ok(rules.field.top >= rules.pane.top && rules.field.bottom <= rules.pane.bottom, 'The focused rules field scrolls into the agent editor');
+  clearTimeout(timeout);
+  app.exit(0);
+}).catch(error => { console.error(error); clearTimeout(timeout); app.exit(1); });

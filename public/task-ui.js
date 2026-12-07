@@ -391,6 +391,12 @@ function checkTaskScheduleCapabilities(force = false) {
 }
 
 function renderTasks() {
+  const backgroundPolicy = document.querySelector('#taskBackgroundPolicy');
+  if (backgroundPolicy && state.data?.settings) {
+    const settings = state.data.settings;
+    const approvals = state.data.policyCatalog?.approvalProfiles.find(item => item.id === settings.approvalPolicy);
+    if (approvals) backgroundPolicy.textContent = `Approvals: ${approvals.label}.`;
+  }
   const activeGoal = state.data?.settings?.activeGoal;
   const goal = String(activeGoal?.title || '').trim();
   const activeGoalStatus = activeGoal?.status || 'active';
@@ -421,6 +427,7 @@ function renderTasks() {
   }
   const links = state.data?.agentLinks || [];
   const agents = window.HexiGridViewRenderers.orderAgents(state.data?.agents || [], links);
+  const taskAgentOption = agent => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agentListLabel(agent))} · ${escapeHtml(agentRosterConnectionState(agent).label)}</option>`;
   const specialtySelect = document.querySelector('#taskBoardSpecialty');
   if (specialtySelect) {
     const current = specialtySelect.value || tasks.find(task => task.id === editingTaskId)?.requiredSpecialty || '';
@@ -433,7 +440,7 @@ function renderTasks() {
   const select = document.querySelector('#taskAgent');
   if (select) {
     const selected = select.value || state.data?.agents?.[0]?.id || '';
-    const available = agents.map((agent) => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agentListLabel(agent))} · ${escapeHtml(window.HexiGridViewRenderers.agentSelectionStanding(agent, links))}</option>`);
+    const available = agents.map(taskAgentOption);
     if (selected && !agents.some(agent => agent.id === selected)) available.unshift(`<option value="${escapeHtml(selected)}">Selected agent unavailable</option>`);
     select.innerHTML = available.join('') || '<option value="">Add an agent first</option>';
     select.value = selected;
@@ -454,7 +461,7 @@ function renderTasks() {
     const performerId = openBoard ? editingTask?.assignmentMode === 'open' ? editingTask.agentId || '' : '' : select.value;
     const alternatives = agents.filter(agent => agent.id !== performerId);
     const reviewers = alternatives.length ? alternatives : agents;
-    reviewerSelect.innerHTML = reviewers.map(agent => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agentListLabel(agent))}</option>`).join('') || '<option value="">Add an agent first</option>';
+    reviewerSelect.innerHTML = reviewers.map(taskAgentOption).join('') || '<option value="">Add an agent first</option>';
     reviewerSelect.value = reviewers.some(agent => agent.id === previous) ? previous : reviewers[0]?.id || '';
     const help = reviewerField?.querySelector('small');
     const hasIndependentReviewer = openBoard ? agents.length > 1 : alternatives.length > 0;
@@ -745,7 +752,7 @@ document.querySelector('#taskForm').addEventListener('submit', async (event) => 
       ? 'Posted to the open board. Matching linked agents can claim it; the result still needs independent review.'
       : 'Offered to the agent. It stays idle until accepted, and its result needs independent review.'
       : webhookMode ? 'Created event-driven automation and activated its incoming webhook. Save the one-time key from the task card.'
-        : 'Created paused. Start it after choosing the right mode and approval level.';
+        : 'Created paused. Start it when ready. Runs use the background policy shown on the work board.';
     await refresh();
   } catch (error) { document.querySelector('#taskFeedback').textContent = error.message; }
   finally {

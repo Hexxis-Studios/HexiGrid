@@ -21,7 +21,7 @@ test('installed local speech completes a turn during continuous chunks and the a
   let quietTimer, runtime;
   try {
     const transcriber = new LocalTranscriber({ root, modelRoot });
-    const input = await synthesizeLocalSpeech('Hello ExampleAgent. Can you hear me?');
+    const input = await synthesizeLocalSpeech('Hello Serenity. Can you hear me?');
     const quiet = Buffer.from(input.bytes);
     let silenced = false;
     for (let offset = 12; offset + 8 <= quiet.length;) {
@@ -41,7 +41,7 @@ test('installed local speech completes a turn during continuous chunks and the a
     const completed = new Promise((resolve, reject) => { resolveReply = resolve; rejectReply = reject; });
     runtime = new VoiceAgentRuntime({ client,
       // The production agent supplies cognition; this harmless fixed callback tests only its boundary.
-      respond: async ({ transcript }) => { assert.match(transcript.toLowerCase(), /hello|exampleagent|hear/); return 'Yes, I can hear you.'; },
+      respond: async ({ transcript }) => { assert.match(transcript.toLowerCase(), /hello|serenity|hear/); return 'Yes, I can hear you.'; },
       onResult: result => { if (result.type === 'reply-ready' || result.type === 'reply-queued') resolveReply(result); if (result.type === 'error') rejectReply(new Error(result.reason)); }
     });
     runtime.callId = 'synthetic-local-loop';

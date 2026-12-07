@@ -4,9 +4,15 @@
 
 HexiGrid displays provider marks only to identify the associated connection; the marks belong to their respective owners and do not imply endorsement. The monochrome OpenCode, Claude, Claude Code, Anthropic, Google Gemini, Google Drive, Hugging Face, Ollama, LM Studio, and Meta paths are from [Simple Icons](https://github.com/simple-icons/simple-icons) 16.39.0 (the collection is CC0-1.0; individual marks remain subject to their owners' rights and guidelines). The OpenAI mark is from the [OpenAI Cookbook](https://github.com/openai/openai-cookbook/blob/45bd8db2a1c514ecf7315306d2e7085d6036489a/examples/agents_sdk/deployment_manager/frontend/src/openai-logomark.svg) and follows [OpenAI's design guidelines](https://openai.com/brand/). The Grok mark uses the glyph paths from [Grok's own favicon](https://grok.com/images/favicon.svg). The iLands wordmark is from [iLands' website](https://ilands.ai/brand/ilands-wordmark.png), SHA-256 `c69ad2080df8de4d42f279d252e22b290162ad456c34b8ebd86acea3e186ce94`. Marks are bundled locally and rendered in a single theme-aware foreground color; no connection data is sent to an image service.
 
+The Connections sidebar and directory also bundle official product icons for [ChatGPT](https://chatgpt.com/cdn/assets/startup-v2/optimized/assets/favicon.6a33781f61.svg), [Cursor](https://cursor.com/marketing-static/favicon-light.svg), [DeepSeek](https://github.com/deepseek-ai/awesome-deepseek-integration/blob/main/docs/_logo%20svg/ICON.svg), [Google Drive](https://developers.google.com/workspace/drive/api/guides/branding), [Hermes Agent](https://hermes-agent.nousresearch.com/), [iLands](https://ilands.ai/), [MCP](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/favicon.svg), [Muse](https://muse.ai/images/favicon/app-squiggle.svg), [Tailscale](https://tailscale.com/favicon.svg), and [Z.ai](https://docs.z.ai/). ChatGPT Dots uses the ChatGPT product mark. The bundled copies retain the source artwork and its colors.
+
 ## HexOS Browser guest application
 
 HexOS Browser uses the official Electron 45.4.1 Linux x64 runtime (MIT), which bundles Chromium (BSD-3-Clause and component licenses). The browser frame is HexiGrid code; the upstream runtime is downloaded into a temporary HexOS image build directory and its `LICENSE` and `LICENSES.chromium.html` files ship in the guest image. No games, ROMs, emulator cores, BIOS files, or console firmware are included. See [browser provenance and integration notes](integrations/hexos/browser/UPSTREAM.md).
+
+## Optional expressive voices
+
+The optional expressive voice pack uses the pinned [Supertonic 3 Transformers model](https://huggingface.co/open-world-group/Supertonic-3-ONNX/tree/0642207fc25f1a390cde0d7a4536de477d372b4a) under OpenRAIL-M. Models are fetched directly when the owner enables them. HexiGrid runs inference with Transformers.js 4.3.0 (Apache-2.0) and ONNX Runtime Web 1.31.0-dev.20260914-8d85527a0 (MIT). See [speech runtime notices](public/expressive-voice-notices.txt).
 
 ## Local call speech detection
 
@@ -25,6 +31,10 @@ Local release preparation calls the separately installed npm CLI (`npm pack` and
 ## Codex LB integration
 
 HexiGrid's optional local pool adapter uses the separately installed [Soju06/codex-lb](https://github.com/Soju06/codex-lb) HTTP APIs. Inspected version: 1.25.0-beta.9, commit f8ffbac2099a113fba54dfd8d77774f5bca80ffa; upstream license: MIT. No upstream source, executable or account credentials are redistributed by this adapter. Reuse its account authentication, quota collection and routing rather than rebuilding them. See docs/MODEL-POOL-INTEGRATION.md for the decision and boundaries. Any future bundling must retain upstream MIT attribution and license.
+
+## Linked room fingerprints
+
+Linked rooms use [@noble/hashes](https://github.com/paulmillr/noble-hashes) 1.8.0 (MIT) to produce the same SHA-256 reply and handoff fingerprints on desktop and Android. Its MIT notice is included in the Android room module bundle.
 
 ## Android Tailnet tunnel
 

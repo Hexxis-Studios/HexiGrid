@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const css = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
 const identityCss = await readFile(new URL('../public/identity.css', import.meta.url), 'utf8');
@@ -24,6 +28,31 @@ test('mobile chat layout keeps the composer in the phone viewport', () => {
   assert.match(identityCss, /#view-room\.active-view\s+\.room-layout\s*\{[^}]*height:\s*clamp\(400px,\s*calc\(100dvh\s*-\s*210px\),\s*760px\)/);
 });
 
+test('Chat and the agent editor fit when the keyboard shrinks only the visual viewport', {
+  skip: process.env.HEXIGRID_NATIVE_BROWSER_TEST !== '1',
+}, async t => {
+  const temp = await realpath(tmpdir());
+  const scratch = await mkdtemp(path.join(temp, 'hexigrid-mobile-editors-'));
+  try {
+    const electron = fileURLToPath(new URL(process.platform === 'win32'
+      ? '../node_modules/electron/dist/electron.exe' : '../node_modules/electron/dist/electron', import.meta.url));
+    const fixture = fileURLToPath(new URL('./fixtures/mobile-editor-layout.cjs', import.meta.url));
+    const child = spawn(electron, [fixture], { windowsHide: true,
+      env: { ...process.env, HEXIGRID_MOBILE_EDITOR_FIXTURE: scratch } });
+    t.diagnostic(`Electron PID ${child.pid}, disposable profile ${scratch}`);
+    let notes = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { notes += chunk; });
+    const exit = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code, signal) => resolve({ code, signal }));
+    });
+    assert.deepEqual(exit, { code: 0, signal: null }, notes);
+    t.diagnostic(notes.trim());
+  } finally {
+    if (path.dirname(await realpath(scratch)) === temp) await rm(scratch, { recursive: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
+
 test('desktop room context uses saved room events and truthful responder states', () => {
   assert.match(html, /<aside\b(?=[^>]*class="room-context")(?=[^>]*aria-label="Room context")[^>]*>/, 'room context remains a labeled complementary landmark');
   assert.match(html, /id="roomActivity"/);
@@ -32,5 +61,6 @@ test('desktop room context uses saved room events and truthful responder states'
   assert.match(identityCss, /@media\s*\(\s*max-width:\s*900px\s*\)[\s\S]*?#view-room\s+\.room-context\s*\{\s*display:\s*none/);
   assert.match(roomUi, /selectedRoom\.messages[^;]*slice\(-4\)\.reverse\(\)/);
   assert.match(roomUi, /\{ running: 'Working', waiting: 'Waiting', ready: 'Queued' \}/);
-  assert.match(roomUi, /const status = activityLabel \|\| responderState \|\| outcome \|\| \(linked \? 'Paired' : 'In room'\)/);
+  assert.match(roomUi, /const status = activityLabel[^;]+waitingApproval && 'Needs approval'[^;]+linkStatus \|\| responderState \|\| outcome \|\| standing\.label/);
+  assert.match(roomUi, /queued: 'Waiting for Link', offered: 'Awaiting reply', acknowledged: 'Awaiting reply'/);
 });

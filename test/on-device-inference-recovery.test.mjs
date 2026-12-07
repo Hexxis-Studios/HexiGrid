@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 
-async function harness({ deleteCache, importEngine, checkUsageBudget } = {}) {
+async function harness({ deleteCache, importEngine, checkUsageBudget, markUsageUnconfirmed } = {}) {
   const events = [];
   const workers = [];
   const loads = [];
   const deleted = [];
+  const timers = new Set();
   let rejectLoad;
   let resolveLoad;
   const webllm = {
@@ -18,14 +19,20 @@ async function harness({ deleteCache, importEngine, checkUsageBudget } = {}) {
     async deleteModelAllInfoInCache(modelId) { deleted.push(modelId); await deleteCache?.(); }
   };
   class WorkerStub { constructor() { this.terminated = false; } terminate() { this.terminated = true; } }
-  const window = { isSecureContext: true, dispatchEvent: (event) => events.push(event), hexigridCheckUsageBudget: checkUsageBudget };
-  const context = vm.createContext({ window, navigator: { gpu: { requestAdapter: async () => ({}) }, userAgent: 'test' }, location: { hostname: 'localhost' }, Worker: WorkerStub, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } }, __importEngine: url => importEngine ? importEngine(url, webllm) : Promise.resolve(webllm) });
+  const window = { isSecureContext: true, dispatchEvent: (event) => events.push(event), hexigridCheckUsageBudget: checkUsageBudget,
+    hexigridMarkUsageUnconfirmed: markUsageUnconfirmed,
+  };
+  const context = vm.createContext({ window, AbortController, navigator: { gpu: { requestAdapter: async () => ({}) }, userAgent: 'test' },
+    location: { hostname: 'localhost' }, Worker: WorkerStub,
+    setTimeout: callback => { timers.add(callback); return callback; }, clearTimeout: callback => timers.delete(callback),
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } }, __importEngine: url => importEngine ? importEngine(url, webllm) : Promise.resolve(webllm),
+  });
   let source = await readFile(new URL('../public/on-device-inference.js', import.meta.url), 'utf8');
   source = source.replace("import('/vendor/web-llm.js' + (state.moduleAttempt ? `?retry=${state.moduleAttempt}` : ''))", "__importEngine('/vendor/web-llm.js' + (state.moduleAttempt ? `?retry=${state.moduleAttempt}` : ''))");
   vm.runInContext(source, context);
   const api = window.HexiGridOnDevice;
   const request = { modelId: 'test-model', messages: [{ role: 'user', content: 'hello' }] };
-  return { api, events, workers, loads, deleted, request, fail: (error) => rejectLoad(error), resolve: (engine) => resolveLoad(engine) };
+  return { api, events, workers, loads, deleted, request, timers, fail: (error) => rejectLoad(error), resolve: (engine) => resolveLoad(engine) };
 }
 
 test('a revoked Workspace turn stops after a cold load and a fresh turn reuses the worker', async () => {
@@ -72,6 +79,46 @@ test('interrupted cold download reports failure state with retry and no cloud fa
   assert.match(failed.message, /will not send your prompt to a cloud model automatically/i);
 });
 
+test('local model preparation reports specific compatibility and storage failures without raw details', async () => {
+  const h = await harness();
+  const failures = [
+    ['ShaderF16SupportError: This model requires WebGPU extension shader-f16', /graphics feature unavailable/i],
+    ['QuotaExceededError: Failed to write the model download', /ran out of storage/i],
+    ['UnsupportedTokenizerFilesError: Cannot handle tokenizer files private-fixture', /could not load the selected model’s files/i],
+  ];
+  for (const [detail, message] of failures) {
+    const pending = h.api.retryLoad('test-model');
+    await new Promise(resolve => setImmediate(resolve));
+    h.fail(detail);
+    await assert.rejects(pending, message);
+    const failed = h.events.findLast(event => event.detail.state === 'failed').detail;
+    assert.match(failed.message, message);
+    assert.doesNotMatch(failed.message, /shader-f16|private-fixture|QuotaExceededError/);
+    assert.equal(h.workers.at(-1).terminated, true);
+  }
+});
+
+test('a short spoken turn gives the usage reservation and model the same output limit', async () => {
+  const requested = [];
+  const modelLimits = [];
+  const h = await harness({ checkUsageBudget: async details => {
+    if (details) requested.push(details.maxOutputTokens);
+    return { outputTokenLimit: requested.length === 1 ? 256 : 48 };
+  } });
+  const request = { ...h.request, maxOutputTokens: 96 };
+  const first = h.api.complete(request);
+  await new Promise(resolve => setImmediate(resolve));
+  h.resolve({ chat: { completions: { async *create({ max_tokens }) {
+    modelLimits.push(max_tokens);
+    yield { choices: [{ delta: { content: 'Hello.' } }] };
+  } } } });
+  await first;
+  await h.api.complete(request);
+  await h.api.complete(h.request);
+  assert.deepEqual(requested, [96, 96, 512]);
+  assert.deepEqual(modelLimits, [96, 48, 48]);
+});
+
 test('removing a preparing model cancels its worker before deleting its recoverable cache', { timeout: 1500 }, async () => {
   const h = await harness();
   const first = h.api.retryLoad('test-model');
@@ -82,11 +129,10 @@ test('removing a preparing model cancels its worker before deleting its recovera
   await cancelled;
   assert.deepEqual(h.deleted, ['test-model']);
   assert.equal(h.api.activeModel(), '');
-  let unloaded = 0;
-  h.loads[0].resolve({ unload: async () => { unloaded++; } });
+  h.loads[0].resolve({});
   h.loads[0].options.initProgressCallback({ text: 'obsolete progress', progress: 1 });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(unloaded, 1);
+  assert.equal(h.workers[0].terminated, true);
   assert.equal(h.api.activeModel(), '');
   assert.equal(h.events.some(e => e.detail.state === 'ready' || e.detail.text === 'obsolete progress'), false);
 });
@@ -204,4 +250,116 @@ test('catalog retries a failed module import using a fresh local URL and shares 
   assert.equal(results[0].models.length, 1);
   assert.equal(results[1].models.length, 1);
   assert.equal(h.workers.length, 0);
+});
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const successEngine = { chat: { completions: { async *create() { yield { choices: [{ delta: { content: 'Reply from this device' } }] }; } } } };
+
+test('a queued cancellation leaves the active reply alone and a stalled worker is retired after Stop', async () => {
+  const h = await harness();
+  const active = new AbortController();
+  const queued = new AbortController();
+  let interrupts = 0;
+  let completeStalled;
+  const lateProgress = [];
+  const first = h.api.complete({ ...h.request, signal: active.signal, onProgress: value => lateProgress.push(value) });
+  await tick();
+  h.resolve({ interruptGenerate() { interrupts++; }, chat: { completions: { create: () => new Promise(resolve => { completeStalled = resolve; }) } } });
+  await tick();
+  const cancelledQueued = h.api.complete({ ...h.request, signal: queued.signal });
+  queued.abort();
+  await assert.rejects(cancelledQueued, { name: 'AbortError' });
+  assert.equal(interrupts, 0);
+  const stopped = assert.rejects(first, { name: 'AbortError' });
+  active.abort();
+  assert.equal(interrupts, 1);
+  assert.equal(h.workers[0].terminated, false);
+  assert.equal(h.timers.size, 1);
+  [...h.timers][0]();
+  await stopped;
+  assert.equal(h.workers[0].terminated, true);
+  assert.equal(h.timers.size, 0);
+  const next = h.api.complete(h.request);
+  await tick();
+  assert.equal(h.workers.length, 2);
+  h.resolve(successEngine);
+  assert.equal((await next).content, 'Reply from this device');
+  completeStalled([{ choices: [{ delta: { content: 'late abandoned text' } }] }]);
+  await tick();
+  assert.deepEqual(lateProgress, []);
+  assert.equal(h.workers[1].terminated, false);
+  assert.deepEqual(h.deleted, []);
+});
+
+test('a responsive interrupt preserves the warm worker and the next turn gets its own stream', async () => {
+  const h = await harness();
+  const active = new AbortController();
+  let finish;
+  let calls = 0;
+  const first = h.api.complete({ ...h.request, signal: active.signal });
+  await tick();
+  h.resolve({ interruptGenerate() { finish(); }, chat: { completions: { async *create() {
+    if (++calls === 1) await new Promise(resolve => { finish = resolve; });
+    yield { choices: [{ delta: { content: 'Complete reply' } }] };
+  } } } });
+  await tick();
+  const next = h.api.complete(h.request);
+  active.abort();
+  await assert.rejects(first, { name: 'AbortError' });
+  assert.equal((await next).content, 'Complete reply');
+  assert.equal(calls, 2);
+  assert.equal(h.workers.length, 1);
+  assert.equal(h.workers[0].terminated, false);
+  assert.equal(h.timers.size, 0);
+});
+
+test('closing the workspace stops a cold reply and queued work without discarding cached weights', async () => {
+  const h = await harness();
+  const first = h.api.complete(h.request);
+  const second = h.api.complete(h.request);
+  const outstanding = [first, second].map(promise => assert.rejects(promise, { name: 'AbortError' }));
+  await tick();
+  h.api.unload();
+  await Promise.all(outstanding);
+  assert.equal(h.workers.length, 1);
+  assert.equal(h.workers[0].terminated, true);
+  assert.deepEqual(h.deleted, []);
+  const next = h.api.complete(h.request);
+  await tick();
+  h.resolve(successEngine);
+  assert.equal((await next).content, 'Reply from this device');
+});
+
+test('cancelling during authorization never sends the prompt to the worker and handles a late reservation', async () => {
+  let finishReservation;
+  const unconfirmed = [];
+  const h = await harness({
+    checkUsageBudget: details => details ? new Promise(resolve => { finishReservation = resolve; }) : null,
+    markUsageUnconfirmed: details => unconfirmed.push(details.reservationId),
+  });
+  const stop = new AbortController();
+  const first = h.api.complete({ ...h.request, signal: stop.signal });
+  await tick();
+  h.resolve({ chat: { completions: { create() { assert.fail('A stopped prompt reached the worker'); } } } });
+  await tick();
+  stop.abort();
+  await assert.rejects(first, { name: 'AbortError' });
+  finishReservation({ reservationId: 'synthetic-local-reservation' });
+  await tick();
+  assert.deepEqual(unconfirmed, ['synthetic-local-reservation']);
+  assert.equal(h.workers[0].terminated, false);
+});
+
+test('a lost GPU worker is retired so retry can reopen the same cached model', async () => {
+  const h = await harness();
+  const first = h.api.complete(h.request);
+  await tick();
+  h.resolve({ chat: { completions: { create() { throw new Error('WebGPU device lost'); } } } });
+  await assert.rejects(first, /smaller model/);
+  assert.equal(h.workers[0].terminated, true);
+  const retry = h.api.retry(h.request);
+  await tick();
+  h.resolve(successEngine);
+  assert.equal((await retry).content, 'Reply from this device');
+  assert.deepEqual(h.deleted, []);
 });

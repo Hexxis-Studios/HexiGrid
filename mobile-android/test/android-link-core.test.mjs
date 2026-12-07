@@ -138,6 +138,21 @@ test('phone owner accepts one encrypted pair, signed heartbeat and revokes that 
   assert.equal(replayResponse.status, 401, 'the signed heartbeat nonce is single use');
   assert.equal(host.peersByConnection.get(connection.id).has('untrusted-replay-peer'), false, 'unauthenticated peers cannot subscribe to later revoke notices');
 
+  const waitAfter = connection.events.at(-1)?.sequence || 0;
+  const pendingBody = { after: waitAfter, waitMs: 5000 };
+  const pendingNonce = 'qa-before-permission-revocation';
+  const pendingRequest = { ...pollRequest, body: pendingBody, headers: { ...pollRequest.headers,
+    'x-hexigrid-nonce': pendingNonce,
+    'x-hexigrid-signature': await signature(pairResponse.body.token, 'POST', '/agent-link/v1/events/poll', timestamp, pendingNonce, pendingBody) } };
+  const inFlight = host.processRelayMessage({ peerId, channel: 'companion', payload: { requestId: pendingNonce, phase: 'link', inviteId: invite.id, connectionId: connection.id, envelope: await encrypt(connection.tokenHash, pendingRequest) } });
+  while (!host.eventWaiters.get(connection.id)?.size) await new Promise(resolve => setImmediate(resolve));
+  const permissions = await host.setPermissions(connection.id, { agentId: 'qa-agent', capabilities: ['status'], expectedCapabilities: ['messages', 'status'] });
+  assert.deepEqual(permissions.capabilities, ['status']);
+  assert.equal((await decrypt(connection.tokenHash, (await inFlight).message.payload.envelope)).status, 403);
+  assert.equal((await sendReply({ clientMessageId: 'qa-denied-write', text: 'Do not save this' }, 'qa-send-denied')).status, 403);
+  await assert.rejects(host.queueMessage(connection.id, 'Do not queue this'), { status: 403 });
+  await assert.rejects(host.setPermissions(connection.id, { agentId: 'qa-agent', capabilities: ['messages'], expectedCapabilities: ['messages', 'status'] }), { status: 409 });
+
   const reopened = new AndroidAgentLinkHost({ state, saveState: async () => { saves += 1; }, now: () => Date.parse(timestamp) });
   const resumedRequest = { ...heartbeatRequest, headers: { ...heartbeatRequest.headers,
     'x-hexigrid-nonce': 'qa-heartbeat-2',
@@ -147,10 +162,22 @@ test('phone owner accepts one encrypted pair, signed heartbeat and revokes that 
     envelope: await encrypt(connection.tokenHash, resumedRequest)
   } });
   assert.equal((await decrypt(connection.tokenHash, resumed.message.payload.envelope)).status, 200);
+  assert.deepEqual((await decrypt(connection.tokenHash, resumed.message.payload.envelope)).body.connection.capabilities, ['status']);
   const revoked = await reopened.revoke(connection.id);
   assert.equal(revoked.connection.status, 'revoked');
   assert.deepEqual(revoked.notifications, [{ peerId, message: { type: 'revoked', connectionId: connection.id } }]);
-  assert.equal(saves, 12);
+  assert.equal(saves, 14);
+});
+
+test('phone permission edits are scoped to the exact agent and roll back a failed protected save', async () => {
+  const link = { id: 'link-one', agentId: 'agent-one', status: 'connected', capabilities: ['messages', 'status'] };
+  const host = new AndroidAgentLinkHost({ state: { agentLinks: [link] }, saveState: async () => { throw Error('storage unavailable'); } });
+  const change = { agentId: 'agent-one', capabilities: ['status'], expectedCapabilities: ['messages', 'status'] };
+  await assert.rejects(host.setPermissions(link.id, { ...change, agentId: 'agent-two' }), { status: 404 });
+  await assert.rejects(host.setPermissions(link.id, { ...change, capabilities: ['desktop-view'] }), { status: 400 });
+  await assert.rejects(host.setPermissions(link.id, change), /storage unavailable/);
+  assert.deepEqual(link.capabilities, ['messages', 'status']);
+  assert.equal(link.permissionReceipt, undefined);
 });
 
 test('phone owner rejects invalid relay origins and ignores encrypted traffic after revocation', async () => {

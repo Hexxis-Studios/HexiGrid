@@ -1,5 +1,5 @@
 (function installHexiGridPwaPolicy(scope) {
-  const CACHE_NAME = 'hexigrid-shell-v473';
+  const CACHE_NAME = 'hexigrid-shell-v566';
   const SHELL_ASSETS = Object.freeze([
     '/', '/agent-interface.html', '/offline-help.html', '/brand.js', '/themes.css', '/styles.css', '/identity.css',
     '/neural-map-core/index.html', '/neural-map-core/css/style.css', '/neural-map-core/css/hexigrid-theme.css',
@@ -10,13 +10,18 @@
     '/device-preferences.js', '/interactions.js', '/browser-crypto.js', '/browser-vault.js', '/browser-providers.js',
     '/standalone-runtime.js', '/provider-limits.mjs', '/agent-skills.mjs', '/agent-skill-context.mjs', '/evaluation-profile.mjs', '/continuity-security.mjs', '/memory-risk.mjs', '/agent-interface.css', '/agent-interface.js', '/desktop-media.js', '/microphone-activity-worklet.js', '/incoming-voice-call.js', '/incoming-voice-call.css',
     '/on-device-inference.js', '/on-device-chat.js', '/icons.js', '/setup-prompts.js',
-    '/guide-content.js', '/agent-ui.js', '/chat-ui.js', '/communication-ui.js', '/codex-deliveries-ui.js',
-    '/workspace-ui.js', '/dimensions-ui.js', '/embedded-browser.js', '/dimensions.css', '/guide-ui.js', '/brand-icosahedron.svg', '/ilands-wordmark.png', '/view-renderers.js', '/vm-ui.js',
+    '/guide-content.js', '/agent-ui.js', '/chat-profile.mjs', '/chat-ui.js', '/communication-ui.js', '/codex-deliveries-ui.js',
+    '/workspace-ui.js', '/workspace-documents.mjs', '/avatar-model-bytes.mjs', '/workspace-media.mjs', '/dimensions-ui.js', '/embedded-browser.js', '/dimensions.css', '/guide-ui.js', '/brand-icosahedron.svg', '/ilands-wordmark.png', '/view-renderers.js', '/vm-ui.js',
     '/media-library-store.js', '/media-audio-engine.js', '/media-visualizer.js', '/host-media.js',
     '/entertainment-transfer.js', '/games-ui.js', '/media-metadata.mjs', '/media-metadata-ui.js',
     '/app.js', '/provider-marks.js', '/providers.js', '/harnesses.js', '/control-shell.js', '/workspace-navigation.mjs', '/task-ui.js', '/evaluations-ui.js', '/harness-job-ui.js',
-    '/plugin-ui.js', '/hexikeys-ui.js', '/backup-ui.js', '/local-release-ui.js', '/google-backup.js', '/integrations.js',
+    '/connection-icons/chatgpt.svg', '/connection-icons/cursor.svg', '/connection-icons/deepseek.svg', '/connection-icons/tailscale.svg', '/connection-icons/mcp.svg', '/connection-icons/muse.svg',
+    '/connection-icons/hermes.png', '/connection-icons/ilands.png', '/connection-icons/z-ai.png', '/connection-icons/google-drive.png',
+    '/plugin-ui.js', '/hexikeys-ui.js', '/backup-ui.js', '/local-release-ui.js', '/google-backup.js', '/google-workspace-backup.mjs', '/workspace-folder-review.mjs', '/workspace-reply-transfer.mjs', '/room-discussion.mjs', '/integrations.js',
     '/setup-prompt-ui.js', '/auth-ui.js', '/live-voice.js', '/live-recording.js',
+    '/expressive-voice.mjs', '/expressive-voice-model.mjs', '/expressive-voice-worker.mjs', '/expressive-voice-notices.txt',
+    '/policy.mjs', '/chat-work-mode.mjs', '/custom-voice-provider.mjs',
+    '/dated-memory-schema.mjs', '/dated-memory-history.mjs', '/memory-entities.mjs', '/memory-fact-browser.mjs', '/local-memory-facts.mjs',
     '/live-call.js', '/agent-link.js', '/agent-link-browser-client.js',
     '/agent-link-relay-client.js', '/agent-link-connect.js', '/agent-link-connect.css',
     '/agent-link-media.css', '/live-communication.css', '/manifest.webmanifest', '/icon.svg',
@@ -27,6 +32,8 @@
     '/desktop-screen-capture.js', '/wake-word.js', '/wake-word-ui.js', '/vendor/firebase-google.js', '/pwa-policy.js', '/pwa-connection.js'
   ]);
   const LAZY_STATIC_ASSETS = Object.freeze([
+    '/grok-oauth.mjs', '/device-oauth.mjs', '/huggingface-oauth.mjs', '/provider-reasoning.mjs', '/chatgpt-plan.mjs',
+    '/agent-profile-sync.mjs',
     '/help/navigation.webp', '/help/memory.webp', '/help/workspace.webp',
     '/help/agent-choices.webp',
     '/help/agent-invitation.webp',
@@ -46,6 +53,10 @@
     '/help/task-schedule.webp',
     '/help/vault-plugin.webp',
     '/help/agent-api.webp',
+    '/help/agent-records.webp', '/help/appearance.webp', '/help/calls.webp', '/help/chat.webp',
+    '/help/chatgpt.webp', '/help/dimensions.webp', '/help/games.webp', '/help/hexos.webp',
+    '/help/media.webp', '/help/neural-map.webp', '/help/new-chat.webp', '/help/runner.webp',
+    '/help/settings.webp', '/help/skills.webp', '/help/steamos.webp', '/help/tailscale.webp',
     '/on-device-worker.js', '/vendor/web-llm.js',
     '/vendor/model-viewer.js'
   ]);

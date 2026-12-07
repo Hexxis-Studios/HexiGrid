@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { openCodeCommand } from '../lib/opencode-command.mjs';
+import { openCodeCommand, resolveOpenCodeCommand } from '../lib/opencode-command.mjs';
 import { executeOpenCode, parseOpenCodeEvents } from '../lib/opencode-runtime.mjs';
 
 test('OpenCode launcher caps captured output and keeps private stderr out of errors', async () => {
@@ -29,6 +29,18 @@ test('unresolvable shell launchers fail with native executable guidance', () => 
   assert.deepEqual(openCodeCommand('C:\\Program Files\\OpenCode\\opencode.exe', { platform: 'win32' }), { command: 'C:\\Program Files\\OpenCode\\opencode.exe', args: [] });
 });
 
+test('OpenCode skips a stale Windows shim and discovers native and PATH installations', () => {
+  const appData = 'C:\\Fixture\\Roaming';
+  const localData = 'C:\\Fixture\\Local';
+  const stale = `${appData}\\npm\\opencode.cmd`;
+  const native = `${localData}\\Programs\\opencode\\opencode.exe`;
+  const installedOnPath = 'C:\\Fixture Tools\\OpenCode\\opencode.exe';
+  const env = { APPDATA: appData, LOCALAPPDATA: localData, PATH: '"C:\\Fixture Tools\\OpenCode"' };
+  assert.equal(resolveOpenCodeCommand({ platform: 'win32', env, exists: value => [stale, native].includes(value) }).command, native);
+  assert.equal(resolveOpenCodeCommand({ platform: 'win32', env, exists: value => [stale, installedOnPath].includes(value) }).command, installedOnPath);
+  assert.throws(() => resolveOpenCodeCommand({ platform: 'win32', env: { ...env, OPENCODE_CLI: stale }, exists: value => value === native }), /native executable/);
+});
+
 test('runtime rejects shell execution before any process starts', async () => {
   for (const command of ['cmd.exe', 'C:\\Windows\\System32\\cmd.exe', 'pwsh.exe', 'launch.cmd']) {
     await assert.rejects(executeOpenCode({ command, prompt: 'synthetic', workMode: 'plan', approvalPolicy: 'ask' }), /native executable/);
@@ -47,7 +59,7 @@ test('native process receives the entire prompt on stdin without placing it in a
   try {
     const fixture = path.join(directory, 'echo.mjs');
     await writeFile(fixture, `let p='';process.stdin.setEncoding('utf8');process.stdin.on('data',x=>p+=x);process.stdin.on('end',()=>{if(process.argv.includes(p))process.exit(2);console.log(JSON.stringify({type:'text',part:{text:p}}));});`);
-    const prompt = 'Synthetic identity\n\nCurrent task: 2 + 2?\nLiteral "quotes", & | < > %PATH% ^ and ExampleAgent 🌸';
+    const prompt = 'Synthetic identity\n\nCurrent task: 2 + 2?\nLiteral "quotes", & | < > %PATH% ^ and Serenity 🌸';
     const reply = await executeOpenCode({ command: process.execPath, prefixArgs: [fixture], prompt, cwd: directory, model: 'synthetic/echo', workMode: 'plan', approvalPolicy: 'ask' });
     assert.equal(reply.content, prompt);
   } finally { await rm(directory, { recursive: true, force: true }); }

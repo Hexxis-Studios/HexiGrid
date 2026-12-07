@@ -1,14 +1,17 @@
 function renderSecurity() {
   const root = document.querySelector('#securityTools');
   if (!root || !state.data) return;
-  const auth = state.data.settings.auth || {};
   const schedule = state.data.settings.backupSchedule || {};
   const browser = isStandaloneBrowser();
-  const passcodeProtected = browser || auth.localPasscode === true;
   const rollbackAvailable = state.data.backupRecovery?.localRollbackAvailable === true;
-  root.innerHTML = `<div class="eyebrow">SECURITY + RECOVERY</div><h3>Protect and move your local data</h3><p class="panel-copy">Encrypted backups include chats, profiles, settings, private files, and dated memory. ${browser ? 'Provider keys are encrypted in this browser vault but excluded from downloaded backups, so enter them again after a restore on another device.' : 'Provider API keys stay in the operating system vault and must be entered again on another device.'}</p><div class="security-status"><span class="status-badge ${passcodeProtected ? '' : 'warn'}">${passcodeProtected ? 'PASSCODE ON' : 'GOOGLE SIGN-IN'}</span><span>${browser ? 'Your passcode unlocks AES-256 encryption; the usable key exists only in this tab while it is unlocked.' : auth.localPasscode ? 'Local sessions expire after 12 hours.' : 'Add a local passcode if you also want offline sign-in.'}</span></div>${browser ? '' : `<div class="security-status"><span class="status-badge ${schedule.enabled ? '' : 'warn'}">${schedule.enabled ? 'SNAPSHOTS ON' : 'SNAPSHOTS OFF'}</span><span>${schedule.enabled ? `Encrypted local snapshot every ${schedule.intervalHours} hours.${schedule.lastRunAt ? ` Last completed ${new Date(schedule.lastRunAt).toLocaleString()}.` : ''}` : 'Optional automatic snapshots stay on this computer and are off by default.'}</span></div>`}<div class="provider-actions">${!browser && !auth.localPasscode ? '<button class="secondary-button" data-control-action="add-local-passcode">Add local passcode</button>' : ''}<button class="secondary-button" data-control-action="export-backup">Download encrypted backup</button><button class="secondary-button" data-control-action="import-backup">Restore encrypted backup</button>${browser ? '' : `<button class="secondary-button" data-control-action="backup-schedule">${schedule.enabled ? 'Turn off automatic snapshots' : 'Set up automatic snapshots'}</button>`}<button class="ghost-button" data-control-action="logout">Lock now</button></div><input id="backupFile" type="file" accept="application/json,.json" hidden>`;
+  const workspaceContents = browser
+    ? 'chats, profiles, settings, dated memory, saved workspace files, and locally stored media'
+    : 'chats, profiles, settings, private files, and dated memory';
+  const credentialNotice = browser ? 'Provider keys are device-specific. Add them again after restoring a downloaded backup.' : 'Provider API keys stay in the operating system vault and must be entered again on another device.';
+  const rollbackScope = browser ? 'the local workspace' : 'the current HexiGrid records and private app files';
+  root.innerHTML = `<div class="eyebrow">SECURITY + RECOVERY</div><h3>Protect and move your local data</h3><p class="panel-copy">Encrypted backups include ${workspaceContents}. ${credentialNotice}${window.HexiGridAndroidWorkspace ? ' Files opened through the Android picker are stored separately by the selected storage provider.' : ''}</p>${browser ? '' : `<div class="security-status"><span class="status-badge ${schedule.enabled ? '' : 'warn'}">${schedule.enabled ? 'SNAPSHOTS ON' : 'SNAPSHOTS OFF'}</span><span>${schedule.enabled ? `Encrypted local snapshot every ${schedule.intervalHours} hours.${schedule.lastRunAt ? ` Last completed ${new Date(schedule.lastRunAt).toLocaleString()}.` : ''}` : 'Optional automatic snapshots stay on this computer and are off by default.'}</span></div>`}<div class="provider-actions"><button class="secondary-button" data-control-action="export-backup">Download encrypted backup</button><button class="secondary-button" data-control-action="import-backup">Restore encrypted backup</button>${browser ? '' : `<button class="secondary-button" data-control-action="backup-schedule">${schedule.enabled ? 'Turn off automatic snapshots' : 'Set up automatic snapshots'}</button>`}</div><input id="backupFile" type="file" accept="application/json,.json" hidden>`;
   if (!browser && schedule.enabled) root.insertAdjacentHTML('beforeend', `<section class="backup-recovery" aria-label="Automatic snapshot status"><div><h4>${schedule.lastError ? 'Snapshot needs attention' : 'Automatic snapshots'}</h4><p>${schedule.lastError ? escapeHtml(schedule.lastError) + ' Check the backup folder and disk space, then retry. If the vault passphrase is unavailable, turn snapshots off and set them up again.' : 'Save an encrypted snapshot now without waiting for the next scheduled run.'}</p><p class="microcopy">Folder: ${escapeHtml(schedule.directory || 'Documents/HexiGrid Backups')}${schedule.nextRunAt ? ` &middot; Next attempt: ${escapeHtml(new Date(schedule.nextRunAt).toLocaleString())}` : ''}</p><div class="provider-actions">${typeof window !== 'undefined' && typeof window.hexigridDesktop?.chooseBackupDirectory === 'function' ? '<button class="secondary-button" data-control-action="backup-directory">Change folder</button>' : ''}<button class="secondary-button" data-control-action="backup-snapshot">${schedule.lastError ? 'Retry snapshot now' : 'Save snapshot now'}</button></div></div></section>`);
-  root.insertAdjacentHTML('beforeend', `<section class="backup-recovery" aria-label="Restore recovery"><div><h4>Undo the last restore</h4><p>${rollbackAvailable ? 'A recovery point is available. Rolling back replaces the current HexiGrid records and private app files with their pre-restore versions.' : 'No restore recovery point is available. After a successful restore, you can return to the previous HexiGrid data here.'}</p></div><button class="secondary-button" data-control-action="backup-rollback" ${rollbackAvailable ? '' : 'disabled'}>Undo last restore</button></section><p class="backup-safety-note">Restore replaces HexiGrid data on this device. Export a current backup first if you want to keep changes made since the backup. ${browser ? 'This browser vault uses its own backup format.' : 'Imported automation stays paused for review. Restored accounts and device connections need review before reuse.'}</p>`);
+  root.insertAdjacentHTML('beforeend', `<section class="backup-recovery" aria-label="Restore recovery"><div><h4>Undo the last restore</h4><p>${rollbackAvailable ? `A recovery point is available. Rolling back replaces ${rollbackScope} with its state before the last restore.` : 'No restore recovery point is available. After a successful restore, you can return to the previous HexiGrid data here.'}</p></div><button class="secondary-button" data-control-action="backup-rollback" ${rollbackAvailable ? '' : 'disabled'}>Undo last restore</button></section><p class="backup-safety-note">Restore replaces HexiGrid data on this device. Export a current backup first if you want to keep changes made since the backup. ${browser ? 'This browser vault uses its own backup format.' : 'Imported automation stays paused for review. Restored accounts and device connections need review before reuse.'}</p>`);
 }
 
 let preparedBackupUrl;
@@ -40,7 +43,6 @@ async function makeBackup() {
 
 document.addEventListener('click', async (event) => {
   const action = event.target.closest('[data-control-action]')?.dataset.controlAction;
-  if (action === 'add-local-passcode') return window.showAuthGate?.(true);
   if (action === 'export-backup') return makeBackup();
   if (action === 'backup-snapshot') {
     const button = event.target.closest('[data-control-action]');
@@ -90,7 +92,6 @@ document.addEventListener('click', async (event) => {
     finally { button.disabled = false; }
     return;
   }
-  if (action === 'logout') { await api('/api/auth/logout', { method: 'POST' }); location.reload(); }
 });
 
 document.addEventListener('click', async (event) => {
@@ -118,7 +119,9 @@ document.addEventListener('click', async (event) => {
     }
     const answer = await modalRequest({ title: 'Restore encrypted backup?', message: 'This replaces local control-room records on this device. Provider and tool keys remain device-specific.', accept: 'Restore backup', danger: true, fields: [{ label: 'Backup passphrase', type: 'password', required: true }] });
     if (!answer?.[0]) return;
-    await approvedRequest('/api/backup/import', { method: 'POST', body: JSON.stringify({ envelope, passphrase: answer[0], confirmReplace: true }) }, 'Restore this encrypted backup and pause imported automation for review?');
+    await approvedRequest('/api/backup/import', { method: 'POST', body: JSON.stringify({ envelope, passphrase: answer[0], confirmReplace: true,
+      ...(window.HexiGridStandalone?.isActive?.() ? { approved: true } : {}),
+    }) }, 'Restore this encrypted backup and pause imported automation for review?');
     notify('Backup restored.');
     await refresh();
   } catch (error) { notify(error.message, true); }
@@ -127,8 +130,12 @@ document.addEventListener('click', async (event) => {
 document.addEventListener('click', async (event) => {
   if (!event.target.closest('[data-control-action="backup-rollback"]')) return;
   event.stopImmediatePropagation();
-  const accepted = window.hexigridModal && await window.hexigridModal({ title: 'Roll back the last restore?', message: 'HexiGrid will restore the encrypted local state and private files that were present immediately before the last backup restore. Provider and tool secrets remain device-specific.', accept: 'Roll back restore', danger: true });
+  const standalone = window.HexiGridStandalone?.isActive?.();
+  const accepted = window.hexigridModal && await window.hexigridModal({ title: 'Roll back the last restore?',
+    message: standalone ? 'HexiGrid will reopen the local workspace saved immediately before the last restore. This replaces changes made since that restore.'
+      : 'HexiGrid will restore the encrypted local state and private files that were present immediately before the last backup restore. Provider and tool secrets remain device-specific.',
+    accept: 'Roll back restore', danger: true });
   if (!accepted) return;
-  try { await approvedRequest('/api/backup/rollback', { method: 'POST', body: JSON.stringify({}) }, 'Roll back the last restore and replace the current local state?'); notify('The last restore was rolled back.'); await refresh(); }
+  try { await approvedRequest('/api/backup/rollback', { method: 'POST', body: JSON.stringify(standalone ? { approved: true } : {}) }, 'Roll back the last restore and replace the current local state?'); notify('The last restore was rolled back.'); await refresh(); }
   catch (error) { notify(error.message, true); }
 }, true);

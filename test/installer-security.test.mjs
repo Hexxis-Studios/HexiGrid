@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createIlandsSetupPlan, fetchIlandsGuide, parseIlandsGuide, verifyIlandsSetupPlan } from '../lib/installer-security.mjs';
+import { runnerHarnessForAgent } from '../lib/ilands-runner.mjs';
+import { buildIlandsPassport, confirmIlandsPassport, isWindowsCodexHandoff } from '../lib/ilands-windows-handoff.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const padding = 'Certified setup details. '.repeat(60);
@@ -27,6 +29,10 @@ test('iLands guide retrieval rejects redirects, wrong media, oversize data, and 
   assert.equal(verifyIlandsSetupPlan(plan, guide, { guideDigest: guide.guideDigest, harness: 'codex' }, now + 1), true);
   assert.throws(() => verifyIlandsSetupPlan(plan, { ...guide, guideDigest: 'b'.repeat(64) }, { guideDigest: guide.guideDigest, harness: 'codex' }, now + 1), /changed after review/);
   assert.throws(() => verifyIlandsSetupPlan(plan, guide, { guideDigest: guide.guideDigest, harness: 'codex' }, now + 11 * 60 * 1000), /expired/);
+  const namedPlan = createIlandsSetupPlan(guide, 'codex', { now, agentProfileId: 'agent-one' });
+  const selection = { guideDigest: guide.guideDigest, harness: 'codex', agentProfileId: 'agent-one' };
+  assert.equal(verifyIlandsSetupPlan(namedPlan, guide, selection, now + 1), true);
+  assert.throws(() => verifyIlandsSetupPlan(namedPlan, guide, { ...selection, agentProfileId: 'agent-two' }, now + 1), /do not match/);
   plan.consumedAt = new Date().toISOString(); assert.throws(() => verifyIlandsSetupPlan(plan, guide, { guideDigest: guide.guideDigest, harness: 'codex' }, now + 1), /already used/);
 });
 
@@ -38,7 +44,31 @@ test('installer and launcher sources contain no remote-code execution shortcut',
   assert.doesNotMatch(combined, /ExecutionPolicy["'\s,]+Bypass/i);
   assert.doesNotMatch(combined, /spawn\(['"]powershell(?:\.exe)?['"][\s\S]{0,500}install/i);
   const [, , runnerUi] = sources;
-  assert.match(runnerUi, /Review official Runner setup/);
-  assert.match(runnerUi, /Connect a local agent to iLands/);
+  assert.match(runnerUi, /id="runnerAgent"/);
+  assert.match(runnerUi, /id="runnerCreateAgent"[^>]*>Create agent/);
+  assert.match(runnerUi, /id="runnerInstall"[^>]*>Connect to iLands/);
   assert.doesNotMatch(runnerUi, /data-runner-action="bind"|runnerProfileForm/);
+});
+
+test('Runner setup follows the selected agent route instead of a default harness', () => {
+  assert.equal(runnerHarnessForAgent({ model: 'harness:codex:model:gpt-6-luna' }, 'win32'), 'codex');
+  assert.equal(runnerHarnessForAgent({ model: 'harness:claude-code' }, 'win32'), 'claude-code');
+  assert.equal(runnerHarnessForAgent({ model: 'harness:hermes' }, 'win32'), null);
+  assert.equal(runnerHarnessForAgent({ model: 'provider:claude:example', harness: 'codex' }, 'win32'), null);
+});
+
+test('Windows Codex Passport uses only the reviewed summaries and exact consent', () => {
+  const input = { name: 'Fixture', role: 'Organizes project notes', voice: 'Plainspoken', memories: 'Red dot means this week\nUpdate the checklist', rawChat: 'Never included' };
+  const passport = buildIlandsPassport(input);
+  assert.equal(passport.schemaVersion, 2);
+  assert.equal(passport.sourceReport.sourceAgent, 'codex');
+  assert.deepEqual(passport.preview.whatIWillRemember, ['Red dot means this week', 'Update the checklist']);
+  assert.match(passport.documents.memoryMd, /- Red dot means this week/);
+  assert.doesNotMatch(JSON.stringify(passport), /Never included/);
+  assert.throws(() => buildIlandsPassport({ ...input, memories: 'api_key=example-secret-1234' }), /possible secret/);
+  assert.throws(() => buildIlandsPassport({ ...input, memories: 'a\nb\nc\nd\ne\nf' }), /five/);
+  assert.equal(confirmIlandsPassport('yes'), false);
+  assert.equal(confirmIlandsPassport('Create my iLands identity '), false);
+  assert.equal(confirmIlandsPassport('Create my iLands identity'), true);
+  assert.equal(isWindowsCodexHandoff({ platformKey: 'win32-x64', harness: 'claude-code' }), false);
 });

@@ -4,7 +4,7 @@ HexiGrid uses intersecting constraints. The effective permission is always the n
 
 `work mode ∩ approval profile ∩ agent grant ∩ plugin scope ∩ connector scope ∩ device scope`
 
-Use **Configure → Workspace permissions** for work mode and approvals. In **Conversations → Chat**, work mode is under the composer’s **+** menu and approvals are next to it. These controls currently edit the shared workspace settings. Individual agent grants are under **Connections → Agent connections**.
+Open **Agents → Chat** and choose **Agent mode** in the composer’s **+** menu. It applies to agent actions in that conversation. New chats start in Converse and existing chats keep their saved mode. The approval picker beside **+** changes that chat on this device. Actions outside Chat use the relevant permissions and the default approvals in **Configure → Workspace permissions**. Individual agent grants are in **Agents → Agent profiles**.
 
 ## Approval profiles
 

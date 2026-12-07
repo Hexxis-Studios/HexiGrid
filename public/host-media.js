@@ -21,11 +21,14 @@
     rock:       [4, 3, 1, -1, -2, 1, 3, 4, 4, 3]
   };
   const DEFAULT_SETTINGS = { preset: 'flat', bands: PRESETS.flat.slice(), bass: 0, pan: 0, preamp: 0, compressor: false, pitch: true, visualizer: true, visualMode: 'bars', repeat: 'off', shuffle: false, speed: 1, volume: 1 };
-  const settings = readSettings();
+  const temporaryLibrary = () => Boolean(window.HexiGridStandalone?.isTemporarySession?.());
+  const storage = () => window.HexiGridStandalone?.workspaceStorage?.() ?? localStorage;
+  let guestLibrary = false;
+  let settings = readSettings();
   let records = [];
   let libraryReadError = '';
   let selectedId = '';
-  try { selectedId = localStorage.getItem(SELECTED_KEY) || ''; } catch { /* Playback does not depend on selection history. */ }
+  try { selectedId = storage().getItem(SELECTED_KEY) || ''; } catch { /* Playback does not depend on selection history. */ }
   let playerController = null;
   let activeMedia = null;
   let activeEngine = null;
@@ -39,7 +42,7 @@
 
   function readSettings() {
     try {
-      const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+      const saved = JSON.parse(storage().getItem(SETTINGS_KEY) || '{}');
       const bands = Array.isArray(saved.bands) ? saved.bands.slice(0, 10).map(value => clamp(Number(value) || 0, -12, 12)) : PRESETS.flat.slice();
       const merged = { ...DEFAULT_SETTINGS, ...saved, bands: bands.length === 10 ? bands : PRESETS.flat.slice() };
       merged.bass = clamp(Number(merged.bass) || 0, 0, 12); merged.pan = clamp(Number(merged.pan) || 0, -1, 1);
@@ -52,7 +55,7 @@
   }
 
   function saveSettings() {
-    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* Playback continues if browser preferences cannot be saved. */ }
+    try { storage().setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* Playback continues if browser preferences cannot be saved. */ }
   }
 
   function clamp(value, min, max) { return Math.min(max, Math.max(min, value)); }
@@ -177,7 +180,7 @@
   function reconcileSelection() {
     if (!selectedId || records.some(item => item.id === selectedId && !item.removedAt)) return;
     selectedId = '';
-    try { localStorage.removeItem(SELECTED_KEY); } catch { /* Selection is optional. */ }
+    try { storage().removeItem(SELECTED_KEY); } catch { /* Selection is optional. */ }
     disposePlayer();
     showSelectionHint();
   }
@@ -193,7 +196,7 @@
   async function addFiles(files) {
     if (!files?.length) return;
     const persisted = await store.requestPersistentStorage();
-    if (!persisted && navigator.storage?.persist) announce('The browser may clear this local library when device storage is low.');
+    if (!persisted && !temporaryLibrary() && navigator.storage?.persist) announce('The browser may clear this local library when device storage is low.');
     let added = 0; const skipped = [];
     for (const file of Array.from(files)) {
       const ext = extension(file.name); const type = kindForExtension(ext);
@@ -430,11 +433,11 @@
     void playItem(items[next].id, { autoplay: force || fromEnded });
   }
 
-  async function playItem(id, { autoplay = false } = {}) {
-    const item = records.find(row => row.id === id && !row.removedAt);
+  async function playItem(id, { autoplay = false, linkedItem = null } = {}) {
+    const item = linkedItem || records.find(row => row.id === id && !row.removedAt);
     if (!item) { announce('This media item is no longer in the library.'); return; }
     disposePlayer(); const generation = playerGeneration; selectedId = id; activeItem = item;
-    try { localStorage.setItem(SELECTED_KEY, id); } catch { /* Selection restoration is optional. */ }
+    if (!linkedItem) try { storage().setItem(SELECTED_KEY, id); } catch { /* Selection restoration is optional. */ }
     renderLibrary(); playerController = new AbortController();
     const signal = playerController.signal;
     const frame = document.createElement('article'); frame.className = 'media-player-frame';
@@ -456,7 +459,11 @@
 
     const media = document.createElement(item.type === 'video' ? 'video' : 'audio');
     activeMedia = media; media.preload = 'metadata'; media.playsInline = true; media.setAttribute('aria-label', item.title || item.fileName || item.provider || 'Media player');
-    if (item.kind === 'link') {
+    if (linkedItem) {
+      const source = new URL(item.url, location.href);
+      source.searchParams.set('play', '1');
+      media.src = source.href;
+    } else if (item.kind === 'link') {
       media.src = item.url;
     } else {
       let blob;
@@ -506,7 +513,9 @@
       const visualMode = document.createElement('select'); visualMode.setAttribute('aria-label', 'Visualizer mode');
       for (const [value, label] of [['bars', 'Spectrum bars'], ['wave', 'Waveform'], ['radial', 'Radial']]) { const option = document.createElement('option'); option.value = value; option.textContent = label; option.selected = settings.visualMode === value; visualMode.append(option); }
       const coverButton = document.createElement('button'); coverButton.type = 'button'; coverButton.className = 'media-small-button'; coverButton.dataset.playerAction = 'cover'; coverButton.textContent = cover ? 'Change artwork' : 'Add artwork';
-      tools.append(visualToggleLabel, visualMode, coverButton); stage.append(tools);
+      tools.append(visualToggleLabel, visualMode);
+      if (!linkedItem) tools.append(coverButton);
+      stage.append(tools);
       if (item.kind === 'file' || sameOrigin(item.url)) {
         try {
           activeEngine = new window.HexiGridAudioEngine(media);
@@ -539,7 +548,7 @@
     }
     frame.append(stage);
     const controls = createPlaybackControls(item, media, signal); frame.append(controls);
-    appendMetadata(frame, item, signal);
+    if (!linkedItem) appendMetadata(frame, item, signal);
     player.replaceChildren(frame);
     if (item.type === 'audio' && activeEngine) activeEngine.apply(settings);
     if (autoplay) {
@@ -547,6 +556,15 @@
       catch { announce('The next item is ready, but automatic playback was blocked by the browser. Press Play to continue.'); }
     } else announce(`${item.type === 'audio' ? 'Audio' : 'Video'} ready. Press Play to start.`);
   }
+
+  window.HexiGridPlayAgentMedia = ({ id, title, fileName, url }) => {
+    const type = kindForExtension(extension(fileName));
+    if (!type || !sameOrigin(url)) return;
+    void playItem(id, { linkedItem: { id, title, fileName, type, kind: 'file', url } })
+      .then(() => player.scrollIntoView({ block: 'nearest' }))
+      .catch(error => { if (error.name !== 'AbortError') announce(error.message); });
+  };
+  window.HexiGridPlayAgentMedia.supports = fileName => Boolean(kindForExtension(extension(fileName)));
 
   function createMetadataEditor(item, signal) {
     const form = document.createElement('form'); form.className = 'media-metadata-editor';
@@ -760,6 +778,18 @@
   byId('hostMediaCompressor').addEventListener('change', event => { settings.compressor = event.target.checked; applyAudioSettings(); saveSettings(); });
   byId('hostMediaPitch').addEventListener('change', event => { settings.pitch = event.target.checked; if (activeMedia) applyPitchPreference(activeMedia); saveSettings(); });
 
+  function syncLibrarySession() {
+    if (guestLibrary === temporaryLibrary()) return;
+    guestLibrary = temporaryLibrary();
+    ++libraryGeneration;
+    disposePlayer();
+    records = [];
+    selectedId = '';
+    settings = readSettings();
+    if (routeIsMedia()) void refresh();
+  }
+  window.addEventListener('hexigrid:workspace-unlocked', syncLibrarySession);
+  window.addEventListener('hexigrid:temporary-workspace-closed', syncLibrarySession);
   window.addEventListener('hexigrid:view-change', event => {
     if (event.detail?.view === 'media') {
       void refresh();

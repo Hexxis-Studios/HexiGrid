@@ -1,8 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {cancelRestoredRoomWork,createRoomContinuations} from '../lib/room-continuation.mjs';
-import {roomProjectAssignmentBrief,roomTurnContext} from '../lib/room-turn-context.mjs';
+import {isFocusedCodeReview,roomProjectAssignmentBrief,roomTurnContext} from '../lib/room-turn-context.mjs';
+
+test('focused code reviews need supplied code and an explicit read-only request', () => {
+  assert.equal(isFocusedCodeReview('Final read-only check. Compare `findLast` and `[...messages].reverse().find`.'), true);
+  assert.equal(isFocusedCodeReview('Read-only check for `public/chat-ui.js`.'), false);
+  assert.equal(isFocusedCodeReview('Compare `findLast()` against the repository implementation. Do not edit.'), false);
+  assert.equal(isFocusedCodeReview('Compare `findLast()` and then fix the caller.'), false);
+  assert.equal(isFocusedCodeReview('Continue please.'), false);
+});
+
+test('paired turns retain the current request, relevant earlier turns and current peer replies', () => {
+  const room={memoryProjectId:'active',messages:[
+    {id:'foreign',role:'user',memoryProjectId:'other',content:'Set the ceramic cradle height.'},
+    {id:'alien',role:'agent',content:'UNRELATED PROJECT VALUE'},
+    {id:'earlier',role:'user',memoryProjectId:'active',content:'Measure the ceramic cradle height.'},
+    {id:'result',role:'agent',content:'It measured three millimeters.'},
+    ...Array.from({length:20}, (_,i)=>({id:`old-${i}`,role:'user',memoryProjectId:'active',content:`Unrelated old request ${i}`})),
+    {id:'question',role:'user',memoryProjectId:'active',content:'Check the ceramic cradle height again.'},
+    {id:'peer',role:'agent',content:'I rechecked it. Agree on three millimeters?'},
+    {id:'future',role:'user',memoryProjectId:'active',content:'Future owner question.'}
+  ]};
+  const review=roomTurnContext(room,{parentId:'question',linked:true});
+  assert.match(review,/three millimeters/);
+  assert.match(review,/Agree on three millimeters\?/);
+  assert.match(review,/Current request — user: Check the ceramic cradle height again/);
+  assert.doesNotMatch(review,/UNRELATED PROJECT VALUE|Unrelated old request|Future owner question/);
+  room.messages.push({id:'math',role:'user',memoryProjectId:'active',content:'Serenity, what is 14 + 9?'});
+  assert.equal(roomTurnContext(room,{parentId:'math',linked:true}),'Current request — user: Serenity, what is 14 + 9?');
+});
 import {acceptLinkedRoomReply,queueLinkedRoomTurn} from '../lib/linked-room-chat.mjs';
+import {LINKED_ROOM_DISCUSSION_WAIT_MS} from '../lib/room-discussion.mjs';
 
 test('linked context identifies its exact request and excludes later conversation', () => {
   const room = { messages: [
@@ -11,7 +40,7 @@ test('linked context identifies its exact request and excludes later conversatio
     {id:'later', role:'user', author:'Owner', content:'A newer unrelated request.'}
   ] };
   const context = roomTurnContext(room, {parentId:'current', linked:true});
-  assert.match(context, /Owner: Check 11 \+ 4\./);
+  assert.doesNotMatch(context, /Owner: Check 11 \+ 4\./, 'an independent question does not need the previous arithmetic question');
   assert.match(context, /Current request — Owner: Check 8 \+ 7\.$/);
   assert.doesNotMatch(context, /newer unrelated request/);
 });
@@ -19,9 +48,9 @@ import {handoffFingerprint} from '../lib/room-handoff.mjs';
 import {roomOwnerAddressesAgent, roomOwnerAddressesAgentForReply} from '../lib/room-workspace-actions.mjs';
 
 test('a direct address after a preface is recognized for replies without broadening folder authorization', () => {
-  const message = 'QA check by Codex: Tracie, ask ExampleAgent to verify the result.';
+  const message = 'QA check by Codex: Tracie, ask Serenity to verify the result.';
   assert.equal(roomOwnerAddressesAgentForReply(message, 'Tracie'), true);
-  assert.equal(roomOwnerAddressesAgentForReply(message, 'ExampleAgent'), false);
+  assert.equal(roomOwnerAddressesAgentForReply(message, 'Serenity'), false);
   assert.equal(roomOwnerAddressesAgent(message, 'Tracie'), false);
   assert.equal(roomOwnerAddressesAgentForReply('Please ask Tracie, if available.', 'Tracie'), false);
 });
@@ -91,11 +120,12 @@ test('restoring a backup preserves messages but does not run old pending handoff
 
 test('a reply answers its own handoff, not a later queued request for the same agent', async () => {
   let releaseFirst, releaseSecond, secondStarted;
+  const firstStarted = Promise.withResolvers();
   const started = new Promise(resolve => { secondStarted = resolve; });
   let calls = 0;
   const f = fixture({ withLocalPeer: true, respondImpl: async () => {
     calls++;
-    if (calls === 1) await new Promise(resolve => { releaseFirst = resolve; });
+    if (calls === 1) await new Promise(resolve => { releaseFirst = resolve; firstStarted.resolve(); });
     else { secondStarted(); await new Promise(resolve => { releaseSecond = resolve; }); }
     return { ok: true, content: 'Reviewed.' };
   } });
@@ -104,6 +134,7 @@ test('a reply answers its own handoff, not a later queued request for the same a
   const second = { id: 'second', messageType: 'agent-handoff', handoffFromAgentId: 'local', handoffToAgentId: 'local-peer', content: 'Second' };
   f.room.messages.push(first, second);
   await f.manager.handoff(f.room, first);
+  await firstStarted.promise;
   await f.manager.handoff(f.room, second);
   releaseFirst();
   await started;
@@ -114,13 +145,13 @@ test('a reply answers its own handoff, not a later queued request for the same a
   assert.equal(second.handoffStatus, 'answered');
 });
 
-function fixture({blockedAgent = '', respondImpl, linkedRespondImpl, waitImpl, withLocalPeer = false, linkedLabelAsLocal = false} = {}) {
+function fixture({blockedAgent = '', respondImpl, linkedRespondImpl, waitImpl, saveImpl, withLocalPeer = false, linkedLabelAsLocal = false} = {}) {
   const pairedTransport=linkedLabelAsLocal?'local-opencode':'agent-link';
   const agents=[{id:'external-a',name:'External A',transport:pairedTransport},{id:'external-b',name:'External B',transport:pairedTransport},{id:'local',name:'Local'},...(withLocalPeer?[{id:'local-peer',name:'Local Peer'}]:[])];
   const links=agents.slice(0,2).map(agent=>({id:`link-${agent.id}`,agentId:agent.id,status:'connected',capabilities:['messages'],events:[],nextSequence:1}));
   const room={id:'room',agentIds:agents.map(item=>item.id),messages:[{id:'owner',role:'user',content:'Harmless QA'}],replyChain:{requestId:'request',ownerMessageId:'owner',agentIds:agents.map(item=>item.id),index:0,status:'ready'}};
   const turns=new Map(),snapshots=[],calls=[],queued=[];
-  const manager=createRoomContinuations({rooms:()=>[room],save:async()=>snapshots.push(structuredClone(room)),publish(){},turns,
+  const manager=createRoomContinuations({rooms:()=>[room],save:async()=>{snapshots.push(structuredClone(room)); if(saveImpl) await saveImpl(room);},publish(){},turns,
     findAgent:id=>agents.find(item=>item.id===id),isLinked:agent=>links.some(link=>link.agentId===agent?.id&&link.status==='connected'&&link.capabilities.includes('messages')),isBrowser:()=>false,
     validate(agent){if(agent.id===blockedAgent)throw Error('Current policy blocks this conversation.');},
     queue:(room,agent,chain,transcript)=>{
@@ -135,7 +166,8 @@ function fixture({blockedAgent = '', respondImpl, linkedRespondImpl, waitImpl, w
       if(!dispatched)throw new Error('The test Link event was not queued.');
       const text=await linkedRespondImpl(dispatched.agent,dispatched.transcript,dispatched.item);
       const accepted=acceptLinkedRoomReply({rooms:[room],connection:dispatched.link,agent:dispatched.agent,
-        body:{roomId:room.id,eventId:options.eventId,text}});
+        findAgent:id=>agents.find(item=>item.id===id),body:{roomId:room.id,eventId:options.eventId,text}});
+      if (accepted.handoff) await manager.handoff(room,accepted.handoff.message);
       return {...accepted,room,pending:dispatched.item};
     },
     respond:async(agent,context,chain,signal)=>{calls.push(agent.id);return respondImpl?respondImpl(agent,context,chain,signal):{ok:true,content:'Actual local reply'};},
@@ -433,10 +465,11 @@ test('local profiles share a live group conversation and quiet or failed agents 
   assert.match(contexts[0],/user: Shared turn/);
   assert.match(contexts[1],/One: one reply/);
   assert.match(contexts[2],/One: one reply/);
-  assert.match(contexts[2],/Two could not respond to this room message: provider unavailable/);
+  assert.doesNotMatch(contexts[2],/provider unavailable/);
   assert.deepEqual(room.messages.filter(item=>item.role==='agent').map(item=>item.agentId),['one']);
   const notice = room.messages.find(item => item.content.includes('Two could not respond'));
   assert.equal(notice?.role, 'system');
+  assert.equal(notice?.delivery, 'failed');
   assert.match(notice.id, /^msg-[a-f0-9-]{36}$/);
   assert.equal(room.messages.some(item=>item.content==='[NO_REPLY]'),false);
   assert.equal(room.replyChain.status,'completed');
@@ -593,6 +626,117 @@ test('a local discussion handoff to an already selected paired agent reuses its 
   assert.ok(f.room.messages.some(item=>item.delivery==='signed-link'&&item.content==='I agree with the shared-context reason.'));
 });
 
+test('the team closes after the scheduled paired agent answers an addressed question',async()=>{
+  const f=fixture({
+    respondImpl:async(_agent,context)=>({ok:true,content:context.includes('focused handoff check')
+      ? 'That directly answers the empty case. [AGREE]'
+      : 'I compared the selection. External A, can you confirm the empty case? [CONTINUE]'}),
+    linkedRespondImpl:(_agent,transcript)=>{
+      assert.match(transcript,/External A, can you confirm the empty case\?/);
+      return 'Both return undefined for an empty list. [AGREE]';
+    }
+  });
+  f.room.agentIds=['local','external-a'];
+  f.room.messages[0].content='Local, compare the selection and ask a question. External A, answer that question.';
+  Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussion:true});
+  f.manager.kick(f.room);
+  await f.manager.settled(f.room);
+  assert.equal(f.room.replyChain.stopReason,'resolved');
+  assert.deepEqual(f.calls,['local','local']);
+  assert.equal(f.queued.length,1);
+  assert.equal(f.room.messages.find(item=>item.messageType==='agent-handoff').handoffStatus,'answered');
+});
+
+test('the owner can relay an exact question through the scheduled handoff without a sender model call',async()=>{
+  const f=fixture({
+    linkedRespondImpl:(_agent,transcript)=>{
+      assert.match(transcript,/@External A: Does this preserve empty history\?/);
+      return 'Yes. [AGREE]';
+    }
+  });
+  f.room.agentIds=['local','external-a'];
+  f.room.messages[0].content='Local, ask External A this exact question: “Does this preserve empty history?” External A, answer that question.';
+  Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussion:true});
+  f.manager.kick(f.room);
+  await f.manager.settled(f.room);
+  assert.deepEqual(f.calls,[]);
+  assert.equal(f.queued.length,1);
+  assert.equal(f.room.replyChain.stopReason,'resolved');
+  assert.equal(f.room.replyChain.discussionRound,1);
+  const handoff=f.room.messages.find(item=>item.messageType==='agent-handoff');
+  assert.equal(handoff.handoffOrigin,'owner');
+  assert.equal(handoff.handoffStatus,'answered');
+});
+
+test('a related answer gets one targeted clarification and the duplicate question is saved once', async()=>{
+  const question = 'If earlier messages from the same day are hidden, should the first visible message get a divider?';
+  const related = 'Show only the next day’s divider. [AGREE]';
+  const corrected = 'Yes. If 8am is hidden and 9am is visible on the same day, put that day’s divider before 9am. [AGREE]';
+  let localCalls = 0, linkedCalls = 0;
+  const f = fixture({
+    respondImpl:async(_agent, context)=>{
+      localCalls++;
+      if (localCalls === 1) return {ok:true,content:`Show a divider before the first visible message. External A, ${question}\n<hexigrid_handoff to="external-a">${question}</hexigrid_handoff>`};
+      assert.match(context,/focused handoff check/);
+      assert.ok(context.includes(question));
+      if (localCalls === 2) {
+        assert.match(context,/Show only the next day/);
+        return {ok:true,content:'Clarify what happens when 8am is hidden and 9am is visible on the same day. [CONTINUE]'};
+      }
+      assert.match(context,/put that day’s divider before 9am/);
+      return {ok:true,content:'The answer now covers the first visible message on the same day. [AGREE]'};
+    },
+    linkedRespondImpl:(_agent, context)=>{
+      if (++linkedCalls === 1) return related;
+      assert.match(context,/Missing point: Clarify what happens/);
+      return corrected;
+    }
+  });
+  f.room.agentIds=['local','external-a'];
+  Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussion:true});
+  f.manager.kick(f.room);
+  await f.manager.settled(f.room);
+  const handoff = f.room.messages.find(item=>item.messageType==='agent-handoff');
+  assert.equal(handoff.handoffReview.state,'verified');
+  assert.equal(f.room.messages.filter(item=>item.content.includes(question)).length,1);
+  assert.equal(localCalls,3);
+  assert.equal(linkedCalls,2);
+  assert.equal(f.room.replyChain.stopReason,'resolved');
+});
+
+test('a reply receipt with no reviewer confirmation leaves the peer question open', async()=>{
+  const f=fixture({respondImpl:async(_agent,context)=>({ok:true,content:context.includes('focused handoff check')
+    ? 'That answer did not address the question.'
+    : '<hexigrid_handoff to="external-a">What about the same day?</hexigrid_handoff>'}),
+    linkedRespondImpl:()=> 'The next day works. [AGREE]'});
+  f.room.agentIds=['local','external-a'];
+  Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussion:true});
+  f.manager.kick(f.room);
+  await f.manager.settled(f.room);
+  assert.equal(f.queued.length,1);
+  assert.equal(f.room.replyChain.stopReason,'unresolved-handoff');
+});
+
+test('a signed question attaches to the upcoming responder in the same round',async()=>{
+  const f=fixture({
+    respondImpl:async(_agent,context)=>{
+      assert.match(context,/Local, does it preserve empty history\?/);
+      return {ok:true,content:'Yes. [AGREE]'};
+    },
+    linkedRespondImpl:(_agent,context)=>context.includes('focused handoff check')
+      ? 'The answer confirms empty history. [AGREE]'
+      : 'I checked the ordering. Local, does it preserve empty history? [CONTINUE]'
+  });
+  f.room.agentIds=['external-a','local'];
+  Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussion:true});
+  f.manager.kick(f.room);
+  await f.manager.settled(f.room);
+  assert.equal(f.room.replyChain.stopReason,'resolved');
+  assert.deepEqual(f.calls,['local']);
+  assert.equal(f.queued.length,2);
+  assert.equal(f.room.messages.find(item=>item.messageType==='agent-handoff').handoffStatus,'answered');
+});
+
 test('an approved action resumes the same autonomous team with its result in room context',async()=>{
   const contexts=[];
   const f=fixture({withLocalPeer:true,respondImpl:async(agent,context)=>{
@@ -608,9 +752,111 @@ test('an approved action resumes the same autonomous team with its result in roo
   await f.manager.settled(f.room);
   assert.equal(f.room.replyChain.status,'completed');
   assert.equal(f.room.replyChain.discussionRound,2);
+  assert.equal(f.room.replyChain.requestId,'request');
+  assert.equal(f.room.replyChain.controlVersion,2);
   assert.equal(f.room.replyChain.stopReason,'resolved');
   assert.deepEqual(contexts.map(item=>item.agent),['local','local-peer']);
   assert.ok(contexts.every(item=>item.context.includes('Saved the requested file after approval.')));
+});
+
+test('approval continuations keep timed-out agents out of every later round of the same request', async()=>{
+  let replies=0;
+  const f=fixture({withLocalPeer:true,respondImpl:async()=>({ok:true,content:++replies <= 2 ? `New point ${replies} [CONTINUE]` : 'Resolved [AGREE]'})});
+  f.room.agentIds=['external-a','local','local-peer'];
+  Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussionParticipants:[...f.room.agentIds],discussion:true,
+    discussionRound:1,status:'completed',approvalPending:true,pendingApprovalAgentIds:['local'],responseOutcomes:{'external-a':'timed-out',local:'approval'}});
+  const result={requestId:'request',agentId:'local',decision:'CONTINUE',content:'The approved edit is complete.'};
+  assert.equal(await f.manager.continueAfterApproval(f.room,result),true);
+  assert.equal(await f.manager.continueAfterApproval(f.room,result),false);
+  await f.manager.settled(f.room);
+  assert.equal(f.room.replyChain.requestId,'request');
+  assert.equal(f.room.replyChain.discussionRound,3);
+  assert.equal(f.room.replyChain.responseOutcomes['external-a'],'timed-out');
+  assert.deepEqual(f.calls,['local','local-peer','local','local-peer']);
+  assert.equal(f.queued.length,0);
+});
+
+test('after approval, one remaining responder does not start another group round', async()=>{
+  const f=fixture();
+  f.room.agentIds=['external-a','local'];
+  Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussion:true,discussionRound:1,status:'completed',
+    approvalPending:true,pendingApprovalAgentIds:['local'],responseOutcomes:{'external-a':'timed-out',local:'approval'}});
+  assert.equal(await f.manager.continueAfterApproval(f.room,{requestId:'request',agentId:'local',decision:'CONTINUE',content:'Ready for a review.'}),false);
+  assert.equal(f.room.replyChain.stopReason,'responders-unavailable');
+  assert.equal(f.room.replyChain.discussionRound,1);
+  assert.deepEqual(f.calls,[]);
+  assert.equal(f.queued.length,0);
+});
+
+test('each approval result is remembered and a request for owner input holds queued handoffs', async()=>{
+  for(const decision of ['CONTINUE','INPUT']){
+    const f=fixture({withLocalPeer:true,respondImpl:async()=>({ok:true,content:'Result verified [AGREE]'})});
+    f.room.agentIds=['local','local-peer'];
+    Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussion:true,discussionRound:1,status:'completed',
+      approvalPending:true,pendingApprovalAgentIds:[...f.room.agentIds]});
+    const first={requestId:'request',agentId:'local',decision,content:'A new project decision is needed.'};
+    assert.equal(await f.manager.continueAfterApproval(f.room,first),false);
+    assert.equal(f.room.replyChain.pendingApprovalAgentIds.length,1);
+    if(decision==='INPUT'){
+      const handoff={id:'pending-question',messageType:'agent-handoff',handoffFromAgentId:'local',handoffToAgentId:'local-peer',content:'Still waiting for owner input.'};
+      f.room.messages.push(handoff);
+      assert.equal((await f.manager.handoff(f.room,handoff)).started,false);
+    }
+    const resumed=await f.manager.continueAfterApproval(f.room,{requestId:'request',agentId:'local-peer',decision:'AGREE'});
+    assert.equal(resumed,decision==='CONTINUE');
+    await f.manager.settled(f.room);
+    assert.equal(f.room.replyChain.stopReason,decision==='INPUT'?'owner-input':'resolved');
+    assert.deepEqual(f.calls,decision==='CONTINUE'?['local','local-peer']:[]);
+    if(decision==='INPUT') assert.equal(f.room.pendingHandoffs.length,1);
+  }
+});
+
+test('owner input from an approved action prevents new turns after a responder already in flight', async()=>{
+  const active = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const f=fixture({withLocalPeer:true,respondImpl:async agent=>{
+    if(agent.id==='local') return {ok:true,content:'[NO_REPLY]',waitingForChatApproval:true};
+    active.resolve();
+    return finish.promise;
+  }});
+  f.room.agentIds=['local','local-peer','external-a'];
+  Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussion:true});
+  f.manager.kick(f.room);
+  await active.promise;
+  const savedRequest=f.room.replyChain.requestId;
+  assert.equal(await f.manager.continueAfterApproval(f.room,{requestId:savedRequest,agentId:'local',decision:'INPUT',content:'Which format should we use?'}),false);
+  finish.resolve({ok:true,content:'A saved observation [CONTINUE]'});
+  await f.manager.settled(f.room);
+  assert.deepEqual(f.calls,['local','local-peer']);
+  assert.equal(f.queued.length,0);
+  assert.equal(f.room.replyChain.stopReason,'owner-input');
+  assert.ok(f.room.messages.some(message=>message.content==='A saved observation'));
+  assert.equal(f.room.messages.filter(message=>/needs an answer from you/.test(message.content)).length,1);
+});
+
+test('an approval arriving during the round checkpoint starts exactly one next round', async()=>{
+  const saving = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const f=fixture({withLocalPeer:true,saveImpl:async room=>{
+    if (room.replyChain.status==='completed' && room.replyChain.approvalPending) {
+      saving.resolve();
+      await release.promise;
+    }
+  },respondImpl:async (agent, _, chain)=>agent.id==='local' && chain.discussionRound===1
+    ? {ok:true,content:'[NO_REPLY]',waitingForChatApproval:true}
+    : {ok:true,content:'Result verified [AGREE]'}});
+  f.room.agentIds=['local','local-peer'];
+  Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussion:true});
+  f.manager.kick(f.room);
+  await saving.promise;
+  const continued = f.manager.continueAfterApproval(f.room,{requestId:'request',agentId:'local',decision:'CONTINUE',content:'The approved edit is complete.'});
+  assert.equal(f.room.replyChain.status,'ready');
+  release.resolve();
+  assert.equal(await continued,true);
+  await f.manager.settled(f.room);
+  assert.deepEqual(f.calls,['local','local-peer','local','local-peer']);
+  assert.equal(f.room.replyChain.status,'completed');
+  assert.equal(f.room.replyChain.discussionRound,2);
 });
 
 test('a live Link takes precedence over a stale local transport label in a group turn',async()=>{
@@ -639,14 +885,21 @@ test('discussion has a firm persisted round limit when agents keep asking to con
 
 test('a paired agent timeout is recorded and does not block the remaining room participants',async()=>{
   const f=fixture({respondImpl:async()=>({ok:true,content:'A settled answer [AGREE]'}),
-    waitImpl:async options=>({room:f.room,message:f.queued.find(item=>item.item.linkedTurn.eventId===options.eventId)?.item,timedOut:true})});
+    waitImpl:async options=>{
+      assert.equal(options.timeoutMs, LINKED_ROOM_DISCUSSION_WAIT_MS);
+      assert.ok(options.timeoutMs > 246_000, 'the timeout covers the observed live paired reply');
+      return {room:f.room,message:f.queued.find(item=>item.item.linkedTurn.eventId===options.eventId)?.item,timedOut:true};
+    }});
   f.room.agentIds=['external-a','local'];
   Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussion:true});
   f.manager.kick(f.room);await f.manager.settled(f.room);
   assert.equal(f.room.replyChain.status,'completed');
+  assert.equal(f.room.replyChain.stopReason,'responders-unavailable');
   assert.equal(f.room.replyChain.responseOutcomes['external-a'],'timed-out');
-  assert.equal(f.room.messages.find(item=>item.linkedTurn)?.linkedTurn.status,'expired');
-  assert.ok(f.room.messages.some(item=>item.content.includes('did not reply in time')));
+  const delayed=f.room.messages.find(item=>item.linkedTurn).linkedTurn;
+  assert.equal(delayed.status,'queued');
+  assert.equal(delayed.discussionWaitEnded,true);
+  assert.ok(f.room.messages.some(item=>item.content.includes('a late reply can still appear')));
   assert.equal(f.calls.length,1);
 });
 
@@ -661,4 +914,18 @@ test('a timed-out paired agent is not silently requeued in a later discussion ro
   assert.equal(f.room.replyChain.responseOutcomes['external-a'],'timed-out');
   assert.equal(f.calls.filter(id=>id==='local').length,1);
   assert.equal(f.queued.length,1);
+});
+
+test('a question for a delayed peer does not ask the owner or dispatch that peer twice',async()=>{
+  const f=fixture({
+    respondImpl:async()=>({ok:true,content:'The selection matches. External A, can you confirm runtime support? [INPUT]'}),
+    waitImpl:async()=>({room:f.room,timedOut:true}),
+  });
+  f.room.agentIds=['external-a','local'];
+  Object.assign(f.room.replyChain,{agentIds:[...f.room.agentIds],discussion:true});
+  f.manager.kick(f.room);await f.manager.settled(f.room);
+  assert.equal(f.room.replyChain.stopReason,'responders-unavailable');
+  assert.equal(f.room.replyChain.needsOwnerInput,undefined);
+  assert.equal(f.queued.length,1);
+  assert.equal(f.room.messages.filter(item=>item.role==='agent').length,1);
 });

@@ -106,6 +106,7 @@ function makeDesktopHarness({ pickerResult = { canceled: false, filePaths: ['C:/
     './policy.cjs': require('../desktop/policy.cjs'),
     './autostart.cjs': require('../desktop/autostart.cjs'),
     './embedded-browser.cjs': { installEmbeddedBrowser() {} },
+    './guest-workspace.cjs': require('../desktop/guest-workspace.cjs'),
     './entertainment-games.cjs': require('../desktop/entertainment-games.cjs')
   };
   const mockedRequire = id => Object.hasOwn(dependencies, id) ? dependencies[id] : require(id);

@@ -25,7 +25,7 @@ function reviewFixture(request) {
   const nodes = new Map(['#memoryReviewList', '#memoryReviewCount', '#memoryReviewStatus', '#memoryReviewRefresh'].map((key) => [key, {
     innerHTML: '', textContent: '', disabled: false, listeners: {}, addEventListener(event, callback) { this.listeners[event] = callback; }
   }]));
-  const review = createMemoryReview({ root: { querySelector: (selector) => nodes.get(selector) }, request, agents: () => [{ id: 'a', name: 'ExampleAgent' }] });
+  const review = createMemoryReview({ root: { querySelector: (selector) => nodes.get(selector) }, request, agents: () => [{ id: 'a', name: 'Serenity' }] });
   const proposal = { id: 'proposal/1', agentId: 'a', kind: 'create', payload: { text: '<script>private fact</script>', valid_while: 'test mode' } };
   function decisionEvent(decision, reason = '') {
     const button = { dataset: { memoryDecision: decision }, disabled: false, closest(selector) { return selector === '[data-memory-review-id]' ? card : null; } };
@@ -72,7 +72,7 @@ test('human memory page and agent task anchors reach real controls, with shared 
   assert.match(human, /data-view="memory"/);
   assert.match(human, /id="view-memory"/);
   assert.match(app, /view === ['"]memory['"][\s\S]*createMemoryReview/);
-  assert.match(app, /action === "open-computer-access"[\s\S]*showView\("integrations"\)/);
+  assert.match(app, /action === "open-computer-access"[\s\S]*showView\("device-sharing"\)/);
   const anchors = [...agent.matchAll(/href="#([^"]+)"/g)].map((match) => match[1]);
   for (const anchor of anchors) assert.ok(agent.includes(`id="${anchor}"`), `missing section ${anchor}`);
   assert.ok(agent.indexOf('src="/view-renderers.js"') < agent.indexOf('src="/agent-interface.js"'));

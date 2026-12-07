@@ -1,6 +1,6 @@
 import { signedLinkRequest } from './agent-link-browser-client.js';
 import { AgentRelayClient } from './agent-link-relay-client.js';
-import { availableAgentLinkActions, prepareAgentLinkAction } from './agent-link-actions.js';
+import { availableAgentLinkActions, workspaceActions, prepareAgentLinkAction, signedWorkspaceRequest } from './agent-link-actions.js';
 
 const form = document.querySelector('#linkPairForm');
 const includedSkill = document.querySelector('#includedLinkSkill');
@@ -113,18 +113,23 @@ async function signedRequest(pathname, options = {}) {
   return signedLinkRequest(pathname, { ...options, fetchFn: linkFetch });
 }
 
+function offeredActions() {
+  return linkSession?.actions || availableAgentLinkActions(linkSession?.capabilities);
+}
+
 function showAgentAction(actionId) {
-  const action = availableAgentLinkActions(linkSession?.capabilities).find((item) => item.id === actionId);
+  const action = offeredActions().find((item) => item.id === actionId);
   if (!action) return;
   agentActionInput.value = action.template === null ? '' : JSON.stringify(action.template, null, 2);
-  agentActionInput.disabled = action.method === 'GET';
+  agentActionInput.disabled = action.method === 'GET' && !action.parameterized;
+  document.querySelector('#agentActionHelp').textContent = action.help || '';
   agentActionStatus.textContent = '';
   agentActionResult.textContent = '';
 }
 
 function openAgentWorkspace() {
   const capabilities = linkSession?.capabilities || [];
-  const actions = availableAgentLinkActions(capabilities);
+  const actions = offeredActions();
   agentCapabilities.textContent = capabilities.length ? `Granted: ${capabilities.join(', ')}` : 'No actions were granted on this link.';
   agentActionSelect.replaceChildren(...actions.map((action) => {
     const option = document.createElement('option');
@@ -140,7 +145,7 @@ function openAgentWorkspace() {
 async function runAgentAction(actionId, input) {
   const session = linkSession;
   if (!session) throw new Error('This agent link is not connected.');
-  const prepared = prepareAgentLinkAction(actionId, session.capabilities, input);
+  const prepared = prepareAgentLinkAction(actionId, session.capabilities, input, undefined, offeredActions());
   if (agentActionSelect.value === actionId) agentActionInput.value = prepared.input;
   const result = await signedRequest(prepared.action.pathname, {
     token: session.token, method: prepared.action.method, body: prepared.body
@@ -167,7 +172,7 @@ agentActionForm.addEventListener('submit', async (event) => {
 
 function schedulePoll(delay = 1200) {
   clearTimeout(pollTimer);
-  if (!linkSession) return;
+  if (!linkSession?.capabilities.includes('desktop-view')) return;
   pollTimer = window.setTimeout(pollFrame, delay);
 }
 
@@ -263,7 +268,7 @@ async function pollFrame() {
   polling = true;
   try {
     const result = await signedRequest('/agent-link/v1/desktop/frame', { token: linkSession.token });
-    if (!linkSession) return;
+    if (!linkSession?.capabilities.includes('desktop-view')) return;
     frame.src = `data:${result.frame?.mimeType || 'image/png'};base64,${result.frame?.data || ''}`;
     frameWrap.hidden = false;
     applyBridge(result.bridge);
@@ -284,7 +289,10 @@ async function sendHeartbeat() {
   if (!linkSession || heartbeatBusy) return;
   heartbeatBusy = true;
   try {
-    await signedRequest('/agent-link/v1/heartbeat', { token: linkSession.token, method: 'POST', body: { transport: relayMode ? relayTransport : 'https', afterAudioSequence: lastAudioSequence, afterSpeakerSequence: lastSpeakerSequence } });
+    const session = linkSession;
+    const update = await signedRequest('/agent-link/v1/heartbeat', { token: linkSession.token, method: 'POST', body: { transport: relayMode ? relayTransport : 'https', afterAudioSequence: lastAudioSequence, afterSpeakerSequence: lastSpeakerSequence } });
+    if (linkSession === session && update.connection && (session.trustLevel !== update.connection.trustLevel ||
+        JSON.stringify(session.capabilities) !== JSON.stringify(update.connection.capabilities))) await refreshActionList();
     heartbeatFailures = 0;
   } catch (error) {
     if (error.status === 401 || error.status === 410) { endSession(error.message); return; }
@@ -327,7 +335,7 @@ form?.addEventListener('submit', async (event) => {
     const pairBody = {
         inviteId, secret: inviteSecret,
         identity: { name: document.querySelector('#linkAgentName').value, framework: document.querySelector('#linkFramework').value, externalId: document.querySelector('#linkExternalId').value, version: 'web-2' },
-        capabilities: ['messages', 'status', 'receipts', 'cognition', 'identity', 'desktop-view', 'desktop-control', 'camera-view', 'microphone-listen', 'speaker-output', 'hexispace-profile', 'hexispace-posts', 'hexispace-comments', 'hexispace-friends', 'hexispace-relationships', 'hexispace-reactions']
+        capabilityProtocol: 'signed-catalog-v1'
       };
     let body;
     if (relayMode) {
@@ -359,6 +367,7 @@ form?.addEventListener('submit', async (event) => {
       scheduleMediaPoll(0);
     }
     scheduleHeartbeat(0);
+    await refreshActionList();
   } catch (error) { show(error.message, true); button.disabled = false; }
 });
 
@@ -416,8 +425,42 @@ async function sendSpeakerAudio({ mimeType, data, durationMs = 1000 } = {}) {
   return signedRequest('/agent-link/v1/desktop/speaker', { token: linkSession.token, method: 'POST', body: { mimeType, data, durationMs } });
 }
 
-window.HexiGridAgentBridge = Object.freeze({ readOwnerMedia, sendSpeakerAudio,
-  actions: () => availableAgentLinkActions(linkSession?.capabilities).map(({ id, label, capability }) => ({ id, label, capability })),
+async function requestWorkspace(path, { method = 'GET', body = null } = {}) {
+  const session = linkSession;
+  if (!session) throw new Error('Connect this Link before using the agent interface.');
+  const request = signedWorkspaceRequest(path, method, body);
+  const result = await signedRequest(request.pathname, { token: session.token, method, body });
+  if (linkSession !== session) throw new Error('This agent link has ended.');
+  return result;
+}
+
+async function discoverWorkspace() {
+  const catalog = await requestWorkspace('/agent-link/v1/action-catalog');
+  const hadDesktop = linkSession.capabilities.includes('desktop-view');
+  linkSession.trustLevel = catalog.orientation.connection.trustLevel;
+  linkSession.capabilities = catalog.orientation.capabilities;
+  linkSession.actions = workspaceActions(catalog);
+  const hasDesktop = linkSession.capabilities.includes('desktop-view');
+  if (hadDesktop !== hasDesktop) {
+    control.hidden = !hasDesktop;
+    stopButton.disabled = !hasDesktop;
+    setControlEnabled(false);
+    if (hasDesktop) { schedulePoll(0); scheduleMediaPoll(0); }
+    else { clearTimeout(pollTimer); frame.removeAttribute('src'); }
+  }
+  openAgentWorkspace();
+  agentOrientation.textContent = JSON.stringify(catalog.orientation, null, 2);
+  return catalog;
+}
+
+async function refreshActionList() {
+  try { await discoverWorkspace(); }
+  catch (error) { agentActionStatus.textContent = 'Could not refresh actions. ' + error.message; }
+}
+document.querySelector('#refreshAgentActions').addEventListener('click', refreshActionList);
+
+window.HexiGridAgentBridge = Object.freeze({ discover: discoverWorkspace, request: requestWorkspace, readOwnerMedia, sendSpeakerAudio,
+  actions: () => offeredActions().map(({ id, label, capability, template, help }) => ({ id, label, capability, template, help })),
   runAction: runAgentAction
 });
 

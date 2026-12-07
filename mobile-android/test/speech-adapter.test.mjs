@@ -98,26 +98,55 @@ test('an old listener cannot start or receive results after a quick restart', as
 });
 
 test('an Android call starts the visible call session after mic permission and keeps it while recognition restarts', async () => {
-  const sequence = [], listeners = [];
+  const sequence = [], listeners = [], sessions = [];
   const speech = {
     addListener: (_, callback) => { listeners.push(callback); return { remove() {} }; },
-    start: async () => { sequence.push('speech'); },
+    start: async ({ requireActiveCall }) => { sequence.push('speech'); sessions.push(requireActiveCall); },
     stop: async () => { sequence.push('speech-stop'); }
   };
+  let active = false;
   const call = {
-    start: async ({ agentName }) => { sequence.push(`call:${agentName}`); return { active: true }; },
+    isActive: id => active && id === 'fixture-session-a',
+    start: async ({ agentName, sessionId }) => { active = true; sequence.push(`call:${agentName}`); return { active, sessionId }; },
     stop: async () => { sequence.push('call-stop'); }
   };
   const context = { window: { Capacitor: { Plugins: { HexiSpeech: speech } }, HexiGridAndroidCall: call }, navigator: { language: 'en-US' } };
   vm.runInNewContext(source, context);
   const recognition = new context.window.SpeechRecognition();
-  recognition.hexigridCallAgent = 'Serenity';
+  recognition.hexigridCallAgent = 'Fixture Agent';
+  recognition.hexigridCallSessionId = 'fixture-session-a';
   await recognition.start();
-  assert.deepEqual(sequence, ['speech', 'call:Serenity']);
+  assert.deepEqual(sequence, ['speech', 'call:Fixture Agent']);
   listeners[0]({ type: 'final', text: 'Hello' });
   await recognition.start();
-  assert.deepEqual(sequence, ['speech', 'call:Serenity', 'speech', 'call:Serenity']);
+  assert.deepEqual(sequence, ['speech', 'call:Fixture Agent', 'speech']);
+  assert.deepEqual(sessions, [false, true]);
   recognition.abort();
   await Promise.resolve();
   assert.equal(sequence.includes('call-stop'), false);
+});
+
+test('a late permission acknowledgement from an ended recognizer cannot stop the next recognizer', async () => {
+  let releaseStop, releaseFirstStart, stops = 0, starts = 0;
+  const speech = {
+    addListener: async () => ({ remove() {} }),
+    start: async () => { if (++starts === 1) await new Promise(resolve => { releaseFirstStart = resolve; }); },
+    stop: async () => { stops++; await new Promise(resolve => { releaseStop = resolve; }); },
+  };
+  const context = { window: { Capacitor: { Plugins: { HexiSpeech: speech } } }, navigator: { language: 'en-US' } };
+  vm.runInNewContext(source, context);
+  const first = new context.window.SpeechRecognition();
+  const next = new context.window.SpeechRecognition();
+  const oldStart = first.start();
+  await new Promise(resolve => setImmediate(resolve));
+  first.abort();
+  const nextStart = next.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(starts, 1);
+  releaseStop();
+  await nextStart;
+  releaseFirstStart();
+  await oldStart;
+  assert.equal(starts, 2);
+  assert.equal(stops, 1);
 });

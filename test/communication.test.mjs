@@ -2,6 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { compileCommunicationPrompt, defaultCommunicationGuide, REQUIRED_COMMUNICATION_BOUNDARY, sanitizeCommunicationGuide } from "../lib/communication.mjs";
 
+test("a focused turn can omit shipped examples while keeping owner wording and examples", () => {
+  const guide = defaultCommunicationGuide();
+  guide.instructions = 'Keep the measured units.';
+  guide.examples.push({ situation: 'Owner review', prefer: 'Use the project labels.' });
+  const prompt = compileCommunicationPrompt(guide, { includeStockExamples: false });
+  assert.match(prompt, /Keep the measured units/);
+  assert.match(prompt, /Use the project labels/);
+  assert.doesNotMatch(prompt, /A yes-or-no question/);
+  assert.ok(prompt.includes(REQUIRED_COMMUNICATION_BOUNDARY));
+});
+
 test("the default guide includes natural examples and precedence", () => {
   const prompt = compileCommunicationPrompt(defaultCommunicationGuide());
   assert.match(prompt, /lower priority than identity/i);

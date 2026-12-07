@@ -103,6 +103,7 @@ test('setup keeps the wizard open on a failed save and opens Chat after success'
   let settle, saves = 0;
   const context = vm.createContext({ $: key => elements[key], state: { data: { settings: {} } },
     document: { body: { classList: { remove() {} } } }, showView: view => views.push(view),
+    setOnboardingVisible: visible => { if (!visible) classes.add('hidden'); },
     updateSettings: () => { saves++; return new Promise(resolve => { settle = resolve; }); } });
   vm.runInContext(behavior, context);
   const first = context.finishOnboarding('room');
@@ -131,7 +132,7 @@ test('returning to onboarding preserves the draft display name', async () => {
   const overlay = { classList: { add() {}, remove() {} } };
   const state = { data: { settings: { owner: { displayName: 'Saved name' } } } };
   const context = vm.createContext({ state, $: key => key === '#onboardingOwnerName' ? field : overlay,
-    renderOnboarding() {}, document: { body: overlay } });
+    renderOnboarding() {}, setOnboardingVisible() {} });
   vm.runInContext(behavior, context);
   context.showOnboarding();
   assert.equal(field.value, 'Saved name');
@@ -141,8 +142,8 @@ test('returning to onboarding preserves the draft display name', async () => {
   context.showOnboarding();
   assert.equal(field.value, 'Saved name');
   assert.match(app, /resume-onboarding"\) showOnboarding\(state\.onboardingReturnStep \?\? 2, \{ resume: true \}\)/);
-  assert.match(app, /action === "open-connections-from-onboarding"[\s\S]*?classList\.remove\("overlay-open"\)[\s\S]*?showView\("providers"\)/);
-  assert.match(app, /action === "open-prompt-center"[\s\S]*?classList\.remove\("overlay-open"\)[\s\S]*?showView\("setup-prompts"\)/);
+  assert.match(app, /action === "open-connections-from-onboarding"[\s\S]*?setOnboardingVisible\(false\)[\s\S]*?showView\("providers"\)/);
+  assert.match(app, /action === "open-prompt-center"[\s\S]*?setOnboardingVisible\(false\)[\s\S]*?showView\("setup-prompts"\)/);
 });
 
 test('refresh keeps the model setup detour and closing the agent form resumes setup once', async () => {
@@ -155,10 +156,11 @@ test('refresh keeps the model setup detour and closing the agent form resumes se
   const draft = { '#agentName': { value: 'Existing draft' }, '#agentModel': { value: 'provider:fixture:local-model' } };
   const context = vm.createContext({
     state, window: { hexigridAuthInitialized: true, checkWorkspaceAuth: async () => true }, memoryLearningResumePending: true,
+    googleSetupInProgress: false,
     document: { body: { classList: { remove() {}, toggle() {} } } },
     $: selector => draft[selector] || ({ classList: { add: () => hidden.add(selector), contains: () => hidden.has(selector) }, focus() {} }),
     api: async () => state.data, loadNetwork: async () => {},
-    renderAll() {}, activeRoom: () => true, isStandaloneBrowser: () => false,
+    renderAll() {}, applyWorkspaceTheme() {}, activeRoom: () => true, isStandaloneBrowser: () => false,
     startRoomEvents() {}, startIncomingVoiceCallMonitor() {}, connectDesktopWorkbench() {}, clearAvatarModelDraft() {},
     notify: message => assert.fail(message),
     showOnboarding: (step, options) => wizardCalls.push([step, options?.resume])
@@ -169,6 +171,14 @@ test('refresh keeps the model setup detour and closing the agent form resumes se
   assert.equal(draft['#agentName'].value, 'Existing draft');
   assert.equal(draft['#agentModel'].value, 'provider:fixture:local-model');
   assert.equal(state.onboardingReturnStep, 2);
+  hidden.delete('#authGate');
+  context.window.hideAuthGate = () => hidden.add('#authGate');
+  context.googleSetupInProgress = true;
+  assert.equal(await context.refreshWorkspace(), true);
+  assert.equal(hidden.has('#authGate'), false, 'workspace refresh keeps the in-progress Google setup visible');
+  context.googleSetupInProgress = false;
+  assert.equal(await context.refreshWorkspace(), true);
+  assert.equal(hidden.has('#authGate'), true);
   state.onboardingReturnStep = null;
   state.agentOnboardingStep = 3;
   assert.equal(await context.refreshWorkspace(), true);
@@ -195,6 +205,7 @@ test('setup prompts save the current step, release scroll lock and offer a retur
   vm.runInNewContext(app.slice(start, end), {
     action: 'open-prompt-center', state, $: key => ({ classList: classList(key) }),
     document: { body: { classList: classList('overlay-open') } },
+    setOnboardingVisible: visible => { if (!visible) { hidden.add('#onboarding'); hidden.delete('overlay-open'); } },
     showView: view => views.push(view), setTimeout() {}
   });
   assert.equal(state.onboardingReturnStep, 4);
@@ -328,10 +339,10 @@ test('agent-record import is provider-neutral and keeps the optional iLands conn
   assert.doesNotMatch(integrations, /detail\.view === 'agent-records'.*renderHexiSpaceLinks/);
   assert.doesNotMatch(index, /Paste after BYOA verification/);
   assert.match(prompts, /label: 'iLands connection'/);
-  assert.match(promptUi, /<option value="ilands">iLands connection<\/option>/);
+  assert.match(promptUi, /<option value="moltbook">Moltbook<\/option>/);
+  assert.doesNotMatch(promptUi, /<option value="ilands"/);
   assert.match(promptUi, /<option value="" disabled selected>Choose a framework<\/option><option value="compatible">Another framework/);
   assert.match(promptUi, /if \(!choice\) return notify\('Choose a destination first\.'/);
-  assert.doesNotMatch(promptUi, /<option value="ilands" selected/);
   assert.doesNotMatch(promptUi, /iLands BYOA/);
   assert.doesNotMatch(guides, /iLands BYOA|BYOA-ready|BYOA iLander/);
   assert.match(linkUi, /if \(!snapshot \|\| state\.data !== snapshot/);
@@ -349,7 +360,7 @@ test('agent-record import is provider-neutral and keeps the optional iLands conn
   assert.match(server, /if \(purge\) state\.agentLinks = state\.agentLinks\.filter/);
   assert.match(integrations, /data-runner-action="remove"/);
   assert.match(linkUi, /data-link-disconnect/);
-  assert.match(linkUi, /\{ purge: true, approved: true \}/);
+  assert.match(linkUi, /\{ purge: !phone, approved: true \}/);
   assert.match(linkUi, /Connected \$\{escapeHtml\(when\)\} · \$\{escapeHtml\(shortId\)\}/);
   const agents = await read('public/agent-ui.js');
   assert.match(agents, /data-action="remove-agent"/);
@@ -425,8 +436,8 @@ test('onboarding has accessible progress and a single-column phone layout', asyn
 test('onboarding agent chooser can be dismissed without losing setup progress', async () => {
   const [app, agentUi, styles] = await Promise.all([read('public/app.js'), read('public/agent-ui.js'), read('public/styles.css')]);
   assert.match(app, /onboarding-connect-agent"\) openConnectModal\(\{ fromOnboarding: true \}\)/);
-  assert.match(agentUi, /function closeConnectModal\(\)[\s\S]*?classList\.toggle\("overlay-open", !\$\("#onboarding"\)\.classList\.contains\("hidden"\)\)/);
-  assert.match(app, /function continueConnectAction\(\)[\s\S]*?onboarding-connect-open[\s\S]*?classList\.add\("hidden"\)[\s\S]*?closeConnectModal\(\)/);
+  assert.match(agentUi, /function closeConnectModal\(\)[\s\S]*?setOnboardingModalScope\(\)[\s\S]*?wizardVisible\) focusOnboardingStep\(\)/);
+  assert.match(app, /function continueConnectAction\(\)[\s\S]*?onboarding-connect-open[\s\S]*?setOnboardingVisible\(false\)[\s\S]*?closeConnectModal\(\)/);
   assert.match(styles, /body\.onboarding-connect-open #connectModal \{ z-index: 90; \}/);
 });
 

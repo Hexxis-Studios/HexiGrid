@@ -246,7 +246,8 @@ export class AndroidAgentLinkHost {
       const roomParticipation = details.roomParticipation === 'direct' ? 'direct' : 'group';
       const event = { id: `link-event-${this.randomUUID()}`, sequence: connection.nextSequence, type: 'room-message', text: text.trim().slice(-48000),
         metadata: { roomId, roomName: safeString(details.roomName, 160), requestId, ownerMessageId,
-          expiresAt: safeString(details.expiresAt, 40), roomParticipation, replyWhenUseful: true, silenceIsAcceptable: roomParticipation === 'group' },
+          expiresAt: safeString(details.expiresAt, 40), roomParticipation, workMode: safeString(details.workMode, 24),
+          replyWhenUseful: true, silenceIsAcceptable: roomParticipation === 'group' },
         createdAt: at, acknowledgedAt: null };
       const previous = connection.events;
       connection.events = [...previous, event].slice(-500);
@@ -402,15 +403,52 @@ export class AndroidAgentLinkHost {
     return { kind: 'reply', peerId, message: { type: 'relay', payload: { requestId: payload.requestId, phase: payload.phase, inviteId: payload.inviteId, connectionId: payload.connectionId || null, envelope, proof } } };
   }
 
+  setPermissions(connectionId, { agentId, capabilities, expectedCapabilities, authorize }) {
+    return this.#serialize(async () => {
+      authorize?.();
+      const connection = this.state.agentLinks.find(link => link.id === connectionId && link.agentId === agentId && link.status === 'connected');
+      if (!connection) throw error(404, 'connection_not_found', 'Active Agent Link not found for this agent.');
+      for (const list of [capabilities, expectedCapabilities]) {
+        if (!Array.isArray(list) || list.some(value => !CAPABILITIES.has(value)) || list.length !== new Set(list).size) {
+          throw error(400, 'invalid_permissions', 'Choose only Messages and Heartbeat status.');
+        }
+      }
+      const previous = connection.capabilities;
+      if (previous.length !== expectedCapabilities.length || previous.some(value => !expectedCapabilities.includes(value))) {
+        throw error(409, 'permissions_changed', 'Link permissions changed. Reopen the profile and review them again.');
+      }
+      if (previous.length === capabilities.length && previous.every(value => capabilities.includes(value))) return connection;
+      const original = { capabilities: previous, ownerGrantedCapabilities: connection.ownerGrantedCapabilities, permissionReceipt: connection.permissionReceipt };
+      connection.capabilities = [...CAPABILITIES].filter(value => capabilities.includes(value));
+      connection.ownerGrantedCapabilities = [...connection.capabilities];
+      connection.permissionReceipt = { action: 'link-permissions-updated', at: new Date(this.now()).toISOString(), capabilities: [...connection.capabilities] };
+      try { await this.saveState(this.state); }
+      catch (caught) { Object.assign(connection, original); throw caught; }
+      this.#wake(connection.id);
+      return connection;
+    });
+  }
+
   revoke(connectionId) { return this.#serialize(() => this.#revoke(connectionId)); }
+
+  acknowledgeRelayRevocation(connectionId) {
+    return this.#serialize(async () => {
+      const connection = this.state.agentLinks.find(link => link.id === connectionId && link.status === 'revoked');
+      if (!connection?.relayRevocationPending) return;
+      connection.relayRevocationPending = false;
+      try { await this.saveState(this.state); }
+      catch (caught) { connection.relayRevocationPending = true; throw caught; }
+    });
+  }
 
   async #revoke(connectionId) {
     const connection = this.state.agentLinks.find((item) => item.id === connectionId);
     if (!connection || connection.status !== 'connected') throw error(404, 'connection_not_found', 'Active Agent Link not found.');
-    const previous = { status: connection.status, revokedAt: connection.revokedAt, nonces: connection.nonces, events: connection.events, nextSequence: connection.nextSequence };
+    const previous = { status: connection.status, revokedAt: connection.revokedAt, nonces: connection.nonces, events: connection.events, nextSequence: connection.nextSequence, relayRevocationPending: connection.relayRevocationPending };
     const revokedAt = new Date(this.now()).toISOString();
     connection.status = 'revoked';
     connection.revokedAt = revokedAt;
+    connection.relayRevocationPending = true;
     connection.nonces = [];
     connection.events = [...(connection.events || []), { id: `link-event-${this.randomUUID()}`, sequence: connection.nextSequence || 1, type: 'connection.revoked', text: 'The owner revoked this HexiGrid connection.', metadata: {}, createdAt: revokedAt, acknowledgedAt: null }];
     connection.nextSequence = (connection.nextSequence || 1) + 1;

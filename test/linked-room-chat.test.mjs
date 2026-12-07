@@ -1,11 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queueLinkedRoomTurn, acceptLinkedRoomReply } from '../lib/linked-room-chat.mjs';
-import { isLinkedRoomAgent, selectLinkedRoomConnection, currentLinkedRoomEventPage } from '../lib/linked-room-chat-core.mjs';
+import { isLinkedRoomAgent, selectLinkedRoomConnection, currentLinkedRoomEventPage, prepareLinkedRoomEventPage, recordLinkedRoomAcknowledgment, recordLinkedRoomEventOffers } from '../lib/linked-room-chat-core.mjs';
+import { chatWorkMode, initializeChatWorkModes } from '../public/chat-work-mode.mjs';
+
+test('legacy mixed agent modes become one mode without increasing their capabilities', () => {
+ const mixed = { agentIds:['first','second'], defaultWorkMode:'build', agentWorkModes:{first:'research'} };
+ const direct = { agentIds:['first'], defaultWorkMode:'research', agentWorkModes:{first:'build'} };
+ initializeChatWorkModes({settings:{workMode:'research'},rooms:[mixed,direct]});
+ assert.equal(chatWorkMode(mixed),'plan');
+ assert.equal(chatWorkMode(direct),'build');
+ assert.deepEqual(mixed.agentWorkModes,{first:'research'});
+});
 
 test('cancelled, completed, expired and archived room wakes advance the cursor without delivering stale work', () => {
  const connection={id:'link',agentId:'agent',status:'connected',capabilities:['messages']};
- const event={id:'event',sequence:4,type:'room-message',text:'old request',metadata:{roomId:'room'}};
+ const event={id:'event',sequence:4,type:'room-message',text:'old request',metadata:{roomId:'room',workMode:'converse'}};
  const pending={linkedTurn:{eventId:'event',linkId:'link',status:'queued',expiresAt:'2030-01-01T00:00:00Z'}};
  const room={id:'room',agentIds:['agent'],messages:[pending]};
  const page={events:[event],nextAfter:4,hasMore:false};
@@ -42,13 +52,41 @@ test('room wakes with a missing turn, missing room, or removed authority keep on
  assert.match(event.text,/You: QA/);
 });
 import { handoffFingerprint } from '../lib/room-handoff.mjs';
-function fixture(agentIds=['agent','second']) {
+function fixture(agentIds=['agent','second'], defaultWorkMode) {
  const agent={id:'agent',name:'QA'};
  const connection={id:'link',agentId:'agent',status:'connected',capabilities:['messages'],events:[],nextSequence:1};
- const room={id:'room',name:'QA room',agentIds,messages:[{id:'owner-message',role:'user',content:'QA'}]};
+ const room={id:'room',name:'QA room',agentIds,defaultWorkMode,messages:[{id:'owner-message',role:'user',content:'QA'}]};
  const queued=queueLinkedRoomTurn({room,connection,agent,requestId:'request',transcript:'You: QA',ownerMessageId:'owner-message'});
  return {room,connection,agent,queued,body:{roomId:'room',eventId:queued.linkedTurn.eventId,text:'QA reply'}};
 }
+test('late or unrelated acknowledgments never update a room request', () => {
+  const {room, connection, queued} = fixture();
+  const event = { ...connection.events[0], acknowledgedAt: queued.linkedTurn.expiresAt };
+  assert.equal(recordLinkedRoomAcknowledgment([room], connection, event), false);
+  event.acknowledgedAt = queued.createdAt;
+  assert.equal(recordLinkedRoomAcknowledgment([room], { ...connection, agentId: 'second' }, event), false);
+  assert.equal(recordLinkedRoomAcknowledgment([{ ...room, archived: true }], connection, event), false);
+  queued.linkedTurn.status = 'cancelled';
+  assert.equal(recordLinkedRoomAcknowledgment([room], connection, event), false);
+  assert.equal(queued.linkedTurn.acknowledgedAt, undefined);
+});
+
+test('current private context is assembled on delivery, never stored with the queued event', async () => {
+  const {room,connection,queued} = fixture();
+  const event = connection.events[0];
+  const options = {result:{events:[event]},connection,rooms:[room],save:async()=>{},
+    buildContext:async()=>()=> 'Current scoped reference'};
+  const page = await prepareLinkedRoomEventPage(options);
+  assert.match(page.events[0].text,/Current scoped reference/);
+  assert.doesNotMatch(event.text,/Current scoped reference/);
+  assert.ok(queued.linkedTurn.offeredAt);
+  const cancelled = await prepareLinkedRoomEventPage({...options,buildContext:async()=>{
+    queued.linkedTurn.status = 'cancelled';
+    return () => 'No longer authorized';
+  }});
+  assert.equal(cancelled.events[0].type,'room-message-inactive');
+  assert.equal(cancelled.events[0].text,'');
+});
 test('a paired Link is detected even when its profile still has a local transport label',()=>{
  const agent={id:'agent',name:'QA',transport:'browser'};
  const connection={id:'link',agentId:'agent',status:'connected',capabilities:['messages']};
@@ -81,6 +119,53 @@ test('the same paired Link can receive a distinct saved event for a later discus
  assert.equal(f.connection.events.length,2);
  assert.equal(next.linkedTurn.requestId,'request-round-2');
 });
+
+test('an email reply fills its existing room turn as plain text and races safely with the Link', () => {
+ const f = fixture();
+ const text = 'A simple answer.\n\n[[work-mode:build]]';
+ const body = { ...f.body, text };
+ const result = acceptLinkedRoomReply({ ...f, rooms:[f.room], body, email:true });
+ assert.equal(result.message.delivery, 'ilands-email');
+ assert.equal(result.message.content, text);
+ assert.equal(f.queued.linkedTurn.status, 'completed');
+ assert.equal(acceptLinkedRoomReply({ ...f, rooms:[f.room], body }).duplicate, true);
+ assert.throws(() => acceptLinkedRoomReply({ ...f, rooms:[f.room], body:{ ...body, text:'Duplicate answer' } }), /different reply/);
+});
+test('a signed reply can narrow its own chat mode once', () => {
+ const f=fixture(['agent'],'build');
+ const originalEvent=f.connection.events[0];
+ assert.equal(originalEvent.metadata.workMode,'build');
+ assert.match(originalEvent.text,/Your work mode in this chat is Build/);
+ const body={...f.body,text:'I can plan the changes.\n[[work-mode:plan]]\n[AGREE]'};
+ const otherRoom={id:'other',agentIds:['agent'],defaultWorkMode:'build'};
+ const result=acceptLinkedRoomReply({...f,rooms:[otherRoom,f.room],body});
+ assert.match(result.message.content,/changed to Plan/);
+ assert.equal(f.room.workMode,'plan');
+ assert.equal(otherRoom.workMode,undefined);
+ assert.equal(acceptLinkedRoomReply({...f,rooms:[otherRoom,f.room],body}).duplicate,true);
+});
+test('a queued Link event reports the current shared mode with its original chat ID', () => {
+ const f=fixture(['agent','second'],'research');
+ const original=f.connection.events[0];
+ f.room.workMode='build';
+ const current=currentLinkedRoomEventPage({events:[original]}, f.connection, [f.room]).events[0];
+ assert.equal(current.metadata.workMode,'build');
+ assert.equal(current.metadata.roomId,f.room.id);
+ assert.equal(current.id,original.id);
+ assert.match(current.text,/Your work mode in this chat is Build/);
+ assert.match(current.text,/Use roomId "room"/);
+ assert.doesNotMatch(current.text,/Your work mode in this chat is Research/);
+});
+test('late paired review appears once without advancing the old discussion or narrowing the mode', () => {
+ const f=fixture(['agent'],'build');
+ f.queued.linkedTurn.discussionWaitEnded=true;
+ const body={...f.body,text:'The proposed diff preserves the preview.\n[[work-mode:plan]]\n[CONTINUE]'};
+ const result=acceptLinkedRoomReply({...f,rooms:[f.room],body});
+ assert.equal(result.message.content,'The proposed diff preserves the preview.');
+ assert.equal(result.handoff,null);
+ assert.equal(chatWorkMode(f.room),'build');
+ assert.equal(acceptLinkedRoomReply({...f,rooms:[f.room],body}).duplicate,true);
+});
 test('a one-agent room queues a direct message that calls for a conversational reply',()=>{
  const f=fixture(['agent']);
  assert.equal(f.connection.events[0].metadata.roomParticipation,'direct');
@@ -94,6 +179,49 @@ test('a paired agent can explicitly skip an irrelevant group message without blo
  assert.equal(result.abstained,true);assert.equal(f.queued.linkedTurn.status,'abstained');assert.equal(f.queued.delivery,'agent-no-reply');
  assert.equal(acceptLinkedRoomReply({...f,rooms:[f.room],body}).duplicate,true);
  assert.throws(()=>acceptLinkedRoomReply({...f,rooms:[f.room],body:{...body,eventId:'foreign-event'}}),/unavailable/);
+});
+test('inactive room markers cannot strand a current turn behind an old event cursor',()=>{
+ const f=fixture();
+ const old=f.connection.events[0];
+ f.queued.linkedTurn.status='cancelled';
+ const ordinary=sequence=>({id:`ordinary-${sequence}`,sequence,type:'message',text:'An unrelated saved event'});
+ f.connection.events.push(ordinary(2),ordinary(3));
+ f.connection.nextSequence=4;
+ const queued=queueLinkedRoomTurn({...f,requestId:'new',transcript:'Current question',ownerMessageId:'owner-message'});
+ f.connection.events.push(ordinary(5));
+ const page={events:[old,f.connection.events[1]],limit:2,nextAfter:2,hasMore:true};
+ const stillFull=currentLinkedRoomEventPage(page,f.connection,[f.room]);
+ assert.deepEqual(stillFull.events.map(event=>event.sequence),[1,2],'keep every actionable event ahead of a live turn');
+ f.connection.events[2]={...old,sequence:3};
+ const resumed=currentLinkedRoomEventPage(page,f.connection,[f.room]);
+ assert.deepEqual(resumed.events.map(event=>event.sequence),[2,4]);
+ assert.equal(resumed.events[1].id,queued.linkedTurn.eventId);
+ assert.equal(resumed.nextAfter,4);
+ assert.equal(resumed.hasMore,true);
+ assert.equal(resumed.inactiveRoomMarkersOmitted,true);
+});
+test('an explicitly addressed Link answers or explains, and an offered event remains distinct from an acknowledgment',()=>{
+ const f=fixture();
+ const owner=f.room.messages[0];
+ owner.content='Group review. QA, verify the matching behavior.';
+ const turn=queueLinkedRoomTurn({...f,requestId:'addressed',transcript:owner.content,ownerMessageId:owner.id});
+ const event=f.connection.events.at(-1);
+ assert.equal(event.metadata.replyRequired,true);
+ assert.equal(event.metadata.silenceIsAcceptable,false);
+ assert.match(event.text,/This turn is addressed to you/);
+ assert.equal(recordLinkedRoomEventOffers([f.room],f.connection,{events:[event]}),true);
+ assert.ok(turn.linkedTurn.offeredAt);
+ assert.equal(turn.linkedTurn.acknowledgedAt,undefined);
+ assert.equal(recordLinkedRoomEventOffers([f.room],f.connection,{events:[event]}),false);
+ const body={roomId:f.room.id,eventId:event.id};
+ for(const answer of [{abstain:true},{text:'[NO_REPLY]'}]) {
+   assert.throws(()=>acceptLinkedRoomReply({...f,rooms:[f.room],body:{...body,...answer}}),{status:422});
+ }
+ const reply=acceptLinkedRoomReply({...f,rooms:[f.room],body:{...body,text:'I need the reference case to verify this.'}});
+ assert.equal(reply.message.content,'I need the reference case to verify this.');
+ const followUp=queueLinkedRoomTurn({...f,requestId:'later',transcript:owner.content,ownerMessageId:owner.id,followUpRound:true});
+ assert.equal(followUp.linkedTurn.replyRequired,undefined);
+ assert.equal(f.connection.events.at(-1).metadata.silenceIsAcceptable,true);
 });
 test('discussion decisions are stored separately and removed from signed room replies',()=>{
  const f=fixture();

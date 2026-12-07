@@ -103,7 +103,7 @@
       <p class="android-computers-copy">The computer’s TLS certificate must be trusted by Android. If the browser shows a certificate warning, stop and fix trust on the device; do not bypass it.</p>
       <form class="android-computers-form stack-form" novalidate>
         <label>Computer name<input name="computerName" maxlength="${labelLimit}" autocomplete="off" required></label>
-        <label>Computer HTTPS address<input name="computerAddress" type="url" inputmode="url" autocomplete="url" placeholder="https://pc.tailnet.ts.net/" required></label>
+        <label>Computer HTTPS address<input name="computerAddress" type="url" inputmode="url" autocomplete="url" placeholder="https://computer.example.com/" required></label>
         <button class="secondary-button" type="submit">Save computer</button>
       </form>
       <p class="android-computers-feedback" role="status" aria-live="polite"></p>

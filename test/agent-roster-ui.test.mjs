@@ -154,7 +154,7 @@ function roster(links) {
 test('a phone-created agent without a model is not labeled as iLands or ready', () => {
   const nodes = new Map();
   const $ = selector => {
-    if (!nodes.has(selector)) nodes.set(selector, { value: selector === '#agentSearch' ? '' : 'all', innerHTML: '', textContent: '', setAttribute() {}, closest: () => ({ setAttribute() {} }), classList: { toggle() {} } });
+    if (!nodes.has(selector)) nodes.set(selector, { value: selector === '#agentSearch' ? '' : 'all', innerHTML: '', textContent: '', setAttribute() {}, addEventListener() {}, closest: () => ({ setAttribute() {} }), classList: { toggle() {} } });
     return nodes.get(selector);
   };
   const context = {
@@ -163,7 +163,7 @@ test('a phone-created agent without a model is not labeled as iLands or ready', 
     $, document: { querySelector: $ }, modelInfo: () => undefined, avatarMarkup: () => '',
     agentListLabel: item => item.name, escapeHtml: String, statusLabel: () => 'Local ready', statusClass: () => ''
   };
-  const render = source.slice(source.indexOf('function renderAgents()'), source.indexOf('function updateAgentConnectionSummary()'));
+  const render = source.slice(source.indexOf('function renderAgents()'), source.indexOf('function updateAgentModelConnection()'));
   vm.runInNewContext(`${helpers}\n${render}\nrenderAgents();`, context);
   assert.match(nodes.get('#agentsList').innerHTML, /On this device/);
   assert.match(nodes.get('#agentsList').innerHTML, /Choose a model/);
@@ -179,7 +179,7 @@ test('a local agent with a disconnected provider needs attention', () => {
   assert.equal(result.health, 'attention');
 });
 
-test('a pooled agent is shown as assigned rather than verified ready across selectors', () => {
+test('a pooled agent is shown as assigned rather than verified ready in the shared status', () => {
   const context = { state: { data: { agentLinks: [] } }, window: {}, modelInfo: () => ({}),
     statusLabel: () => 'Local ready', statusClass: () => '' };
   vm.runInNewContext(`${helpers}\nthis.connection = agentRosterConnectionState;`, context);
@@ -187,11 +187,9 @@ test('a pooled agent is shown as assigned rather than verified ready across sele
   const profile = { id: 'pool-agent', transport: 'local-opencode', status: 'local_ready', codexPoolAccountId: 'pool-id' };
   assert.equal(context.connection(profile).label, 'Pool account assigned');
   assert.equal(context.connection(profile).health, 'waiting');
-  assert.equal(context.window.HexiGridViewRenderers.agentSelectionStanding(profile, []), 'Pool account assigned');
   context.window.HexiGridPoolStatus = () => 'reauth_required';
   assert.equal(context.connection(profile).label, 'Pool · sign-in needed');
   assert.equal(context.connection(profile).health, 'attention');
-  assert.equal(context.window.HexiGridViewRenderers.agentSelectionStanding(profile, []), 'Pool · sign-in needed');
   context.window.HexiGridPoolStatus = () => 'active';
   assert.equal(context.connection(profile).label, 'Pool · active');
   assert.equal(context.connection(profile).health, 'ready');
@@ -199,21 +197,21 @@ test('a pooled agent is shown as assigned rather than verified ready across sele
 
 test('agent roster identifies the newest authorized link without treating a revoked link as live', () => {
   const links = [
-    { id: 'old-revoked', agentId: 'exampleagent', authorizationStatus: 'revoked', connectedAt: '2026-09-23T10:00:00Z', status: 'revoked' },
-    { id: 'live-earlier', agentId: 'exampleagent', authorizationStatus: 'connected', connectedAt: '2026-09-23T11:00:00Z', heartbeat: { state: 'offline' } },
-    { id: 'live-later', agentId: 'exampleagent', authorizationStatus: 'connected', connectedAt: '2026-09-23T12:00:00Z', heartbeat: { state: 'online' } },
+    { id: 'old-revoked', agentId: 'serenity', authorizationStatus: 'revoked', connectedAt: '2026-09-23T10:00:00Z', status: 'revoked' },
+    { id: 'live-earlier', agentId: 'serenity', authorizationStatus: 'connected', connectedAt: '2026-09-23T11:00:00Z', heartbeat: { state: 'offline' } },
+    { id: 'live-later', agentId: 'serenity', authorizationStatus: 'connected', connectedAt: '2026-09-23T12:00:00Z', heartbeat: { state: 'online' } },
     { id: 'different-agent', agentId: 'other', authorizationStatus: 'connected', connectedAt: '2026-09-23T13:00:00Z' }
   ];
   const ui = roster(links);
-  assert.equal(ui.findLink({ id: 'exampleagent', transport: 'ilands-link' })?.id, 'live-later');
-  assert.equal(ui.presence(ui.findLink({ id: 'exampleagent', transport: 'ilands-link' })).label, 'Online');
+  assert.equal(ui.findLink({ id: 'serenity', transport: 'ilands-link' })?.id, 'live-later');
+  assert.equal(ui.presence(ui.findLink({ id: 'serenity', transport: 'ilands-link' })).label, 'Online');
   assert.equal(ui.findLink({ id: 'local', transport: 'local-opencode' }), null);
-  assert.equal(roster([links[0]]).findLink({ id: 'exampleagent', transport: 'ilands-link' }), null);
+  assert.equal(roster([links[0]]).findLink({ id: 'serenity', transport: 'ilands-link' }), null);
 });
 
 test('authorized but heartbeat-idle links preserve pairing in the roster', () => {
-  const ui = roster([{ id: 'link', agentId: 'exampleagent', authorizationStatus: 'connected', heartbeat: { state: 'offline' } }]);
-  assert.equal(ui.presence(ui.findLink({ id: 'exampleagent', transport: 'ilands-link' })).label, 'Paired · heartbeat idle');
+  const ui = roster([{ id: 'link', agentId: 'serenity', authorizationStatus: 'connected', heartbeat: { state: 'offline' } }]);
+  assert.equal(ui.presence(ui.findLink({ id: 'serenity', transport: 'ilands-link' })).label, 'Paired · heartbeat idle');
 });
 
 test('legacy link labels do not misidentify a provider-neutral agent as iLands', () => {
@@ -228,6 +226,7 @@ test('blank roster labels reflect saved connections', () => {
     { agentId: 'paired', authorizationStatus: 'connected' },
     { agentId: 'revoked', authorizationStatus: 'revoked' }
   ]);
+  assert.equal(ui.accountLabel({ transport: 'local-opencode', model: 'harness:opencode:openai/shared' }), 'Uses the installed OpenCode connection');
   const codex = { transport: 'local-opencode', codexPoolAccountId: 'pool-account', accountLabel: ' ' };
   assert.equal(ui.accountLabel(codex), 'Codex pool account assigned');
   assert.equal(ui.accountLabel({ ...codex, accountLabel: 'Studio profile' }), 'Studio profile');
@@ -264,14 +263,39 @@ test('overview connected metric counts live companion heartbeats, not stale auth
 
 test('overview excludes pooled profiles with expired or unreported account status', async () => {
   const nodes = new Map();
-  const context = { window: { HexiGridPoolStatus: id => ({ active:'active', expired:'reauth_required' })[id] || '' } };
-  vm.runInNewContext(rendererSource, context);
   const agents = ['active', 'expired', 'unknown'].map(id => ({ id, status:'local_ready', transport:'local-opencode', codexPoolAccountId:id }));
   const state = { data: { agents, rooms:[], activity:[], agentLinks:[], runnerProfiles:[], settings:{ sync:{enabled:false}, subagents:{enabled:false} } } };
+  const context = { state, window: { HexiGridPoolStatus: id => ({ active:'active', expired:'reauth_required' })[id] || '' } };
+  vm.runInNewContext(rendererSource, context);
+  const standings = vm.runInNewContext(`${helpers}\nagentRosterConnectionState`, context);
   context.window.HexiGridViewRenderers.renderOverview({ state,
     $: selector => { if (!nodes.has(selector)) nodes.set(selector, { closest: () => ({ setAttribute() {} }), classList: { toggle() {} } }); return nodes.get(selector); },
-    escapeHtml:String, timeAgo:() => '', workMode:() => null, approvalProfile:() => null, renderAgentCard:() => '' });
+    escapeHtml:String, timeAgo:() => '', workMode:() => null, approvalProfile:() => null, renderAgentCard:() => '', agentRosterConnectionState: standings });
   assert.equal(nodes.get('#metricConnected').textContent, '1');
+});
+
+test('the shared status distinguishes a synced account, model policy, and a host-only agent', () => {
+  const modelId = 'provider:grok-account:org/model:revision';
+  const provider = { id: 'grok-account', apiStyle: 'grok-oauth', hasKey: false };
+  const state = { data: { providers: [provider], agentLinks: [], bridge: { standaloneBrowser: true } } };
+  let allowed = true;
+  const context = { state, window: {}, modelInfo: () => provider.hasKey ? { id: modelId } : undefined,
+    modelAllowedByPreference: () => allowed, providerUsesAccountSignIn: item => item.apiStyle === 'grok-oauth' };
+  const status = vm.runInNewContext(`${helpers}\nagentRosterConnectionState`, context);
+  const agent = { id: 'qa', transport: 'browser', status: 'local_ready', model: modelId };
+  assert.equal(status(agent).label, 'Sign-in needed');
+  provider.hasKey = true;
+  assert.equal(status(agent).health, 'ready');
+  allowed = false;
+  assert.equal(status(agent).label, 'Unavailable under model policy');
+  assert.equal(status({ ...agent, transport: 'local-opencode', model: 'harness:codex:model:gpt-6-luna' }).label, 'Needs desktop');
+  const openCodeAgent = { ...agent, transport: 'local-opencode', model: 'harness:opencode:provider/model' };
+  assert.equal(status(openCodeAgent).label, 'Needs desktop');
+  state.data.bridge.standaloneBrowser = false;
+  provider.hasKey = false;
+  assert.equal(status(openCodeAgent).label, 'OpenCode model unavailable');
+  provider.hasKey = true;
+  assert.equal(status(openCodeAgent).label, 'Unavailable under model policy');
 });
 
 test('paired idle agents stay discoverable ahead of unlinked profiles without rewriting roster order', () => {

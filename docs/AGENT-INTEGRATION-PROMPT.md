@@ -1,6 +1,6 @@
 # Agent instructions
 
-Open **Help → Agent interface** to find the current workspace controls. The served manifest at `/api/agent-interface` describes the operations and authentication requirements available in that installation. Operators manage individual agent grants under **Connections → Agent connections**.
+Open **Configure → Agent interface** to find the current workspace controls. The served manifest at `/api/agent-interface` describes the operations and authentication requirements available in that installation. Operators manage individual grants under **Agents → Agent profiles → Permissions**.
 
 Use [the human setup guide](PLATFORM-SETUP.md) for visible buttons and
 [the existing-agent prompt](UNIVERSAL-AGENT-ONBOARDING-PROMPT.md) for pairing.
@@ -11,10 +11,10 @@ The live Link skill and agent interface describe the installed version's actions
 | Owner's request | Correct path |
 | --- | --- |
 | Connect the agent already used in iLands, Muse or another app | Existing-agent Link invitation; retain its provider and identity. |
-| Use installed Codex, Claude Code or OpenCode for replies inside HexiGrid | AI providers → Computer tool; require ready status and returned models. |
-| Run a model through Ollama, LM Studio or another local server | AI providers → Local model app; use the server's actual address and discovered models. |
-| Run a browser model | AI providers → This device; check WebGPU and the actual download/result. |
-| Use a cloud API | AI providers → API key; owner enters the key in its protected field. |
+| Use installed Codex, Claude Code or OpenCode for replies inside HexiGrid | Open its page under Connections → Models & providers, choose its computer tool, and check ready status and returned models. |
+| Run a model through Ollama, LM Studio or another local server | Connections → Local models. Use the server's actual address and discovered models. |
+| Run a browser model | Connections → Local models → On-device models. Check WebGPU and whether the model can load. |
+| Connect a provider account or cloud API | Open its page under Connections → Models & providers. Use account sign-in when offered. Enter API keys only in their protected fields. |
 | Bring a locally run agent to iLands | The separate official Runner/BYOA flow. This is not native iLander pairing. |
 | Import identity/memory data | Optional owner-selected agent-record or encrypted continuity flow; never a prerequisite for pairing. |
 
@@ -54,6 +54,11 @@ harmless Chat reply plus an Activity receipt. Do not recommend paid cloud by
 default or confuse a website subscription with API credit.
 
 ## Permissions
+
+For an agent in Chat, use the work mode assigned to that agent in that chat.
+The room message supplies the current mode and how to request a change. A mode
+change that adds capabilities takes effect after the owner selects it in Chat.
+Outside Chat, actions use the workspace mode.
 
 Work mode, approval profile, agent grants, connector, plugin and device scopes
 are checked together. **Full access** skips prompts inside existing scopes;

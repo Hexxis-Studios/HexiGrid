@@ -4,6 +4,26 @@ import vm from 'node:vm';
 import {readFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 
+test('only a current pending Link request exposes reply or cancellation controls', async () => {
+  const source = await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function linkedChatTurnPhase(');
+  const end = source.indexOf('function chatReplyFailureLabel(', start);
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(start, end), context);
+  const now = Date.now();
+  const turn = { status: 'queued', expiresAt: new Date(now + 1000).toISOString() };
+  assert.equal(context.linkedChatTurnPhase(turn, now), 'queued');
+  const acknowledged = { ...turn, acknowledgedAt: new Date(now).toISOString() };
+  assert.equal(context.linkedChatTurnPhase(acknowledged, now), 'acknowledged');
+  assert.equal(context.pendingLinkedChatTurn(acknowledged, now), true);
+  assert.equal(context.linkedChatTurnPhase(acknowledged, now + 1000), 'expired');
+  assert.equal(context.pendingLinkedChatTurn(acknowledged, now + 1000), false);
+  for (const status of ['completed', 'cancelled', 'abstained']) {
+    assert.equal(context.linkedChatTurnPhase({ ...acknowledged, status }, now), status);
+    assert.equal(context.pendingLinkedChatTurn({ ...acknowledged, status }, now), false);
+  }
+});
+
 test('browser-owned group turn continues after delivering a paired message without waiting for it',async()=>{
   const source=await readFile(new URL('../public/chat-ui.js',import.meta.url),'utf8');
   const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,{value:'',focus(){}});return nodes.get(id);};

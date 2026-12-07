@@ -87,7 +87,7 @@ test('shared pool status is cached, refreshed, and cleared on failure', async ()
   const code = source.match(/^const codexRefreshMs = .*;$/m)[0] + source.slice(source.indexOf('let modelPoolVersion'), source.indexOf('async function refreshModelPool'));
   let calls = 0, fail = false;
   const page = vm.createContext({ state: { data: { agents: [{ codexPoolAccountId: 'pool-1' }] }, activeView: 'agents' }, document: { hidden: false, addEventListener() {} },
-    window: { addEventListener() {}, dispatchEvent() {} }, CustomEvent: class {}, clearTimeout() {}, setTimeout() { return 1; },
+    codexRoot: { getClientRects: () => [] }, window: { addEventListener() {}, dispatchEvent() {} }, CustomEvent: class {}, clearTimeout() {}, setTimeout() { return 1; },
     api: async () => { calls++; if (fail) throw Error('offline'); return { pool: { accounts: [{ id: 'pool-1', status: 'reauth_required' }] } }; } });
   vm.runInContext(code, page);
   await page.refreshSharedPoolStatuses();
@@ -132,7 +132,7 @@ test('removing a pooled profile releases its account for another profile and pre
   const replacement = { id: 'qa-replacement', name: 'QA replacement profile by Codex', transport: 'local-opencode', model: 'codex', harness: 'codex', modelReasoningEffort: 'low' };
   const messages = [{ agentId: removed.id, content: 'Existing QA chat history' }];
   const room = { agentIds: [removed.id, replacement.id], messages };
-  const serverState = { agents: [removed, replacement], rooms: [room], agentLinks: [], memories: [] };
+  const serverState = { agents: [removed, replacement], rooms: [room], agentLinks: [], memories: [], tasks: [], settings: { workMode: 'research' } };
   const state = { data: structuredClone(serverState) };
   const model = { id: 'codex', harnessId: 'codex', remoteModel: 'qa-model', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] };
   const allowedModel = id => id === model.id ? model : id === 'claude' ? { id: 'claude', harnessId: 'claude-code' } : undefined;
@@ -154,11 +154,13 @@ test('removing a pooled profile releases its account for another profile and pre
   const server = vm.createContext({
     state: serverState, modelPool, allowedModel, removingCodexPoolAccounts: new Set(), codexPoolRemovalEpoch: new Map(),
     readBody: async request => request.body,
+    isHostRequest: () => true, authenticatedMemoryOwner: () => 'qa-owner',
     findAgent: id => serverState.agents.find(item => item.id === id),
     cleanString: value => String(value || '').trim(),
     resolveAgentReasoningEffort: (id, effort) => id === 'claude' ? '' : effort === 'low' ? effort : null,
     json: (_res, status, body) => ({ status, body }),
     connectorPolicy: (_capability, _risk, approved) => approved ? null : { approvalRequired: true },
+    ownerPolicy: (_capability, _risk, approved) => approved ? null : { approvalRequired: true },
     now: () => '2026-11-25T00:00:00Z', publicAgent: structuredClone,
     addActivity() {}, addReceipt() {}, revokeInactiveRoomApprovals() {},
     saveState: createStateSaveQueue({ getState: () => serverState, store }),
@@ -198,6 +200,7 @@ test('removing a pooled profile releases its account for another profile and pre
   const signInStart = providerSource.indexOf('  button.disabled = true;', assignmentStart);
   vm.runInContext(providerSource.slice(assignmentStart, signInStart) + '\n});', page);
   vm.runInContext(agentSource.slice(agentSource.indexOf('async function removeAgentById'), agentSource.indexOf('async function deleteAgent')), page);
+  vm.runInContext(callSource.slice(callSource.indexOf('  function callLinks('), callSource.indexOf('  function nameForLink(')), page);
   vm.runInContext(callSource.slice(callSource.indexOf('  function directCallReadiness('), callSource.indexOf('  async function startDirectCall(')), page);
 
   assert.match(page.codexAssignment(account), /QA pooled profile by Codex/);
@@ -298,12 +301,12 @@ test('account selector identifies loading instead of claiming direct CLI', async
   assert.equal(selector.disabled, false);
 });
 
-test('Codex thinking selector excludes values the server cannot save', async () => {
+test('the profile thinking selector uses reported choices and clears a cloud override', async () => {
   const source = await readFile(new URL('../public/agent-ui.js', import.meta.url), 'utf8');
   const nodes = { '#agentModelReasoningField': {}, '#agentModelReasoningEffort': { dataset: {} },
     '#agentModel': { value: 'codex' }, '#agentModelReasoningHelp': {} };
   const page = vm.createContext({ $: key => nodes[key], escapeHtml: String,
-    modelInfo: id => ({ id, harnessId: 'codex', supportedReasoningEfforts: [
+    modelInfo: id => id === 'connected-cloud' ? { id, providerId: 'account', supportedReasoningEfforts: ['low', 'high'] } : ({ id, harnessId: 'codex', supportedReasoningEfforts: [
       { reasoningEffort: 'future' }, { reasoningEffort: 'high' }, { reasoningEffort: 'low' }
     ] }) });
   const order = source.match(/^const CODEX_REASONING_EFFORT_ORDER = .*;$/m)[0];
@@ -319,6 +322,15 @@ test('Codex thinking selector excludes values the server cannot save', async () 
   nodes['#agentModel'].value = 'codex';
   page.updateAgentModelReasoning(null, { preserveCurrent: true });
   assert.equal(nodes['#agentModelReasoningEffort'].value, 'high');
+  nodes['#agentModel'].value = 'connected-cloud';
+  const profile = { model: 'connected-cloud', modelReasoningEffort: 'high' };
+  page.updateAgentModelReasoning(profile);
+  assert.equal(nodes['#agentModelReasoningEffort'].value, 'high');
+  assert.match(nodes['#agentModelReasoningEffort'].innerHTML, /Provider default/);
+  assert.doesNotMatch(nodes['#agentModelReasoningEffort'].innerHTML, /medium/);
+  vm.runInContext("agentReasoningDrafts.set('connected-cloud', '')", page);
+  page.updateAgentModelReasoning(profile, { preserveCurrent: true });
+  assert.equal(nodes['#agentModelReasoningEffort'].value, '');
 });
 
 test('plan allowance rows and automatic ranking use actual quota and credits', async () => {
@@ -330,6 +342,7 @@ test('plan allowance rows and automatic ranking use actual quota and credits', a
     codexPlans: { pro: 'Pro', business: 'Business', enterprise: 'Enterprise', education: 'Education', go: 'Go', plus: 'Plus', free: 'Free', free_workspace: 'Free workspace', guest: 'Guest', other: 'Other plans' },
     state: { data: { agents: [] } },
     codexSelectedAccountId: '',
+    codexSelectedWorkspaceRef: '',
     escapeHtml: String,
   });
   const code = source.slice(source.indexOf('function codexPlanGroup'), source.indexOf("codexRoot.addEventListener('click', async event => {\n  const button = event.target.closest('[data-codex-signin]"));
@@ -352,7 +365,7 @@ test('plan allowance rows and automatic ranking use actual quota and credits', a
     for (const label of absent) assert.ok(!html.includes(label));
   }
   const [multi] = publicPoolAccounts({ accounts: [{ accountId: 'multi', status: 'active', planType: 'plus', usage: { secondaryRemainingPercent: 14 }, windowMinutesSecondary: 10080 }] });
-  multi.workspaceInfo = { status: 'checked', workspaces: [
+  multi.workspaceInfo = { status: 'checked', routingSupported: true, workspaces: [
     { name: 'Personal', reference: 'a'.repeat(64), plan: 'plus', selected: true, available: true, usage: { plan: 'plus', secondary: { remaining: 14, minutes: 10080 }, credits: {} } },
     { name: 'Team', reference: 'b'.repeat(64), plan: 'team', selected: false, available: true, usage: { plan: 'team', secondary: { remaining: 100, minutes: 10080 }, credits: {} } },
   ] };
@@ -367,7 +380,7 @@ test('plan allowance rows and automatic ranking use actual quota and credits', a
   assert.equal(page.codexPlanGroup(multi), 'business', 'a Business-selected slot belongs in Business');
   multi.workspaceInfo.workspaces[1].usage.plan = 'plus';
   assert.equal(page.codexPlanGroup(multi), 'business', 'a Plus-level allowance does not turn a Business membership into Plus');
-  assert.match(page.codexAccountRow(multi), /Team \(Business\) · Weekly.*100%/, 'the membership label and live allowance are both preserved');
+  assert.match(page.codexAccountRow(multi), /Team · Pool default[\s\S]*Weekly.*100%/, 'the membership label and live allowance are both preserved');
   assert.match(page.codexAccountCard(multi), /Business/);
   multi.workspaceInfo.workspaces[0].selected = true;
   multi.workspaceInfo.workspaces[1].selected = false;
@@ -375,10 +388,27 @@ test('plan allowance rows and automatic ranking use actual quota and credits', a
   assert.match(page.codexAccountRow(multi), /Pool account · multi · Personal/);
   assert.match(page.codexAccountRow(multi, true), /Pool account · multi · Personal · multi/);
   assert.equal(page.codexPlanDisplay(multi), 'Plus');
-  assert.match(page.codexAccountRow(multi), /Personal \(Plus\) · Weekly.*14%/);
-  assert.match(page.codexAccountRow(multi), /Team \(Business\) · Weekly.*100%/);
-  assert.match(page.codexAccountCard(multi), /Used by pool/);
-  assert.match(page.codexAccountCard(multi), /Not selected in pool/);
+  const [personal, business] = multi.workspaceInfo.workspaces;
+  const plans = Array.from(page.codexPlanRows([multi]), ({ plan }) => plan);
+  assert.deepEqual(plans, ['business', 'plus']);
+  assert.match(page.codexAccountRow(multi), /Personal · Pool default[\s\S]*Weekly.*14%/);
+  assert.doesNotMatch(page.codexAccountRow(multi), /100%|Business workspace agent/);
+  assert.match(page.codexAccountRow(multi, false, business), /Team[\s\S]*Weekly.*100%[\s\S]*Business workspace agent/);
+  assert.doesNotMatch(page.codexAccountRow(multi, false, business), /Pool default|14%|Default workspace agent/);
+  assert.match(page.codexAccountCard(multi, false, business), /data-codex-workspace="b{64}">Assign agent to Team</);
+  assert.match(page.codexAccountCard(multi), /Pool default/);
+  assert.match(page.codexAccountCard(multi), /Selectable for agents/);
+  personal.usage.secondary.remaining = 0;
+  personal.usage.credits = { balance: 100 };
+  assert.equal(page.codexAccountCapacity(multi, business).quota, 100);
+  assert.equal(page.codexAccountCapacity(multi, business).credits, -1, 'readiness only uses capacity from the same workspace');
+  personal.usage.credits = {};
+  multi.workspaceInfo.routingSupported = false;
+  assert.equal(page.codexPlanRows([multi]).length, 1, 'an allowance-only workspace has no separate assignable row');
+  multi.workspaceInfo.routingSupported = true;
+  multi.status = 'quota_exceeded';
+  assert.equal(page.codexAccountCapacity(multi, business).ready, false, 'a workspace allowance cannot override a pool-level denial');
+  multi.status = 'active';
   const workspaceDetails = page.codexWorkspaceDetails(multi);
   assert.match(workspaceDetails, /<strong>Personal<\/strong>/);
   assert.match(workspaceDetails, /<strong>Team<\/strong>/);
@@ -386,7 +416,7 @@ test('plan allowance rows and automatic ranking use actual quota and credits', a
   assert.match(workspaceDetails, /Assigned agents: Business workspace agent/);
   assert.doesNotMatch(workspaceDetails, /Different account agent|b{64}/, 'the UI shows profile assignments without exposing workspace references');
   multi.workspaceInfo.workspaces[1].usage = null;
-  assert.match(page.codexAccountRow(multi), /Team \(Business\) · Unreported/);
+  assert.match(page.codexAccountRow(multi, false, business), /Team[\s\S]*Unreported/);
   multi.workspaceInfo.workspaces[0].usage = null;
   assert.equal(page.codexQuotaEntries(multi).length, 0, 'an unavailable live workspace must not display an old saved allowance as fresh');
   const [expired] = publicPoolAccounts({ accounts: [{ accountId: 'expired', status: 'reauth_required', planType: 'free',
@@ -427,11 +457,12 @@ test('plan allowance rows and automatic ranking use actual quota and credits', a
     { accountId: 'larger-balance', status: 'active', usage: { monthlyRemainingPercent: 0 }, creditsBalance: 200 },
   ];
   const accounts = publicPoolAccounts({ accounts: inputs });
-  const ordered = Array.from(page.orderCodexAccounts(accounts), account => account.id);
+  const ordered = Array.from(page.codexPlanRows(accounts), row => row.account.id);
   assert.deepEqual(ordered, ['higher-quota', 'smaller-window', 'unlimited', 'larger-balance', 'funded', 'dry', 'unknown', 'blocked']);
   assert.ok(accounts.every((account, index) => account.id === inputs[index].accountId));
   assert.match(page.codexAccountRow(accounts[5]), /Ready/);
   assert.match(page.codexAccountRow(accounts[2]), /Usage limit reached/);
+  assert.match(page.codexAccountRow(accounts[0]), /Usage limit reached/, 'zero reported quota and credits have a visible reason');
   const [featureOnly] = publicPoolAccounts({ accounts: [{ accountId: 'feature-only', status: 'active',
     additionalQuotas: [{ displayLabel: 'Specific model', primaryWindow: { usedPercent: 0, resetAt: Math.floor(Date.now() / 1000) + 3600 } }] }] });
   assert.equal(page.codexAccountCapacity(featureOnly).ready, false, 'a model-specific allowance alone cannot establish general readiness');

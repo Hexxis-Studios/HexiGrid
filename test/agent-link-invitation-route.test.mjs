@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
-import { acceptAgentLinkInvite, createAgentLinkInvite } from '../lib/agent-link.mjs';
+import { acceptAgentLinkInvite, createAgentLinkInvite, PROFILE_RETURN_PURPOSE } from '../lib/agent-link.mjs';
 
 const source = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
 const start = source.indexOf("  if (method === 'POST' && pathname === '/api/agent-links/invites')");
@@ -20,7 +20,7 @@ function fixture({ existingTarget = true } = {}) {
     authStatus: () => ({ configured: true, sessionId }),
     readBody: async req => req.body, cleanString: String,
     findAgent: id => state.agents.find(item => item.id === id),
-    connectorPolicy: () => denial,
+    ownerPolicy: () => denial, PROFILE_RETURN_PURPOSE,
     tailnetLink: { async inspect() { reached.resolve(); await release.promise; return { running: true, url: 'https://qa.example.ts.net' }; } },
     createAgentLinkInvite, addReceipt: data => receipts.push(data), saveState: async () => { saves++; },
     json: (_response, status, body) => ({ status, body })
@@ -42,6 +42,9 @@ test('a replacement invite stays bound to the existing profile and its current g
   assert.deepEqual(response.body.invite.requestedCapabilities, ['messages']);
   assert.equal(response.body.invite.selfManagementEnabled, true);
   assert.equal(new URL(response.body.invitationUrl).origin, 'https://qa.example.ts.net');
+  assert.match(response.body.agentPrompt, /Reply with the sign-in link and device name, then end your turn.*same Tailscale account as my PC/);
+  assert.match(response.body.agentPrompt, /Once you’re on my tailnet, check that you can reach my HexiGrid address\. Then use the same invitation below\./);
+  assert.match(response.body.agentPrompt, /Follow CONNECT\.md.*storage-check and pair/);
   assert.equal(f.receipts[0].agentId, f.target.id);
 });
 

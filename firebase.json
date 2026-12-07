@@ -1,4 +1,5 @@
 {
+  "firestore": { "rules": "firestore.rules" },
   "auth": {
     "authorizedDomains": [
       "localhost",

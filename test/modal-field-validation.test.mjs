@@ -3,6 +3,31 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 
+test('the confirmation dialog can take input above Android onboarding', async () => {
+  const [app, connectivity] = await Promise.all(['app.js', 'pwa-connection.js'].map(file => readFile(new URL(`../public/${file}`, import.meta.url), 'utf8')));
+  const nodes = {
+    '#onboarding': { inert: false, classList: { contains: () => false } },
+    '#hexigridModal': { inert: false }, '#offlineState': { inert: false }, '#workspace': { inert: false },
+  };
+  const window = {};
+  const document = { body: { children: Object.values(nodes), classList: { contains: () => false } } };
+  const context = vm.createContext({ document, window, scope: window, $: selector => nodes[selector] });
+  vm.runInContext(connectivity.slice(connectivity.indexOf('  const inertByElement'), connectivity.indexOf('  function ensurePanel')), context);
+  vm.runInContext(app.slice(app.indexOf('function setOnboardingModalScope()'), app.indexOf('function setOnboardingVisible(')), context);
+
+  context.setOnboardingModalScope();
+  const onboarding = nodes['#onboarding'];
+  const confirmation = nodes['#hexigridModal'];
+  assert.equal(nodes['#workspace'].inert, true);
+  assert.equal(onboarding.inert, false);
+  window.HexiGridInertScopes.set('confirm-modal', true, confirmation);
+  assert.equal(confirmation.inert, false);
+  assert.equal(onboarding.inert, true);
+  window.HexiGridInertScopes.set('confirm-modal', false);
+  assert.equal(onboarding.inert, false);
+  assert.equal(nodes['#workspace'].inert, true);
+});
+
 test('modal keeps short passphrases open and clears its error after correction', async () => {
   const source = await readFile(new URL('../public/view-renderers.js', import.meta.url), 'utf8');
   const nodes = new Map();
@@ -62,7 +87,14 @@ test('confirmation modal contains focus and restores the page when cancelled', a
     addEventListener: (type, callback) => listeners.set(type, callback),
     removeEventListener: (type, callback) => { if (listeners.get(type) === callback) listeners.delete(type); }
   };
-  const context = vm.createContext({ document, window: {} });
+  const backEvents = new Map();
+  const native = [];
+  const window = {
+    Capacitor: { Plugins: { HexiNavigation: { async setModalOpen({ open }) { native.push(open); } } } },
+    addEventListener: (type, listener) => backEvents.set(type, listener),
+    removeEventListener: (type, listener) => { if (backEvents.get(type) === listener) backEvents.delete(type); },
+  };
+  const context = vm.createContext({ document, window });
   vm.runInContext(source.slice(start, end), context);
   const request = context.window.HexiGridModal.create();
   const pending = request({ title: 'Confirm' });
@@ -95,6 +127,17 @@ test('confirmation modal contains focus and restores the page when cancelled', a
   assert.equal(alreadyInert.inert, true);
   assert.equal(document.activeElement, opener, 'closing returns focus to the control that opened the dialog');
   assert.equal(listeners.has('keydown'), false);
+  assert.deepEqual(native, [true, false]);
+
+  bodyClasses.add('overlay-open');
+  const backPending = request({ title: 'Discard unsaved edits?', message: 'Cancel keeps the draft.' });
+  assert.match(root.innerHTML, /aria-describedby="confirmModalMessage"/);
+  backEvents.get('hexigrid:android-close-modal')();
+  assert.equal(await backPending, null, 'Android Back only cancels the open modal');
+  assert.equal(document.activeElement, opener);
+  assert.equal(bodyClasses.contains('overlay-open'), true, 'closing a nested confirmation preserves the underlying overlay');
+  assert.deepEqual(native, [true, false, true, false]);
+  assert.equal(backEvents.has('hexigrid:android-close-modal'), false);
 
   const menuSummary = node();
   opener.closest = selector => selector === 'details:not([open])' ? { querySelector: () => menuSummary } : null;

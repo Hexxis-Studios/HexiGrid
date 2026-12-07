@@ -1,6 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { detectHumanVerificationChallenge, evaluatePolicy } from "../lib/policy.mjs";
+import { detectHumanVerificationChallenge, evaluatePolicy, WORK_MODES } from "../lib/policy.mjs";
+import { initializeChatWorkModes } from "../public/chat-work-mode.mjs";
+
+test('legacy workspace Research does not set an individual chat mode', () => {
+  const workspace = { settings: { workMode: 'research' }, rooms: [{}, { workMode: 'plan' }, { defaultWorkMode: 'build' }] };
+  initializeChatWorkModes(workspace);
+  assert.deepEqual(workspace.rooms.map(room => room.workMode), ['converse', 'plan', 'build']);
+});
+
+test('owner mode never blocks direct actions and preserves approval and capability checks', () => {
+  for (const workMode of Object.keys(WORK_MODES)) {
+    const action = { ownerAction: true, workMode, capability: 'write_workspace' };
+    assert.equal(evaluatePolicy({ ...action, approvalPolicy: 'review', risk: 'medium' }).decision, 'allow');
+    assert.equal(evaluatePolicy({ ...action, approvalPolicy: 'review', risk: 'high' }).decision, 'ask');
+    assert.equal(evaluatePolicy({ ...action, approvalPolicy: 'ask', risk: 'low' }).decision, 'ask');
+    assert.equal(evaluatePolicy({ ...action, approvalPolicy: 'full', humanVerification: true }).decision, 'ask');
+    assert.equal(evaluatePolicy({ ...action, approvalPolicy: 'full', capability: 'unknown' }).decision, 'deny');
+  }
+});
 
 test('scheduling follows mode and approval policy', () => {
   for (const workMode of ['build', 'goal', 'watch']) {

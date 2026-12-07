@@ -69,6 +69,12 @@
 
   function stopVision() { clearInterval(visionTimer); visionTimer = 0; window.HexiGridLiveCall?.updatePrivacy?.(false); }
 
+  function stopVisualSharing() {
+    const vision = document.querySelector('#realtimeVision');
+    if (vision) vision.checked = false;
+    stopVision();
+  }
+
   function sendVisualFrame() {
     const channel = activeCall?.connected ? activeCall.channel : null;
     if (!document.querySelector('#realtimeVision')?.checked || channel?.readyState !== 'open') return;
@@ -150,9 +156,8 @@
   }
 
   function stop(message = 'Realtime call ended.', error = false) {
-    stopVision(); visualFramesSent = 0;
+    stopVisualSharing(); visualFramesSent = 0;
     const call = activeCall; activeCall = null;
-    const vision = document.querySelector('#realtimeVision'); if (vision) vision.checked = false;
     call?.controller.abort();
     const channel = call?.channel;
     try { if (channel?.readyState === 'open') { channel.send(JSON.stringify({ type: 'response.cancel' })); channel.send(JSON.stringify({ type: 'output_audio_buffer.clear' })); } } catch { /* peer may already be closed */ }
@@ -194,6 +199,6 @@
   });
   window.addEventListener('hexigrid:rendered', () => { mount(); render(); });
   window.addEventListener('beforeunload', () => stop(''));
-  window.HexiGridRealtime = Object.freeze({ render, stop, startFromChat });
+  window.HexiGridRealtime = Object.freeze({ render, stop, stopVisualSharing, startFromChat });
   setTimeout(mount, 0);
 })();

@@ -56,7 +56,7 @@ test('confirmed profile removal revokes only its exact Links, with no changes on
     return { status: response.status, body: await response.json() };
   }
   async function pair(name, externalId = name) {
-    const invited = await call('/api/agent-links/invites', 'POST', { capabilities: ['messages'] });
+    const invited = await call('/api/agent-links/invites', 'POST', { capabilities: ['messages'], approved: true });
     assert.equal(invited.status, 201, JSON.stringify(invited.body));
     const secret = new URLSearchParams(new URL(invited.body.invitationUrl).hash.slice(1)).get('secret');
     const paired = await call('/agent-link/v1/pair', 'POST', { inviteId: invited.body.invite.id, secret,
@@ -68,6 +68,13 @@ test('confirmed profile removal revokes only its exact Links, with no changes on
   assert.equal((await call('/api/auth/setup', 'POST', { password: 'public-disposable-QA-fixture-only' })).status, 200);
   const settings = values => call('/api/settings', 'PATCH', values);
   assert.equal((await settings({ workMode: 'setup', approvalPolicy: 'full', setupAcknowledged: true })).status, 200);
+  const localProfile = await call('/api/agents', 'POST', { name: 'QA local removal by Codex' });
+  assert.equal(localProfile.status, 201);
+  const localRoute = `/api/agents/${localProfile.body.agent.id}`;
+  assert.equal((await settings({ workMode: 'plan', approvalPolicy: 'ask' })).status, 200);
+  assert.equal((await call(localRoute, 'DELETE', {})).status, 409);
+  assert.equal((await call(localRoute, 'DELETE', { approved: true })).status, 200, 'agent mode does not block the authenticated owner');
+  assert.equal((await settings({ workMode: 'setup', approvalPolicy: 'full' })).status, 200);
   const target = await pair('Removal QA'), other = await pair('Keep QA');
   const route = `/api/agents/${target.agent.id}`;
   const confirmed = { revokeLinkIds: [target.connection.id], approved: true };
@@ -89,13 +96,11 @@ test('confirmed profile removal revokes only its exact Links, with no changes on
   await settings({ approvalPolicy: 'ask' });
   const unapproved = await call(route, 'DELETE', { revokeLinkIds: [target.connection.id] });
   assert.equal(unapproved.status, 409); assert.equal(unapproved.body.approvalRequired, true);
-  await settings({ workMode: 'plan' });
-  assert.equal((await call(route, 'DELETE', confirmed)).status, 403, 'confirmation cannot override read-only mode');
-  await settings({ workMode: 'setup', approvalPolicy: 'full' });
   await assertIntact();
   const room = await call('/api/rooms', 'POST', { name: 'Disposable removal room' });
   assert.equal(room.status, 201);
   await call(`/api/rooms/${room.body.room.id}`, 'PATCH', { agentIds: [target.agent.id, other.agent.id] });
+  await settings({ workMode: 'plan' });
   const removed = await call(route, 'DELETE', confirmed);
   assert.equal(removed.status, 200);
   assert.equal(removed.body.connections.length, 1);

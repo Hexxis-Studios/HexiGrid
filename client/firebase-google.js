@@ -1,13 +1,16 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp } from '@firebase/app';
+import { createDriveAgentProfileStore, downloadDriveWorkspaceFile } from '../lib/drive-agent-profiles.mjs';
+import { createAndroidGoogleAccount } from './android-google-account.mjs';
 import {
   GoogleAuthProvider,
   browserLocalPersistence,
+  inMemoryPersistence,
   getAuth,
   onAuthStateChanged,
   setPersistence,
   signInWithPopup,
   signOut,
-} from 'firebase/auth';
+} from '@firebase/auth';
 
 const app = initializeApp({
   projectId: 'hexigrid',
@@ -19,6 +22,7 @@ const app = initializeApp({
 });
 
 const auth = getAuth(app);
+const authPersistence = window.hexigridGuest ? inMemoryPersistence : browserLocalPersistence;
 const provider = new GoogleAuthProvider();
 provider.setCustomParameters({ prompt: 'select_account' });
 const driveProvider = new GoogleAuthProvider();
@@ -45,7 +49,7 @@ function account(result) {
 }
 
 async function prepare() {
-  await setPersistence(auth, browserLocalPersistence);
+  await setPersistence(auth, authPersistence);
   await auth.authStateReady();
   return account(null);
 }
@@ -53,7 +57,7 @@ async function prepare() {
 async function connect({ force = false, openWorkspace = false } = {}) {
   if (connectionPromise) return connectionPromise;
   connectionPromise = (async () => {
-    await setPersistence(auth, browserLocalPersistence);
+    await setPersistence(auth, authPersistence);
     if (auth.currentUser && !force) return account(null);
     const result = await signInWithPopup(auth, openWorkspace ? driveProvider : provider);
     const selected = account(result);
@@ -92,7 +96,7 @@ async function requireDriveToken() {
   try { return await driveConnectionPromise; } finally { driveConnectionPromise = null; }
 }
 
-async function driveRequest(url, options = {}, expectedUid = '') {
+async function driveRequest(url, options = {}, expectedUid = '', allowedStatuses = []) {
   if (expectedUid && (auth.currentUser?.uid !== expectedUid || driveAccountUid !== expectedUid || !driveToken)) {
     throw new Error('Google Drive access is unavailable for this sign-in. You can open the local workspace and try again in Backup settings.');
   }
@@ -103,7 +107,7 @@ async function driveRequest(url, options = {}, expectedUid = '') {
     redirect: 'error',
     referrerPolicy: 'no-referrer',
   });
-  if (!response.ok) {
+  if (!response.ok && !allowedStatuses.includes(response.status)) {
     if (response.status === 401) driveToken = '';
     throw new Error('Google Drive could not complete that backup action. Reconnect Google and try again.');
   }
@@ -111,7 +115,16 @@ async function driveRequest(url, options = {}, expectedUid = '') {
   return response;
 }
 
-async function listBackups({ uid = '' } = {}) {
+async function openAgentProfileDrive({ uid, interactive = false, managed = false } = {}) {
+  if (!uid || auth.currentUser?.uid !== uid) throw new Error('Sign in with the Google account linked to agent sync.');
+  if (interactive) await requireDriveToken();
+  if (auth.currentUser?.uid !== uid || driveAccountUid !== uid || !driveToken) {
+    throw new Error('Google Drive authorization is required for agent sync.');
+  }
+  return createDriveAgentProfileStore((url, options, allowedStatuses) => driveRequest(url, options, uid, allowedStatuses), { managed });
+}
+
+async function listBackups({ uid = '' } = {}, request = driveRequest) {
   const params = new URLSearchParams({
     spaces: 'appDataFolder',
     q: "name contains 'hexigrid-backup-' and trashed = false",
@@ -119,23 +132,22 @@ async function listBackups({ uid = '' } = {}) {
     pageSize: '10',
     fields: 'files(id,name,modifiedTime,size)',
   });
-  return (await (await driveRequest(`https://www.googleapis.com/drive/v3/files?${params}`, {}, uid)).json()).files || [];
+  return (await (await request(`https://www.googleapis.com/drive/v3/files?${params}`, {}, uid)).json()).files || [];
 }
 
-async function uploadBackup(envelope) {
+async function uploadBackup(envelope, request = driveRequest) {
   const boundary = `hexigrid-${crypto.randomUUID()}`;
   const name = `hexigrid-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
   const metadata = JSON.stringify({ name, mimeType: 'application/json', parents: ['appDataFolder'] });
   const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(envelope)}\r\n--${boundary}--\r\n`;
-  const created = await (await driveRequest('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,size', { method: 'POST', headers: { 'content-type': `multipart/related; boundary=${boundary}` }, body })).json();
-  const history = await listBackups();
-  await Promise.all(history.slice(10).map((file) => driveRequest(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}`, { method: 'DELETE' }).catch(() => null)));
+  const created = await (await request('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,size', { method: 'POST', headers: { 'content-type': `multipart/related; boundary=${boundary}` }, body })).json();
+  const history = await listBackups({}, request);
+  await Promise.all(history.slice(10).map((file) => request(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}`, { method: 'DELETE' }).catch(() => null)));
   return created;
 }
 
-async function downloadBackup(fileId, { uid = '' } = {}) {
-  if (!/^[A-Za-z0-9_-]{8,200}$/.test(String(fileId || ''))) throw new Error('That Google backup identifier is invalid.');
-  return (await driveRequest(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {}, uid)).json();
+async function downloadBackup(fileId, { uid = '', onProgress } = {}, request = driveRequest) {
+  return downloadDriveWorkspaceFile((url, options) => request(url, options, uid), fileId, { onProgress });
 }
 
 function encodeMail(value) {
@@ -158,7 +170,7 @@ async function gmailRequest(path, options = {}) {
 }
 
 async function connectMail() {
-  await setPersistence(auth, browserLocalPersistence);
+  await setPersistence(auth, authPersistence);
   const result = await signInWithPopup(auth, mailProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
   mailToken = credential?.accessToken || '';
@@ -186,7 +198,7 @@ async function listAgentEmails(from, after = 0) {
   return messages.map((message) => ({ id: message.id, receivedAt: Number(message.internalDate || 0), text: plainPart(message.payload).trim().slice(0, 50000) })).filter((message) => message.receivedAt > Number(after) && message.text).sort((a, b) => a.receivedAt - b.receivedAt);
 }
 
-window.HexiGridGoogle = Object.freeze({
+const browserGoogle = Object.freeze({
   prepare,
   connect,
   idToken,
@@ -196,8 +208,29 @@ window.HexiGridGoogle = Object.freeze({
   listBackups,
   uploadBackup,
   downloadBackup,
+  openAgentProfileDrive,
   sendAgentEmail,
   listAgentEmails,
   connectMail,
   mailConnected: () => Boolean(mailToken),
 });
+const capacitor = window.Capacitor;
+if (capacitor?.getPlatform?.() === 'android') {
+  const android = createAndroidGoogleAccount(capacitor.Plugins?.HexiGoogleAccount || capacitor.registerPlugin?.('HexiGoogleAccount'), fetch, async (url, options) => {
+    const native = window.HexiGridAndroidProviderHttp;
+    if (!native) return fetch(url, options);
+    try { return await native.fetch(url, { ...options, driveRange: true }); }
+    catch (error) { throw new TypeError('The native Drive connection was interrupted.', { cause: error }); }
+  });
+  const backupRequest = async (uid = android.current()?.uid, interactive = true) => {
+    const request = await android.openDriveRequest({ uid, interactive });
+    return (url, options) => request(url, options);
+  };
+  window.HexiGridGoogle = Object.freeze({
+    ...browserGoogle, ...android,
+    listBackups: async options => listBackups(options, await backupRequest(options?.uid)),
+    uploadBackup: async envelope => uploadBackup(envelope, await backupRequest()),
+    downloadBackup: async (fileId, options) => downloadDriveWorkspaceFile(await backupRequest(options?.uid, options?.interactive), fileId, { useRanges: true, onProgress: options?.onProgress }),
+    disconnect: async () => { await Promise.all([browserGoogle.disconnect(), android.disconnect()]); },
+  });
+} else window.HexiGridGoogle = browserGoogle;

@@ -68,6 +68,132 @@ test('every headless workbench grant is available in the shared agent profile ed
   for (const grant of workbenchGrants) assert.ok(profileGrants.has(grant), `missing profile toggle for ${grant}`);
 });
 
+test('Android profile permissions show the supported capabilities on each active Link', () => {
+  const start = source.indexOf('function renderPhoneLinkPermissions(');
+  const end = source.indexOf('function syncProfilePermissionGroups(', start);
+  const root = { innerHTML: '' };
+  const fixtures = [
+    { id: 'phone-link', agentId: 'phone-agent', identity: { name: 'Phone example' }, authorizationStatus: 'connected', capabilities: ['status'] },
+    { id: 'retired', agentId: 'phone-agent', authorizationStatus: 'revoked', capabilities: ['messages'] },
+    { id: 'other-link', agentId: 'other-agent', authorizationStatus: 'connected', capabilities: ['messages'] },
+  ];
+  const context = vm.createContext({ root, fixtures, escapeHtml: String });
+  vm.runInContext(source.slice(start, end) + "\nrenderPhoneLinkPermissions(root, 'phone-agent', fixtures);", context);
+  assert.match(root.innerHTML, /Phone example/);
+  assert.match(root.innerHTML, /value="status" checked/);
+  assert.doesNotMatch(root.innerHTML, /value="messages" checked|desktop-view|data-phone-link-permissions="(?:retired|other-link)"/);
+});
+
+test('phone Link permission lookup distinguishes failures, stale grants and a profile that changed', async () => {
+  const marker = { textContent: '', focusCalled: false, focus() { this.focusCalled = true; } };
+  const root = { dataset: { agentId: 'phone-agent' }, innerHTML: '', contains: () => false, querySelector: () => marker };
+  const state = { editingAgentId: 'phone-agent', data: { agentLinks: [] } };
+  const connections = [{ id: 'link-one', agentId: 'phone-agent', authorizationStatus: 'connected', capabilities: ['status'] }];
+  let fetchLinks = async () => { throw new Error('Phone Link storage is unavailable.'); };
+  const start = source.indexOf('let phonePermissionsRequest = 0;');
+  const end = source.indexOf('function syncProfilePermissionGroups(', start);
+  assert.ok(start >= 0 && end > start);
+  const context = vm.createContext({ root, state, escapeHtml: String, api: () => fetchLinks(), document: { activeElement: null } });
+  const load = vm.runInContext(source.slice(start, end) + '\nloadPhoneLinkPermissions', context);
+  await load(root, 'phone-agent');
+  assert.match(root.innerHTML, /Phone Link storage is unavailable/);
+  assert.match(root.innerHTML, /Retry loading permissions/);
+  assert.doesNotMatch(root.innerHTML, /Pair an Agent Link/);
+  fetchLinks = async () => ({ connections });
+  await load(root, 'phone-agent', { stale: true });
+  assert.match(root.innerHTML, /value="status" checked/);
+  assert.equal(state.data.agentLinks[0].id, 'link-one');
+  assert.match(marker.textContent, /Review the current grants/);
+  assert.equal(marker.focusCalled, true);
+  let finish;
+  fetchLinks = () => new Promise(resolve => { finish = resolve; });
+  const waiting = load(root, 'phone-agent');
+  root.dataset.agentId = 'other-agent';
+  state.editingAgentId = 'other-agent';
+  delete root.dataset.phonePermissionsLoading;
+  fetchLinks = async () => ({ connections: [] });
+  await load(root, 'other-agent');
+  finish({ connections });
+  await waiting;
+  assert.match(root.innerHTML, /Pair an Agent Link/);
+  assert.doesNotMatch(root.innerHTML, /link-one/);
+});
+
+test('a stale phone Link save reloads the same panel after the click event finishes', async () => {
+  let click, reloaded;
+  const status = { textContent: '' };
+  const form = {
+    dataset: { current: '["messages","status"]', phoneLinkPermissions: 'link-fixture' },
+    disabled: false,
+    querySelector: key => key === 'legend' ? { textContent: 'Link fixture' } : status,
+    querySelectorAll: () => [{ value: 'status' }],
+  };
+  const root = { dataset: { agentId: 'phone-agent' }, addEventListener: (_, listener) => { click = listener; } };
+  const state = { editingAgentId: 'phone-agent' };
+  const event = { currentTarget: root,
+    target: { closest: key => key === '[data-save-phone-link-permissions]' ? { closest: () => form } : null } };
+  const start = source.indexOf("document.querySelector('#agentProfilePermissions').addEventListener('click'");
+  const end = source.indexOf('\n});', start) + 4;
+  assert.ok(start >= 0 && end > start);
+  const context = vm.createContext({
+    state, document: { querySelector: () => root },
+    approvedRequest: async () => {
+      await Promise.resolve();
+      throw Object.assign(new Error('The saved permissions changed.'), { status: 409 });
+    },
+    loadPhoneLinkPermissions: async (panel, id, options) => { reloaded = [panel, id, options.stale]; },
+  });
+  vm.runInContext(source.slice(start, end), context);
+  const done = click(event);
+  event.currentTarget = null;
+  await done;
+  assert.deepEqual(reloaded, [root, 'phone-agent', true]);
+  assert.equal(state.savingAgentPermissions, false);
+  assert.equal(form.disabled, false);
+});
+
+test('saving a profile commits edited grants and leaves untouched grants alone', async () => {
+  const room = { checked: false, defaultChecked: false, dataset: { profileGrant: 'workbench-rooms' } };
+  const self = { checked: false, defaultChecked: false, dataset: {} };
+  const status = {};
+  const root = {
+    dataset: { linkIds: '["link-one"]' },
+    querySelector: selector => selector === '[data-profile-self-manage]' ? self : status,
+    querySelectorAll: selector => selector === '[data-profile-grant]' ? [room] : [room, self],
+  };
+  const profile = { id: 'paired', grantedCapabilities: ['messages'] };
+  const connection = { id: 'link-one', agentId: profile.id, authorizationStatus: 'connected', capabilities: ['messages'] };
+  const state = { editingAgentId: profile.id, data: { agents: [profile], agentLinks: [connection] } };
+  const patches = [];
+  const context = vm.createContext({
+    document: { querySelector: () => root },
+    state, desktopLinkPermissionFields: [['WorkbenchRooms', 'workbenchRooms', 'workbench-rooms']],
+    agentListLabel: () => 'Paired agent', renderAll() {},
+    approvedRequest: async (url, options) => {
+      assert.equal(url, '/api/agents/paired/permissions');
+      const patch = JSON.parse(options.body);
+      patches.push(patch);
+      return {
+        agent: { ...profile, grantedCapabilities: patch.capabilities },
+        connections: [{ ...connection, capabilities: patch.capabilities }],
+      };
+    },
+  });
+  const start = source.indexOf('async function saveProfilePermissionSelections(');
+  const end = source.indexOf('function syncMcpTransportFields()', start);
+  assert.ok(start >= 0 && end > start);
+  const save = vm.runInContext(source.slice(start, end) + '\nsaveProfilePermissionSelections', context);
+  await save(profile, { onlyIfChanged: true });
+  assert.equal(patches.length, 0);
+  room.checked = true;
+  await save(profile, { onlyIfChanged: true });
+  assert.deepEqual(state.data.agentLinks[0].capabilities, ['messages', 'workbench-rooms']);
+  assert.equal(room.defaultChecked, true);
+  assert.equal(status.textContent, 'Permissions saved.');
+  await save(state.data.agents[0], { onlyIfChanged: true });
+  assert.equal(patches.length, 1);
+});
+
 test('Agent connections keeps only pairing and temporary device sharing controls', () => {
   const start = source.indexOf('<section id="view-integrations"');
   const end = source.indexOf('const integrationSection =', start);
@@ -182,12 +308,12 @@ test('call refresh uses the call-specific bridge when another agent owns desktop
 });
 
 test('screen preview polling runs only while its page is visible', () => {
-  const start = source.indexOf("  const previewVisible = state.activeView === 'integrations'");
+  const start = source.indexOf("  const previewVisible = state.activeView === 'device-sharing'");
   const end = source.indexOf('  if (desktopVoiceTimer)', start);
   assert.ok(start >= 0 && end > start);
   let started = 0, stopped = 0, captured = 0;
   const context = vm.createContext({
-    state: { activeView: 'integrations' }, document: { hidden: false }, bridgeLive: true, bridge: { viewGranted: true }, desktopBridgeTimer: 0,
+    state: { activeView: 'device-sharing' }, document: { hidden: false }, bridgeLive: true, bridge: { viewGranted: true }, desktopBridgeTimer: 0,
     setInterval: () => ++started, clearInterval: () => { stopped++; }, refreshDesktopBridgeFrame: () => { captured++; }
   });
   vm.runInContext('function syncPreview() {\n' + source.slice(start, end) + '\n}', context);
@@ -195,12 +321,12 @@ test('screen preview polling runs only while its page is visible', () => {
   assert.equal(started, 1); assert.equal(captured, 1);
   context.state.activeView = 'room'; context.syncPreview();
   assert.equal(stopped, 1); assert.equal(context.desktopBridgeTimer, 0);
-  context.state.activeView = 'integrations'; context.document.hidden = true; context.syncPreview();
+  context.state.activeView = 'device-sharing'; context.document.hidden = true; context.syncPreview();
   assert.equal(started, 1);
   context.document.hidden = false; context.syncPreview();
   assert.equal(started, 2); assert.equal(captured, 2);
   context.bridgeLive = false; context.syncPreview();
   assert.equal(stopped, 2);
-  assert.match(source, /detail\.previousView === 'integrations' && detail\.view !== 'integrations'/);
+  assert.match(source, /detail\.previousView === 'device-sharing' && detail\.view !== 'device-sharing'/);
   assert.match(source, /document\.addEventListener\('visibilitychange', \(\) => \{ if \(state\.data\) renderDesktopBridge\(\); \}\)/);
 });

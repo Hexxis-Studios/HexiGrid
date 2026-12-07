@@ -14,4 +14,16 @@ public class ProviderAddressPolicyTest {
         assertFalse(ProviderAddressPolicy.allowed(new URL("http://user@127.0.0.1/")));
         assertFalse(ProviderAddressPolicy.allowed(new URL("http://127.0.0.1/#fragment")));
     }
+
+    @Test public void driveRangesRequireTheExactDownloadEndpointAndStayBounded() throws Exception {
+        URL drive = new URL("https://www.googleapis.com/drive/v3/files/fixture-id?alt=media");
+        assertTrue(ProviderHttpPlugin.isDriveRange(drive, "GET", "bytes=0-4194303"));
+        assertFalse(ProviderHttpPlugin.isDriveRange(drive, "GET", "bytes=0-4194304"));
+        assertFalse(ProviderHttpPlugin.isDriveRange(drive, "GET", "bytes=8-4"));
+        assertFalse(ProviderHttpPlugin.isDriveRange(drive, "POST", "bytes=0-8"));
+        assertFalse(ProviderHttpPlugin.isDriveRange(new URL("https://other.test/drive/v3/files/fixture-id?alt=media"),
+            "GET", "bytes=0-8"));
+        assertFalse(ProviderHttpPlugin.isDriveRange(new URL("https://www.googleapis.com/drive/v3/files/fixture-id"),
+            "GET", "bytes=0-8"));
+    }
 }

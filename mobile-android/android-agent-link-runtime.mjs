@@ -7,6 +7,8 @@ const plugin = globalThis.window?.Capacitor?.Plugins?.HexiAgentLinkRelay;
 const publicConnection = (link) => ({
   id: link.id, inviteId: link.inviteId, agentId: link.agentId || null,
   identity: link.identity, capabilities: [...(link.capabilities || [])], status: link.status,
+  authorizationStatus: link.status, grantedCapabilities: [...(link.ownerGrantedCapabilities || link.capabilities || [])],
+  permissionReceipt: link.permissionReceipt || null,
   trustLevel: 'scoped', clientDeviceId: link.clientDeviceId,
   connectedAt: link.connectedAt, lastSeenAt: link.lastSeenAt,
   lastHeartbeatAt: link.lastHeartbeatAt || null, revokedAt: link.revokedAt || null,
@@ -32,6 +34,7 @@ const ready = () => {
         localEndpoint?.close();
         localEndpoint = null;
       }
+      if (event.kind === 'status') recoverRelayRegistrations(event);
       globalThis.window.dispatchEvent(new CustomEvent('hexigrid:agent-link-status', { detail: event }));
       return;
     }
@@ -70,26 +73,85 @@ async function refreshRegistrations(host) {
   }
   for (const link of host.state.agentLinks) {
     if (link.status === 'connected') await plugin.registerConnection({ connection: { id: link.id, inviteId: link.inviteId, status: link.status, tokenHash: link.tokenHash } });
+    if (link.status === 'revoked' && link.relayRevocationPending && !await notifyRelayRevocation(host, link)) {
+      throw new Error('Phone Link could not confirm a queued revocation.');
+    }
   }
 }
 
-async function request(pathname, method, options, appState, saveAppState = async () => {}) {
+let registrationRefresh;
+
+function recoverRelayRegistrations(status) {
+  if (status.status !== 'connected' || status.mode === 'local') {
+    registrationRefresh = undefined;
+    return;
+  }
+  // The service may have connected before the WebView loaded. Both status
+  // snapshots and native events can recover the same saved registrations.
+  if (registrationRefresh) return registrationRefresh;
+  const pending = ready().then(({ host }) => refreshRegistrations(host)).catch(error => {
+    if (registrationRefresh !== pending) return;
+    registrationRefresh = undefined;
+    globalThis.window.dispatchEvent(new CustomEvent('hexigrid:agent-link-error', { detail: { message: error.message } }));
+  });
+  registrationRefresh = pending;
+  return pending;
+}
+
+async function notifyRelayRevocation(host, connection) {
+  try {
+    const relay = await plugin.status();
+    if (relay.mode === 'local') return true;
+    await plugin.registerConnection({ connection: { id: connection.id, inviteId: connection.inviteId, status: 'revoked' } });
+    await host.acknowledgeRelayRevocation(connection.id);
+    return true;
+  } catch { return false; }
+}
+
+async function request(pathname, method, options, appState, saveAppState = async () => {}, readWorkspace = () => appState) {
   const body = options?.body ? JSON.parse(options.body) : {};
   const roomTurnRoute = pathname.match(/^\/api\/rooms\/([^/]+)\/turns$/);
   const roomStopRoute = pathname.match(/^\/api\/rooms\/([^/]+)\/stop$/);
   const roomReplyRoute = pathname === '/api/agent-links/room-reply';
-  if (method !== 'GET' && !roomTurnRoute && !roomStopRoute && !roomReplyRoute) {
+  const permissionsRoute = pathname.match(/^\/api\/agent-links\/([^/]+)\/permissions$/);
+  if (method !== 'GET' && !roomTurnRoute && !roomStopRoute && !roomReplyRoute && !permissionsRoute) {
     if (appState.settings?.workMode === 'plan') throw new Error('Planning mode cannot change phone connections.');
     if (appState.settings?.approvalPolicy !== 'full' && body.approved !== true) throw new Error('Approve this phone connection change first.');
   }
   const { host } = await ready();
-  const relay = await plugin.status();
+  if (permissionsRoute && method === 'PATCH') {
+    if (!body || typeof body.agentId !== 'string' || !body.agentId) throw Object.assign(new Error('Choose the agent for these permissions.'), { status: 400 });
+    const authorize = () => {
+      const current = readWorkspace();
+      if (current.localRestoreVersion !== appState.localRestoreVersion || current.settings.workMode === 'plan' ||
+          !current.agents.some(agent => agent.id === body.agentId)) {
+        throw Object.assign(new Error('The workspace, mode, or agent changed. Reopen the profile to review permissions.'), { status: 403 });
+      }
+      if (body.approved !== true) throw Object.assign(new Error('Confirm the selected Link permissions.'), { status: 409, body: { approvalRequired: true } });
+    };
+    const connectionId = decodeURIComponent(permissionsRoute[1]);
+    const previousReceipt = host.state.agentLinks.find(link => link.id === connectionId)?.permissionReceipt;
+    const connection = await host.setPermissions(connectionId, {
+      agentId: body.agentId, capabilities: body.capabilities, expectedCapabilities: body.expectedCapabilities, authorize,
+    });
+    if (connection.permissionReceipt !== previousReceipt) localEndpoint?.closeConnection(connectionId);
+    return { connection: publicConnection(connection) };
+  }
   if (roomTurnRoute && method === 'POST') {
-    if (appState.settings?.workMode === 'plan') throw new Error('Planning mode cannot send a room message.');
     const room = appState.rooms.find(item => item.id === decodeURIComponent(roomTurnRoute[1]));
     if (!room) throw new Error('Room not found.');
     if (room.archived) throw new Error('Restore this room before sending.');
-    const content = String(body.content || '').trim();
+    if (Object.hasOwn(body, 'expectedMemoryProjectId') && body.expectedMemoryProjectId !== (room.memoryProjectId || null)) {
+      throw Object.assign(new Error('This chat’s Memory project changed. Review the project before sending.'), {
+        status: 409, body: { code: 'CHAT_MEMORY_PROJECT_CHANGED' }
+      });
+    }
+    const existingMessage = body.includeUserMessage === false;
+    const latestOwnerMessage = existingMessage ? room.messages.findLast(message => message.role === 'user') : null;
+    if (existingMessage && (!latestOwnerMessage?.id || latestOwnerMessage.id !== body.parentMessageId)) {
+      throw Object.assign(new Error('The chat changed before this reply started.'), { status: 409 });
+    }
+    const content = String((existingMessage ? latestOwnerMessage.content : body.content) || '').trim();
     const requestId = String(body.requestId || '').trim();
     if (!content || content.length > 12000) throw new Error('Write a message of at most 12,000 characters.');
     if (!requestId || requestId.length > 100) throw new Error('A stable room request ID is required.');
@@ -98,17 +160,30 @@ async function request(pathname, method, options, appState, saveAppState = async
     const selected = selectedIds.map(agentId => appState.agents.find(agent => agent.id === agentId));
     const connections = selected.map(agent => ({ agent, connection: selectLinkedRoomConnection(agent, host.state.agentLinks) }));
     if (connections.some(({ agent, connection }) => !isLinkedRoomAgent(agent, connection ? [connection] : []))) return null;
-    if (room.messages.some(message => message.role === 'user' && message.roomTurnRequestId === requestId)) return { room, requestId, duplicate: true };
-    if (connections.some(item => !item.connection)) throw new Error('A selected agent Link is not connected or does not have message permission.');
-    room.agentIds = selectedIds;
-    const ownerMessage = { id: `msg-${crypto.randomUUID()}`, role: 'user', author: 'You', content, roomTurnRequestId: requestId, createdAt: new Date().toISOString() };
-    room.messages.push(ownerMessage);
-    room.messages = room.messages.slice(-500);
-    await saveAppState();
+    if (!existingMessage && room.messages.some(message => message.role === 'user' && message.roomTurnRequestId === requestId)) return { room, requestId, duplicate: true };
+    const unavailable = connections.find(item => !item.connection);
+    if (unavailable) {
+      throw Object.assign(new Error(`${unavailable.agent.name} has no active Link with message permission on this device.`), { status: 409 });
+    }
+    options?.signal?.throwIfAborted();
+    if (existingMessage && selectedIds.some(id => !room.agentIds.includes(id))) {
+      throw Object.assign(new Error('This agent is no longer a responder in this room.'), { status: 409 });
+    }
+    const ownerMessage = latestOwnerMessage || { id: `msg-${crypto.randomUUID()}`, role: 'user', author: 'You', content, roomTurnRequestId: requestId,
+      createdAt: new Date().toISOString(), memoryProjectId: room.memoryProjectId || null };
+    if (!existingMessage) {
+      room.agentIds = [...new Set([...room.agentIds, ...selectedIds])];
+      room.messages.push(ownerMessage);
+      await saveAppState();
+    }
     const transcript = room.messages.slice(-18).map(message => `${message.author || message.role}: ${message.content}`).join('\n');
     const replies = [];
     for (const { agent, connection } of connections) {
+      if (options?.signal?.aborted) break;
       try {
+        const previous = room.messages.find(message => message.linkedTurn?.requestId === requestId &&
+          message.linkedTurn.ownerMessageId === ownerMessage.id && message.linkedTurn.linkId === connection.id);
+        if (previous) { replies.push(previous); continue; }
         const queued = await queueLinkedRoomTurnAsync({ room, connection, agent, requestId, transcript, ownerMessageId: ownerMessage.id,
           queueEvent: (current, event) => host.queueRoomMessage(current.id, event), createMessageId: () => crypto.randomUUID() });
         if (isIlandsAgent(agent, connection)) {
@@ -161,6 +236,7 @@ async function request(pathname, method, options, appState, saveAppState = async
   }
   if (pathname === '/api/agent-links' && method === 'GET') return { connections: host.state.agentLinks.map(publicConnection), transfers: [], approvals: [] };
   if (pathname === '/api/agent-links/invites' && method === 'POST') {
+    const relay = await plugin.status();
     if (!relay.connected) throw new Error('Turn on the phone Agent Link before creating an invitation.');
     const agentId = String(body.agentId || '');
     if (agentId && !appState.agents.some(agent => agent.id === agentId)) throw new Error('Choose an agent profile on this phone first.');
@@ -192,9 +268,10 @@ async function request(pathname, method, options, appState, saveAppState = async
     const connectionId = decodeURIComponent(connectionRoute[1]);
     const connection = host.state.agentLinks.find(item => item.id === connectionId && item.status === 'connected');
     if (!connection) throw new Error('Active phone connection not found.');
-    const revoked = await host.revoke(connectionId);
-    await plugin.registerConnection({ connection: { id: connection.id, inviteId: connection.inviteId, status: 'revoked' } });
-    return { connection: publicConnection(revoked.connection), revoked: true };
+    await host.revoke(connectionId);
+    localEndpoint?.closeConnection(connectionId);
+    const relayNotified = await notifyRelayRevocation(host, connection);
+    return { connection: publicConnection(connection), revoked: true, relayNotified };
   }
   return null;
 }
@@ -207,15 +284,15 @@ async function start() {
 }
 
 async function stop() { await ready(); await plugin.stop(); return plugin.status(); }
-async function status() { await ready(); return plugin.status(); }
+async function status() {
+  await ready();
+  const current = await plugin.status();
+  recoverRelayRegistrations(current);
+  return current;
+}
 async function connections() { const { host } = await ready(); return host.state.agentLinks.map(publicConnection); }
 
 const api = Object.freeze({ request, start, stop, status, connections });
 globalThis.window.HexiGridAndroidAgentLink = api;
-
-// Restore registration metadata when the app wakes after the phone service reconnects.
-globalThis.window.addEventListener('hexigrid:agent-link-status', event => {
-  if (event.detail?.connected) void ready().then(opened => refreshRegistrations(opened)).catch(() => {});
-});
 
 export default api;

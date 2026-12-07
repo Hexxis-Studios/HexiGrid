@@ -14,7 +14,7 @@ function renderLocalReleaseRecovery() {
   root.innerHTML = `<div class="panel-heading"><div><div class="eyebrow">INSTALLATION + RECOVERY</div><h3 id="localReleaseHeading">Choose your local version</h3></div><span class="status-badge">NEXT STARTUP</span></div>
     <p class="panel-copy">Review a prepared local version, select it for the next HexiGrid startup, or return to the previous selection. Your private app data stays in the same place.</p>
     <dl class="release-standing"><div><dt>Selected version</dt><dd>${standing ? escapeHtml(standing.activeId || 'Current installation') : 'Load version status to check'}</dd></div><div><dt>Previous selection</dt><dd>${standing ? escapeHtml(standing.previousId || 'None yet') : 'Not checked'}</dd></div></dl>
-    <p class="microcopy">Selection does not restart HexiGrid or Codex. Check data compatibility before returning to an older version. Keep a reviewed baseline before your first update. Version changes require Build mode; reading status is available in modes that allow local reads.</p>
+    <p class="microcopy">Selection does not restart HexiGrid or Codex. Check data compatibility before returning to an older version. Keep a reviewed baseline before your first update. Version changes require owner confirmation.</p>
     <div class="provider-actions"><button type="button" class="secondary-button" data-release-action="refresh">Load version status</button></div>
     <div class="stack-form release-selection"><label>Reviewed versions<select id="localReleaseChoice"><option value="">${releases.length ? 'Choose a version' : standing ? 'No reviewed versions yet' : 'Load status first'}</option>${releases.map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.id)} · ${escapeHtml(r.version)}</option>`).join('')}</select></label>
     <div class="provider-actions"><button type="button" class="secondary-button" data-release-action="activate">Use on next startup</button><button type="button" class="ghost-button" data-release-action="rollback">Return to previous selection</button></div></div>
@@ -27,10 +27,9 @@ function updateLocalReleaseControls() {
   const root=document.querySelector('#localReleaseRecovery');if(!root)return;
   const selected=root.querySelector('#localReleaseChoice')?.value;
   for(const control of root.querySelectorAll('button,input,select'))control.disabled=localReleaseBusy;
-  const canChange=state.data?.settings.workMode==='build';
-  root.querySelector('[data-release-action="register"]').disabled=localReleaseBusy || !canChange;
-  root.querySelector('[data-release-action="activate"]').disabled=localReleaseBusy || !canChange || !localReleaseStanding || !selected || selected===localReleaseStanding.activeId;
-  root.querySelector('[data-release-action="rollback"]').disabled=localReleaseBusy || !canChange || !localReleaseStanding?.previousId;
+  root.querySelector('[data-release-action="register"]').disabled=localReleaseBusy;
+  root.querySelector('[data-release-action="activate"]').disabled=localReleaseBusy || !localReleaseStanding || !selected || selected===localReleaseStanding.activeId;
+  root.querySelector('[data-release-action="rollback"]').disabled=localReleaseBusy || !localReleaseStanding?.previousId;
   root.setAttribute('aria-busy',String(localReleaseBusy));
   protectHostOnlyControls(root, 'Review local versions on the computer running HexiGrid. Remote devices cannot change its installed code.');
 }

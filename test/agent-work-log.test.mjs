@@ -6,7 +6,7 @@ import { publicTaskRun } from '../lib/task-routes.mjs';
 
 const source = readFileSync(new URL('../public/agent-link.js', import.meta.url), 'utf8');
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-const renderer = 'var actionRecordsFailed = false, actionRecordsLoading = false;\n' +
+const renderer = 'var actionRecordsFailed = false, actionRecordsRequest = null;\n' +
   app.slice(app.indexOf('function agentListLabel('), app.indexOf('function providerCanAnswer(')) +
   source.slice(source.indexOf('  function renderActionRecords()'), source.indexOf('  const selectedLiveAgent'));
 
@@ -23,12 +23,60 @@ test('work log links only a unique reply from the same room, agent and turn', ()
     escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;') };
   vm.runInNewContext(`${renderer}\nrenderActionRecords();`, context);
   assert.match(elements.agentActionList.innerHTML, /Build the page/);
+  assert.match(elements.agentActionList.innerHTML, /data-action="open-agent-record-message" data-room-id="room-1" data-message-id="owner-1"/);
   assert.match(elements.agentActionList.innerHTML, /Agent reply<\/strong> Created the page\./);
   assert.doesNotMatch(elements.agentActionList.innerHTML, /Wrong agent reply|No separate output recorded/);
   room.messages.push({ role: 'agent', agentId: 'a', turnRequestId: 'turn-1', content: 'Another response.' });
   vm.runInNewContext(`${renderer}\nrenderActionRecords();`, context);
   assert.doesNotMatch(elements.agentActionList.innerHTML, /Agent reply<\/strong>/);
   assert.match(elements.agentActionList.innerHTML, /No separate output recorded/);
+  room.archived = true;
+  vm.runInNewContext(`${renderer}\nrenderActionRecords();`, context);
+  assert.match(elements.agentActionList.innerHTML, /Build the page/);
+  assert.doesNotMatch(elements.agentActionList.innerHTML, /Open in Chat/);
+});
+
+test('an old record request cannot refill the log after reopening a workspace', async () => {
+  const requests = [];
+  const button = { disabled: false };
+  const context = vm.createContext({ state: { data: {}, activeView: 'agent-records' }, AbortController, AbortSignal,
+    document: { querySelector: selector => selector === '#agentActionRefresh' ? button : { replaceChildren() {} } },
+    api: (_, options) => new Promise(resolve => requests.push({ resolve, signal: options.signal })), renderActionRecords() {} });
+  vm.runInContext(source.slice(source.indexOf('  let actionRecords ='), source.indexOf('  function renderActionRecords()')), context);
+  const previous = context.loadActionRecords();
+  context.clearActionRecords();
+  assert.equal(requests[0].signal.aborted, true);
+  const fresh = context.loadActionRecords();
+  requests[0].resolve({ receipts: [{ id: 'old' }] });
+  await previous;
+  assert.equal(button.disabled, true);
+  assert.equal(vm.runInContext('actionRecords', context), null);
+  const records = [{ id: 'current' }];
+  requests[1].resolve({ receipts: records });
+  await fresh;
+  assert.equal(vm.runInContext('actionRecords', context), records);
+  assert.equal(button.disabled, false);
+});
+
+test('a record deep link opens and focuses an older visible message in Chat', () => {
+  const chat = readFileSync(new URL('../public/chat-ui.js', import.meta.url), 'utf8');
+  const section = chat.slice(chat.indexOf('const ROOM_MESSAGE_PAGE_SIZE'), chat.indexOf('function chatProfileAction'));
+  const messages = Array.from({ length: 351 }, (_, index) => ({ id: `msg-${index}` }));
+  messages.splice(20, 0, { id: 'hidden', delivery: 'completed-link' });
+  const calls = [];
+  const context = vm.createContext({ state: { data: { rooms: [{ id: 'active', messages }, { id: 'archived', archived: true, messages }] } },
+    setMobileRoomView: view => calls.push(view), renderRooms: () => calls.push('render'),
+    showView(view) { context.state.activeView = view; }, requestAnimationFrame: callback => callback(), CSS: { escape: String },
+    document: { querySelector: selector => {
+      assert.equal(selector, '#messageList [data-message-id="msg-24"]');
+      return { classList: { add: name => calls.push(name) }, focus: () => calls.push('focus'), scrollIntoView: () => calls.push('scroll') };
+    } } });
+  vm.runInContext(section, context);
+  assert.equal(context.openChatMessage('archived', 'msg-24'), false);
+  assert.equal(context.openChatMessage('active', 'hidden'), false);
+  assert.equal(context.openChatMessage('active', 'msg-24'), true);
+  assert.equal(vm.runInContext("roomMessageVisibleCounts.get('active')", context), 327);
+  assert.deepEqual(calls, ['chat', 'render', 'search-match', 'focus', 'scroll']);
 });
 
 test('task runs retain their performer across reassignment and reviews', () => {

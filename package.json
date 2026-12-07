@@ -1,6 +1,6 @@
 {
   "name": "hexigrid",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "files": [
@@ -118,17 +118,19 @@
     "accept:video": "node scripts/accept-video-transport.mjs"
   },
   "devDependencies": {
+    "@firebase/app": "0.16.2",
+    "@firebase/auth": "1.13.6",
     "@mlc-ai/web-llm": "0.2.85",
     "electron": "44.9.1",
     "electron-builder": "26.15.3",
-    "esbuild": "^0.28.2",
-    "firebase": "^12.19.0"
+    "esbuild": "^0.28.2"
   },
   "dependencies": {
     "@google/model-viewer": "4.3.1",
     "@huggingface/transformers": "4.3.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/ext-tasks": "0.2.3",
+    "@noble/hashes": "1.8.0",
     "@novnc/novnc": "1.7.0",
     "@pixiv/three-vrm": "3.5.5",
     "@xmldom/xmldom": "0.8.15",
@@ -142,6 +144,8 @@
     "ws": "^8.23.0"
   },
   "overrides": {
+    "minimatch@>=9 <11": "11.0.8",
+    "tar@^7.5.4": "8.0.2",
     "node-notifier": {
       "uuid": "11.1.1"
     }

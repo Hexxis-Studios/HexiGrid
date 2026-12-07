@@ -101,6 +101,7 @@ test('signed agent map types and memories share owner records and respect revoca
     await t.test('the owner panel and signed chat use the existing Chromium browser through the workspace', async t => {
       const made = await request('/api/rooms', 'POST', { name: 'QA browser handoff by Codex', agentIds: [agent.id] });
       const roomId = made.body.room.id;
+      assert.equal((await request(`/api/rooms/${roomId}/work-mode`, 'PATCH', { mode:'build', expectedMode:'converse' })).status, 200);
       await request('/api/settings', 'PATCH', { setupAcknowledged: true });
       const browser = (tool, input = {}, scope = roomId) => request('/agent-link/v1/workbench', 'POST',
         { tool: 'browser.' + tool, input, roomId: scope, requestId: crypto.randomUUID() }, token);
@@ -321,7 +322,6 @@ test('signed agent map types and memories share owner records and respect revoca
     assert.equal(rosterEntry.name, updatedAgentName);
     assert.equal(rosterEntry.avatarImage, avatarImage);
 
-    await request('/api/settings', 'PATCH', { workMode: 'converse' });
     const skill = { name:'QA garden reproducibility by Codex', whenToUse:'When checking the fixture garden',
       procedure:'Record the fixture count.', successCheck:'Report the expected synthetic count.', why:'Verify direct owner skill authoring' };
     assert.equal((await request(`/api/agents/${agent.id}/skills`, 'POST', skill)).status, 409, 'explicit confirmation remains required');
@@ -336,9 +336,13 @@ test('signed agent map types and memories share owner records and respect revoca
     const exactGrant = { capabilities, selfManagementEnabled: false };
     assert.equal((await request(grantPath, 'PATCH', exactGrant)).status, 409);
     assert.equal((await request(grantPath, 'PATCH', { ...exactGrant, approved:true })).status, 200);
-    const deniedSkill = await call('skills.create', { agentId: agent.id, skill: { ...skill, name:'QA denied agent skill' }, why:'Verify agent policy' });
+    const converseChat = (await request('/api/rooms', 'POST', { name:'QA Converse policy', agentIds:[agent.id] })).body.room;
+    const deniedSkill = await request('/agent-link/v1/workbench', 'POST', {
+      tool:'skills.create', roomId:converseChat.id, requestId:'qa-converse-denied-skill',
+      input:{ agentId:agent.id, skill:{ ...skill, name:'QA denied agent skill' }, why:'Verify chat policy' }
+    }, token);
     assert.equal(deniedSkill.status, 403, JSON.stringify(deniedSkill.body));
-    await request('/api/settings', 'PATCH', { workMode: 'plan' });
+    assert.equal((await request(`/api/rooms/${converseChat.id}/work-mode`, 'PATCH', { mode:'plan', expectedMode:'converse' })).status, 200);
     const avatarPath = `/api/agents/${agent.id}/avatar-presence`;
     assert.equal((await request(avatarPath, 'PATCH', { expectedRevision:0, visible:true })).body.avatar.visible, true);
     assert.equal((await request(avatarPath, 'PATCH', { expectedRevision:0, visible:false })).status, 409);
@@ -383,10 +387,11 @@ test('signed agent map types and memories share owner records and respect revoca
     assert.equal(uploaded.status, 201, await uploaded.clone().text());
     assert.equal((await route()).body.guest.id, (await uploaded.json()).guest.id);
     assert.deepEqual(await readdir(path.join(dataDir,'vms','.imports')), []);
+    assert.equal((await request('/api/settings', 'PATCH', { approvalPolicy:'review' })).status, 200);
     const signedVmImport = await request('/agent-link/v1/vms', 'POST', { operation:'import', imagePath:'fixture.iso', os:'windows' }, token);
-    assert.equal(signedVmImport.status, 403);
-    assert.match(signedVmImport.body.error, /Plan mode/);
-    assert.equal((await request('/api/settings', 'PATCH', { workMode:'research' })).status, 200);
+    assert.equal(signedVmImport.status, 409);
+    assert.equal(signedVmImport.body.approvalRequired, true);
+    assert.equal((await request('/api/settings', 'PATCH', { approvalPolicy:'full' })).status, 200);
     const edit = { id:ruleId, name:'QA renamed requirement by Codex', os:picked ? 'windows' : 'custom' };
     const updated = await request(rules, 'POST', edit);
     assert.equal(updated.status, 200, JSON.stringify(updated.body));
@@ -399,7 +404,6 @@ test('signed agent map types and memories share owner records and respect revoca
     assert.equal((await request(rules, 'POST', { ...edit, id:crypto.randomUUID() })).status, 404);
     assert.equal((await request(`${rules}/${ruleId}`, 'DELETE')).status, 200);
     assert.equal((await route()).status, 404);
-    await request('/api/settings', 'PATCH', { workMode: 'build' });
     const sharedSkill = await call('skills.read', { agentId: agent.id, skillId: written.body.skill.id });
     assert.equal(sharedSkill.status, 200, JSON.stringify(sharedSkill.body));
     assert.equal(sharedSkill.body.result.revision, written.body.skill.revision);
@@ -530,6 +534,7 @@ test('signed agent map types and memories share owner records and respect revoca
   assert.equal(grant.status, 200, JSON.stringify(grant.body));
   const room = await request('/api/rooms', 'POST', { name:'QA local map by Codex', agentIds:[localAgent.id] });
   assert.equal(room.status, 201, JSON.stringify(room.body));
+  assert.equal((await request(`/api/rooms/${room.body.room.id}/work-mode`, 'PATCH', { mode:'build', expectedMode:'converse' })).status, 200);
   const turn = await request(`/api/rooms/${room.body.room.id}/turns`, 'POST', {
     content:'Create a map type and a memory for the greenhouse.', requestId:'qa-local-map-turn', agentIds:[localAgent.id] });
   assert.ok([200, 202].includes(turn.status), JSON.stringify(turn.body));
@@ -623,6 +628,7 @@ test('signed agent map types and memories share owner records and respect revoca
   const mixed = await request('/api/rooms', 'POST', { name:'QA mixed handoff by Codex', agentIds:[localAgent.id, agent.id] });
   assert.equal(mixed.status, 201, JSON.stringify(mixed.body));
   const mixedId = mixed.body.room.id;
+  assert.equal((await request(`/api/rooms/${mixedId}/work-mode`, 'PATCH', { mode:'build', expectedMode:'converse' })).status, 200);
   const mixedTurn = await request(`/api/rooms/${mixedId}/turns`, 'POST', {
     content:'Please check the synthetic result together.', requestId:'qa-mixed-handoff', agentIds:[localAgent.id] });
   assert.equal(mixedTurn.status, 202, JSON.stringify(mixedTurn.body));
@@ -699,6 +705,7 @@ test('signed agent map types and memories share owner records and respect revoca
   assert.equal((await request('/api/settings', 'PATCH', { workMode:'build', approvalPolicy:'full' })).status, 200);
   const taskRoom = await request('/api/rooms', 'POST', { name:'QA local task by Codex', agentIds:[localAgent.id] });
   assert.equal(taskRoom.status, 201, JSON.stringify(taskRoom.body));
+  assert.equal((await request(`/api/rooms/${taskRoom.body.room.id}/work-mode`, 'PATCH', { mode:'build', expectedMode:'converse' })).status, 200);
   const taskStreamAbort = new AbortController();
   const taskStream = await fetch(origin + '/api/rooms/events', { headers: { cookie: [...cookies].map(([key,value]) => `${key}=${value}`).join('; ') }, signal: taskStreamAbort.signal });
   assert.equal(taskStream.status, 200);
@@ -727,12 +734,27 @@ test('signed agent map types and memories share owner records and respect revoca
   assert.equal((await request(`/api/agents/${agent.id}/permissions`, 'PATCH', {
     capabilities:roomGrant, selfManagementEnabled:false, approved:true
   })).status, 200);
-  assert.equal((await request('/api/settings', 'PATCH', { workMode:'build', approvalPolicy:'ask' })).status, 200);
+  assert.equal((await request('/api/settings', 'PATCH', { approvalPolicy:'ask' })).status, 200);
   const submit = body => request('/agent-link/v1/workbench', 'POST', body, token);
   const action = (name, roomId = mixedId) => ({ tool:'rooms.create', input:{ name }, roomId, requestId:crypto.randomUUID() });
   const decide = (approval, decision) => request(`/api/rooms/${mixedId}/approvals/${approval}`, 'POST', { decision });
+  const waitForOutcome = async (requestId, outcome) => {
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const { body } = await request('/agent-link/v1/events', 'GET', undefined, token);
+      const event = body.events.find(event => event.type === 'workbench-approval' &&
+        event.metadata.requestId === requestId && event.metadata.status === outcome);
+      if (event) return event;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.fail(`HexiGrid did not publish the ${outcome} result after review`);
+  };
   const once = action('QA signed approved room by Codex');
-  assert.deepEqual((await submit({ tool:once.tool, input:once.input, approved:true })).body.approvalContext.required, ['roomId', 'requestId']);
+  const noChat = await submit({ tool:once.tool, input:once.input, approved:true });
+  assert.equal(noChat.status, 400);
+  assert.equal(noChat.body.code, 'CHAT_CONTEXT_REQUIRED');
+  const standalone = await submit({ tool:once.tool, input:once.input, scope:'workspace' });
+  assert.equal(standalone.status, 409);
+  assert.equal(standalone.body.policy.workMode, null);
   assert.equal((await submit({ ...once, roomId:taskRoom.body.room.id })).status, 403, 'a non-member cannot post approval cards');
   const requested = await submit(once);
   assert.equal(requested.status, 202, JSON.stringify(requested.body));
@@ -745,15 +767,16 @@ test('signed agent map types and memories share owner records and respect revoca
   assert.deepEqual((await request(`/api/rooms/${mixedId}/approvals/${approval}`)).body.input, once.input);
   assert.equal((await request(`/api/rooms/${taskRoom.body.room.id}/approvals/${approval}`)).status, 404);
   assert.equal((await decide(approval, 'once')).status, 200);
-  const linkEvents = (await request('/agent-link/v1/events', 'GET', undefined, token)).body.events;
-  assert.ok(linkEvents.some(event => event.type === 'workbench-approval' && event.metadata.requestId === once.requestId &&
-    event.metadata.status === 'allowed-once' && !Object.hasOwn(event.metadata, 'input')));
+  const finished = await waitForOutcome(once.requestId, 'completed');
+  assert.equal(Object.hasOwn(finished.metadata, 'input'), false);
+  const created = (await request('/api/rooms')).body.rooms.filter(room => room.name === once.input.name);
+  assert.equal(created.length, 1, 'the host creates the room before the agent retries');
   const deliveries = await Promise.all([submit(once), submit(once)]);
-  assert.equal(deliveries.filter(reply => reply.body.result?.name === once.input.name).length, 1, JSON.stringify(deliveries));
+  assert.ok(deliveries.every(reply => reply.body.result?.id === created[0].id), JSON.stringify(deliveries));
   const replay = await submit(once);
   assert.equal(replay.status, 200);
   assert.equal(replay.body.request.status, 'completed');
-  assert.equal(replay.body.result, undefined);
+  assert.equal(replay.body.result.name, once.input.name);
   assert.equal((await request('/api/rooms')).body.rooms.filter(room => room.name === once.input.name).length, 1);
   const trail = (await request('/api/agent-action-records')).body.receipts.filter(receipt => receipt.roomId === mixedId && receipt.agentId === agent.id);
   assert.ok(trail.some(receipt => receipt.action === 'workbench:chat-approval' && receipt.status === 'allowed-once'));
@@ -763,7 +786,8 @@ test('signed agent map types and memories share owner records and respect revoca
   failed.input.agentIds = ['unavailable-profile-fixture'];
   const failedApproval = (await submit(failed)).body.request.id;
   assert.equal((await decide(failedApproval, 'once')).status, 200);
-  assert.equal((await submit(failed)).status, 404);
+  await waitForOutcome(failed.requestId, 'failed');
+  assert.equal((await submit(failed)).status, 409);
   assert.equal((await submit(failed)).body.request.status, 'failed');
   const afterFailure = (await request('/api/rooms')).body.rooms;
   assert.equal(afterFailure.some(room => room.name === failed.input.name), false);
@@ -777,9 +801,11 @@ test('signed agent map types and memories share owner records and respect revoca
   const reusable = { tool:'goal.read', input:{}, roomId:mixedId, requestId:crypto.randomUUID() };
   const standing = (await submit(reusable)).body.request.id;
   assert.equal((await decide(standing, 'chat')).status, 200);
+  await waitForOutcome(reusable.requestId, 'completed');
   assert.equal((await submit(reusable)).status, 200);
   assert.equal((await submit({ ...reusable, requestId:crypto.randomUUID() })).status, 200);
   const otherRoom = (await request('/api/rooms', 'POST', { name:'QA second signed approval room by Codex', agentIds:[agent.id] })).body.room.id;
+  assert.equal((await request(`/api/rooms/${otherRoom}/work-mode`, 'PATCH', { mode:'build', expectedMode:'converse' })).status, 200);
   assert.equal((await submit({ ...reusable, roomId:otherRoom })).status, 409, 'a request ID cannot be transferred even between joined rooms');
   const other = await submit({ ...reusable, roomId:otherRoom, requestId:crypto.randomUUID() });
   assert.equal(other.status, 202, 'a standing approval cannot cross rooms');
@@ -794,10 +820,14 @@ test('signed agent map types and memories share owner records and respect revoca
 
   const revoked = action('QA revoked signed room by Codex');
   const revocation = (await submit(revoked)).body.request.id;
-  assert.equal((await decide(revocation, 'once')).status, 200);
-  assert.equal((await request('/api/settings', 'PATCH', { workMode:'research' })).status, 200);
-  assert.equal((await submit(revoked)).status, 403, 'an approval cannot bypass the current work mode');
-  assert.equal((await request('/api/settings', 'PATCH', { workMode:'build' })).status, 200);
+  const modeRoute = `/api/rooms/${mixedId}/work-mode`;
+  assert.equal((await request(modeRoute, 'PATCH', { mode:'research', expectedMode:'build' })).status, 200);
+  assert.equal((await decide(revocation, 'once')).status, 403);
+  const deniedInChat = await submit(revoked);
+  assert.equal(deniedInChat.status, 403, 'an approval cannot bypass the current work mode');
+  assert.equal(deniedInChat.body.policy.workMode, 'research');
+  assert.equal(deniedInChat.body.modeScope, 'chat');
+  assert.equal((await request(modeRoute, 'PATCH', { mode:'build', expectedMode:'research' })).status, 200);
   assert.equal((await request(`/api/agents/${agent.id}/permissions`, 'PATCH', {
     capabilities:roomGrant.filter(grant => grant !== 'workbench-rooms'), selfManagementEnabled:false, approved:true
   })).status, 200);

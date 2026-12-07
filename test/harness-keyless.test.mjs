@@ -56,6 +56,7 @@ test('each tool appears once and saved unavailable tools remain manageable', asy
   const context = vm.createContext({
     document: { addEventListener() {}, querySelector },
     state: { data: { harnesses: tools, providers: [{ id: 'opencode-zen' }] } },
+    activeConnectionPage: undefined, activeProviderKind: 'harness',
     window: { HexiGridProviderMarks: { render: () => '', forHarness: id => id } },
     isHostBrowser: () => true,
     escapeHtml: value => String(value)
@@ -74,7 +75,18 @@ test('each tool appears once and saved unavailable tools remain manageable', asy
   context.renderHarnesses();
   assert.match(saved.innerHTML, /data-harness-id="grok"/);
   assert.doesNotMatch(setup.innerHTML, /data-harness-id=/);
-  assert.equal(querySelector('#providerListEmpty').hidden, true);
+  assert.equal(saved.hidden, false);
+
+  context.activeConnectionPage = { harness: 'opencode' };
+  context.activeProviderKind = 'api';
+  context.renderHarnesses();
+  assert.equal(saved.hidden, true);
+  assert.equal(saved.innerHTML, '');
+  context.activeProviderKind = 'harness';
+  context.renderHarnesses();
+  assert.equal(saved.hidden, false);
+  assert.match(saved.innerHTML, /data-harness-id="opencode"/);
+  assert.doesNotMatch(saved.innerHTML, /data-harness-id="(?:codex|grok)"/);
 });
 
 test('successful account sign-in connects the same tool and refreshes the interface', async () => {

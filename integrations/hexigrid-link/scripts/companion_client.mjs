@@ -5,7 +5,7 @@
  * Uses Node 22 built-ins and outbound HTTPS, including private Tailscale links.
  */
 import { promises as fs } from 'node:fs';
-import { existsSync } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -220,7 +220,7 @@ function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 async function pair(flags) {
   const invite = requireFlag(flags, 'invite');
   const storage = await checkStorage(flags);
-  const client = new OutboundCompanionConnection({ inviteUrl: invite, capabilities: CAPABILITIES, automaticControl: false });
+  const client = new OutboundCompanionConnection({ inviteUrl: invite, capabilities: [...CAPABILITIES, 'own-profile-sync'], automaticControl: false });
   const session = await client.connect();
   try {
     const result = await client.pair({ name: requireFlag(flags, 'name'), framework: String(flags.framework || 'external-agent'), externalId: String(flags['external-id'] || ''), version: 'companion-1' });
@@ -712,7 +712,52 @@ async function main() {
   if (commandName === 'capabilities-set') return command(flags, '/agent-link/v1/capabilities',
     { capabilities: JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')).capabilities });
   if (commandName === 'identity') return command(flags, '/agent-link/v1/identity', { identity: JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')) });
-  if (commandName === 'continuity') return command(flags, '/agent-link/v1/continuity', JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')));
+  if (commandName === 'profile-sync' && (flags.attachment !== undefined || flags.attachments !== undefined)) {
+    const record = JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8'));
+    if (!['media','project'].includes(record.kind)) throw new Error('Use a media or project record for an attachment.');
+    const multiple = flags.attachments !== undefined;
+    if (multiple && (record.kind !== 'project' || flags.attachment !== undefined)) throw new Error('Use --attachments only for a project and omit --attachment.');
+    const attachments = multiple ? JSON.parse(await fs.readFile(requireFlag(flags, 'attachments'), 'utf8')) : [requireFlag(flags, 'attachment')];
+    if (!Array.isArray(attachments) || !attachments.length || attachments.some(file => typeof file !== 'string' || !file)) {
+      throw new Error('Provide a JSON array of local attachment paths.');
+    }
+    if (new Set(attachments.map(file => path.basename(file).toLowerCase())).size !== attachments.length) {
+      throw new Error('Provide distinct project file names.');
+    }
+    const endpoint = '/agent-link/v1/profile-sync';
+    const { client } = await openSaved(flags, { automaticControl:false });
+    try {
+      const submit = async body => {
+        const result = await client.linkRequest(endpoint, { method:'POST', body });
+        if (!result.ok) throw new Error(result.body?.error || `HexiGrid returned HTTP ${result.status}.`);
+        return result.body.record;
+      };
+      const files = [];
+      const buffer = Buffer.alloc(262144);
+      for (const attachment of attachments) {
+        const checksum = crypto.createHash('sha256');
+        for await (const chunk of createReadStream(attachment)) checksum.update(chunk);
+        const size = (await fs.stat(attachment)).size;
+        if (!size) throw new Error('Choose a nonempty attachment.');
+        const file = { name: path.basename(attachment), size, sha256: checksum.digest('hex') };
+        const handle = await fs.open(attachment, 'r');
+        try {
+          let offset = 0;
+          while (offset < size) {
+            const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
+            if (!bytesRead) throw new Error('The attachment changed during upload.');
+            const next = await submit({ kind:'attachment-chunk', sourceId:record.sourceId, file, offset, data:buffer.subarray(0,bytesRead).toString('base64') });
+            if (!Number.isSafeInteger(next.offset) || next.offset <= offset || next.offset > size) throw new Error('HexiGrid returned an invalid upload offset.');
+            offset = next.offset;
+          }
+        } finally { await handle.close(); }
+        files.push(file);
+      }
+      output({ ok:true, result:{ record:await submit({ ...record, ...(multiple ? { files } : { file: files[0] }) }) } });
+    } finally { await client.close(); }
+    return;
+  }
+  if (commandName === 'profile-sync' || commandName === 'continuity') return command(flags, `/agent-link/v1/${commandName}`, JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')));
   if (commandName === 'continuity-request') return command(flags, '/agent-link/v1/continuity/export-request', {});
   if (commandName === 'continuity-request-status') return command(flags, `/agent-link/v1/continuity/export-request/${encodeURIComponent(requireFlag(flags, 'request'))}`, null, 'GET');
   if (commandName === 'memory-append' || commandName === 'memory-propose') return command(flags, '/agent-link/v1/memory-mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'propose-memory', arguments: JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')) } });

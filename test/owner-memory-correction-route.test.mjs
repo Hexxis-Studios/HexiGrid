@@ -637,12 +637,8 @@ test('owner and profile-granted Link discard stale captures without changing not
   await call('/api/settings', 'PATCH', { workMode: 'plan' }, undefined, ownerCookie);
   const inactivePolicy = await call(`/api/memory-proposals/${inactive.proposalId}/decision`, 'POST',
     { decision: 'discard-capture' }, undefined, ownerCookie);
-  assert.equal(inactivePolicy.response.status, 403, 'owner cleanup still honors write policy');
-  await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' }, undefined, ownerCookie);
-  const inactiveAttempt = await call(`/api/memory-proposals/${inactive.proposalId}/decision`, 'POST',
-    { decision: 'discard-capture' }, undefined, ownerCookie);
-  assert.equal(inactiveAttempt.response.status, 200, JSON.stringify(inactiveAttempt.body));
-  assert.equal(inactiveAttempt.body.captureDiscarded, true, 'the owner can terminally stop an inactive capture');
+  assert.equal(inactivePolicy.response.status, 200, JSON.stringify(inactivePolicy.body));
+  assert.equal(inactivePolicy.body.captureDiscarded, true, 'the owner can stop an inactive capture while agents are in Plan');
   const inactiveDuplicate = await call(`/api/memory-proposals/${inactive.proposalId}/decision`, 'POST',
     { decision: 'discard-capture' }, undefined, ownerCookie);
   assert.equal(inactiveDuplicate.body.duplicate, true);

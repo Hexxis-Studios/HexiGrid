@@ -1,6 +1,7 @@
 (() => {
   let localStream = null;
   let screenStream = null;
+  let screenRequest = null;
   let mediaAttempt = 0, screenAttempt = 0;
   let mediaPending = false, screenPending = false;
   let recognition = null;
@@ -44,7 +45,18 @@
   }
 
   function connectionForLink(linkId) {
-    return (state.data?.agentLinks || []).find((item) => item.id === linkId) || null;
+    return (state.data?.agentLinks || []).find((item) => item.id === linkId && item.purpose !== 'profile-return') || null;
+  }
+
+  function callLinks() {
+    return (state.data?.agentLinks || []).filter(link => link && link.purpose !== 'profile-return' &&
+      link.status !== 'revoked' && link.authorizationStatus !== 'revoked');
+  }
+
+  function hiddenCallProfiles() {
+    const known = new Set((state.data?.agents || []).map(agent => agent.id));
+    const legacy = new Map((state.data?.agentLinks || []).map(link => [link.id, link.agentId]));
+    return new Set((state.data?.settings?.hiddenCallContacts || []).map(id => known.has(id) ? id : legacy.get(id)).filter(id => known.has(id)));
   }
 
   function nameForLink(linkId) {
@@ -56,7 +68,10 @@
     if (!agent) return '';
     const voices = (window.HexiGridAndroidVoice?.engine || window.speechSynthesis)?.getVoices?.().filter(voice => voice.localService === true) || [];
     const chosen = agent.voiceProfile?.voiceName || '';
-    return `<label class="call-contact__voice">Reply voice<select data-call-voice="${escapeHtml(agent.id)}" aria-label="Reply voice for ${escapeHtml(name)}"><option value="">${direct ? 'Default device voice' : 'Agent-provided audio'}</option>${agent.voiceProfile?.engine === 'provider' ? '<option value="__provider__" selected>Configured provider voice</option>' : ''}${voices.map(voice => `<option value="${escapeHtml(voice.name)}" ${chosen === voice.name ? 'selected' : ''}>${escapeHtml(voice.name)}</option>`).join('')}</select></label>`;
+    const presets = window.HexiGridExpressiveVoice?.options() || [];
+    const options = [...presets, ...voices];
+    const missing = chosen && !options.some(voice => voice.name === chosen);
+    return `<label class="call-contact__voice">Reply voice<select data-call-voice="${escapeHtml(agent.id)}" aria-label="Reply voice for ${escapeHtml(name)}"><option value="">${direct ? 'Default device voice' : 'Agent-provided audio'}</option>${agent.voiceProfile?.engine === 'provider' ? '<option value="__provider__" selected>Configured provider voice</option>' : ''}${missing ? `<option value="${escapeHtml(chosen)}" selected>Saved voice · unavailable here</option>` : ''}${options.map(voice => `<option value="${escapeHtml(voice.name)}" ${chosen === voice.name ? 'selected' : ''}>${escapeHtml(voice.label ? 'Expressive · ' + voice.label : voice.name)}</option>`).join('')}</select></label>`;
   }
 
   function callAvatar(agent, name) {
@@ -108,8 +123,8 @@
     if (!root || !state.data) return;
     const profiles = state.data.agents || [];
     const profilesById = new Map(profiles.map(agent => [agent.id, agent]));
-    const allLinks = (state.data.agentLinks || []).filter(link => link && profilesById.has(link.agentId) && link.status !== 'revoked' && link.authorizationStatus !== 'revoked');
-    const hidden = new Set(state.data.settings?.hiddenCallContacts || []);
+    const allLinks = callLinks().filter(link => profilesById.has(link.agentId));
+    const hidden = hiddenCallProfiles();
     const participants = window.HexiGridIncomingVoiceCall?.participants?.() || [];
     const participantIds = new Set(participants.map(item => item.linkId));
     const contacts = allLinks.map(link => {
@@ -120,15 +135,15 @@
     const contactsByAgent = new Map();
     for (const contact of contacts) if (!contactsByAgent.has(contact.agent.id)) contactsByAgent.set(contact.agent.id, contact);
     const primaryContacts = [...contactsByAgent.values()];
-    const links = primaryContacts.filter(({ link }) => !hidden.has(link.id));
-    const directAgents = profiles.filter(agent => !contactsByAgent.has(agent.id));
-    const removed = primaryContacts.filter(({ link }) => hidden.has(link.id));
+    const links = primaryContacts.filter(({ agent }) => !hidden.has(agent.id));
+    const directAgents = profiles.filter(agent => !hidden.has(agent.id) && !contactsByAgent.has(agent.id));
+    const removed = profiles.filter(agent => hidden.has(agent.id));
     const removedPanel = document.querySelector('#removedCallContacts');
     if (removedPanel) {
       removedPanel.hidden = removed.length === 0;
       document.querySelector('#removedCallContactsTitle').textContent = `Removed contacts (${removed.length})`;
       const removedList = document.querySelector('#removedCallContactsList');
-      const removedContent = removed.map(({ link, name }) => `<li><span>${escapeHtml(name)}</span><button type="button" class="secondary-button" data-call-restore="${escapeHtml(link.id)}" aria-label="Restore ${escapeHtml(name)} to phonebook">Restore</button></li>`).join('');
+      const removedContent = removed.map(agent => `<li><span>${escapeHtml(phoneBookName(agent))}</span><button type="button" class="secondary-button" data-call-restore="${escapeHtml(agent.id)}" aria-label="Restore ${escapeHtml(phoneBookName(agent))} to phonebook">Restore</button></li>`).join('');
       if (removedList.innerHTML !== removedContent) removedList.innerHTML = removedContent;
     }
     if (!links.length && !directAgents.length) {
@@ -155,7 +170,7 @@
         ? `<button type="button" class="secondary-button" data-direct-mute>${directCall.muted ? 'Unmute' : 'Mute'}</button><button type="button" class="ghost-button" data-direct-end>End call</button>`
         : ready ? `<button type="button" class="primary-button" data-direct-call="${escapeHtml(agent.id)}" aria-label="Call ${escapeHtml(name)}" ${!callInProgress && !callStartBusy ? '' : 'disabled'}>Call</button>`
         : `<button type="button" class="secondary-button" data-call-setup="${escapeHtml(agent.id)}" aria-label="Set up calling for ${escapeHtml(name)}">Set up calling</button>`;
-      return `<li class="call-contact">${callAvatar(agent, name)}<span class="call-contact__identity">${callProfileName(agent, name)}<span class="call-contact__status">${escapeHtml(label)}</span></span><span class="call-contact__actions">${button}</span>${ready ? callVoicePicker(agent, name, true) : ''}</li>`;
+      return `<li class="call-contact">${callAvatar(agent, name)}<span class="call-contact__identity">${callProfileName(agent, name)}<span class="call-contact__status">${escapeHtml(label)}</span></span><span class="call-contact__actions">${button}<button type="button" class="ghost-button call-contact__remove" data-call-hide="${escapeHtml(agent.id)}" ${active ? 'disabled' : ''} aria-label="Remove ${escapeHtml(name)} from phonebook">Remove</button></span>${ready ? callVoicePicker(agent, name, true) : ''}</li>`;
     }).join('');
     if (root.innerHTML !== content) root.innerHTML = content;
   }
@@ -163,6 +178,7 @@
   async function startDirectCall(agentId, { transcriptRoomId = '' } = {}) {
     const agentItem = (state.data?.agents || []).find(item => item.id === agentId);
     if (!agentItem || !directCallReadiness(agentItem).ready || directCall || callStartBusy || window.HexiGridIncomingVoiceCall?.hasLiveCall?.()) return;
+    if (agentItem.voiceProfile?.voiceName?.startsWith('supertonic-3:')) window.HexiGridExpressiveVoice?.preparePlayback();
     callStartBusy = true; renderCallDirectory();
     try {
       let callRoom = transcriptRoomId
@@ -174,27 +190,45 @@
       document.querySelector('#liveAgentSelect').value = agentId;
       document.querySelector('#liveRoomSelect').value = callRoom.id;
       stopListening();
-      directCall = { agentId, roomId: callRoom.id, muted: false, waiting: false };
+      directCall = { agentId, roomId: callRoom.id, muted: false, waiting: false,
+        sessionId: window.HexiGridAndroidCall ? crypto.randomUUID() : '',
+      };
       const tools = document.querySelector('.call-tools-disclosure');
       if (tools) tools.open = true;
       saveAndroidCallSnapshot();
       setStatus(`Calling ${agentItem.name} · allow microphone access when asked.`);
       startListening();
+      const call = directCall;
+      const localModel = modelInfo(agentItem.model);
+      const engine = window.HexiGridOnDevice;
+      if (call && localModel?.browser && !localModel.androidApp && engine) {
+        const modelId = localModel.remoteModel;
+        // Prepare only installed weights while the owner is speaking.
+        if (modelId && engine.activeModel() !== modelId) {
+          void engine.hasCachedModel(modelId).then(cached => {
+            if (cached && directCall === call && !call.waiting) return engine.retryLoad(modelId);
+          }).catch(() => { /* The normal turn path can retry and show a model error. */ });
+        }
+      }
     } catch (error) { setStatus(error.message || 'Could not start the call.', true); }
     finally { callStartBusy = false; renderCallDirectory(); }
   }
 
-  function endDirectCall() {
-    if (!directCall) return;
+  function endDirectCall({ serviceEnded = false } = {}) {
+    const call = directCall;
     directCall = null;
     clearAndroidCallSnapshot();
-    stopListening();
-    turnController?.abort();
-    finishTurnVoice = null;
-    window.HexiGridLiveVoice?.stop();
-    window.HexiGridAndroidCall?.stop?.().catch?.(() => {});
-    setStatus('Call ended. The conversation is saved in Chat.');
-    renderCallDirectory();
+    if (call) {
+      stopListening();
+      turnController?.abort();
+      finishTurnVoice = null;
+      window.HexiGridLiveVoice?.stop();
+      setStatus('Call ended. The conversation is saved in Chat.');
+      renderCallDirectory();
+    }
+    if (!serviceEnded) return window.HexiGridAndroidCall?.stop?.({ sessionId: call?.sessionId || '' }).catch?.(() => {
+      setStatus('Android could not confirm the call notification ended.', true);
+    });
   }
 
   async function createCallTranscriptRoom(agentItem) {
@@ -206,43 +240,48 @@
   }
 
   function callCanContinueInBackground() {
-    return Boolean(directCall && window.HexiGridAndroidCall?.isActive?.() === true);
+    return Boolean(directCall?.sessionId && window.HexiGridAndroidCall?.isActive?.(directCall.sessionId) === true);
   }
 
   function saveAndroidCallSnapshot() {
-    if (!directCall || !window.HexiGridAndroidCall) return;
+    if (!directCall || !window.HexiGridAndroidCall || window.HexiGridStandalone?.isTemporarySession?.()) return;
     try {
       localStorage.setItem(androidCallSnapshotKey, JSON.stringify({
+        sessionId: directCall.sessionId,
         agentId: String(directCall.agentId || ''),
         roomId: String(directCall.roomId || ''),
-        muted: directCall.muted === true
       }));
     } catch { /* A storage failure must not block an otherwise active call. */ }
   }
 
   function clearAndroidCallSnapshot() {
+    if (window.HexiGridStandalone?.isTemporarySession?.()) return;
     try { localStorage.removeItem(androidCallSnapshotKey); } catch { /* Best effort cleanup. */ }
   }
 
   async function restoreAndroidCallAfterReload() {
-    if (androidCallRestoreChecked || !state.data || !window.HexiGridAndroidCall) return;
+    if (androidCallRestoreChecked || directCall || callStartBusy || !state.data || !window.HexiGridAndroidCall ||
+        window.HexiGridStandalone?.isTemporarySession?.()) return;
     androidCallRestoreChecked = true;
     let snapshot = null;
     try { snapshot = JSON.parse(localStorage.getItem(androidCallSnapshotKey) || 'null'); } catch { clearAndroidCallSnapshot(); }
     let nativeState;
-    try { nativeState = await window.HexiGridAndroidCall.status(); } catch { return; }
+    try { nativeState = await window.HexiGridAndroidCall.status(); } catch { androidCallRestoreChecked = false; return; }
+    if (directCall || callStartBusy || !state.data) return;
     if (!nativeState?.active) { clearAndroidCallSnapshot(); return; }
 
     const agent = (state.data.agents || []).find(item => item.id === snapshot?.agentId);
     const room = (state.data.rooms || []).find(item => item.id === snapshot?.roomId);
-    if (!agent || !room) {
+    if (!agent || !room || room.archived || !room.agentIds?.includes(agent.id) || snapshot?.sessionId !== nativeState.sessionId || !nativeState.sessionId) {
       clearAndroidCallSnapshot();
-      await window.HexiGridAndroidCall.stop().catch(() => {});
+      await window.HexiGridAndroidCall.stop({ sessionId: nativeState.sessionId }).catch(() => {});
       setStatus('An interrupted call ended because its conversation could not be restored.', true);
       return;
     }
 
-    directCall = { agentId: agent.id, roomId: room.id, muted: nativeState.muted === true, waiting: false, background: false };
+    directCall = { agentId: agent.id, roomId: room.id, sessionId: nativeState.sessionId,
+      muted: nativeState.muted === true, waiting: false, background: document.hidden === true,
+    };
     renderSelectors();
     const agentSelect = document.querySelector('#liveAgentSelect');
     const roomSelect = document.querySelector('#liveRoomSelect');
@@ -256,30 +295,41 @@
       return;
     }
     setStatus(`Reconnecting the call with ${agent.name}…`);
-    startListening();
+    if (!directCall.background) startListening();
   }
 
   function toggleDirectMute() {
     if (!directCall) return;
+    if (directCall.muted && callCanContinueInBackground()) {
+      updateAndroidCallMute(false);
+      return;
+    }
     directCall.muted = !directCall.muted;
-    if (directCall.muted) stopListening();
-    else if (!directCall.waiting) startListening();
-    saveAndroidCallSnapshot();
-    window.HexiGridAndroidCall?.update?.({ agentName: selectedAgent()?.name || 'Agent', muted: directCall.muted }).catch?.(() => {});
+    if (directCall.muted) { stopListening(); setStatus('Microphone muted · call active.'); }
+    else if (!directCall.waiting && !callCanContinueInBackground()) startListening();
+    updateAndroidCallMute();
     renderCallDirectory();
   }
 
-  async function setContactVisibility(linkId, visible) {
-    if (contactSaveBusy || !connectionForLink(linkId)) return;
-    const hidden = new Set((state.data.settings?.hiddenCallContacts || []).filter(id => connectionForLink(id)));
-    if (visible) hidden.delete(linkId); else hidden.add(linkId);
+  function updateAndroidCallMute(muted = directCall?.muted) {
+    if (!directCall?.sessionId) return;
+    window.HexiGridAndroidCall?.update?.({ sessionId: directCall.sessionId, agentName: selectedAgent()?.name || 'Agent', muted }).catch?.(() => {});
+  }
+
+  async function setContactVisibility(id, visible) {
+    const agentId = connectionForLink(id)?.agentId || id;
+    if (contactSaveBusy || !state.data?.agents?.some(agent => agent.id === agentId)) return;
+    const workspace = state.data;
+    const hidden = hiddenCallProfiles();
+    if (visible) hidden.delete(agentId); else hidden.add(agentId);
     contactSaveBusy = true;
     try {
       const expected = [...hidden];
       const result = await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ hiddenCallContacts: expected }) });
       if (!Array.isArray(result.settings?.hiddenCallContacts) || expected.length !== result.settings.hiddenCallContacts.length || expected.some(id => !result.settings.hiddenCallContacts.includes(id))) throw new Error('The phonebook change was not saved. Reload HexiGrid and try again.');
-      state.data.settings = result.settings;
-      if (!visible && selectedCallLinkId === linkId) selectedCallLinkId = '';
+      if (state.data !== workspace) return;
+      state.data.settings.hiddenCallContacts = result.settings.hiddenCallContacts;
+      if (!visible && connectionForLink(selectedCallLinkId)?.agentId === agentId) selectedCallLinkId = '';
       renderCallDirectory();
       document.querySelector('#callDirectoryTitle')?.focus?.({ preventScroll: true });
       notify(visible ? 'Contact restored.' : 'Contact removed. You can restore it below.');
@@ -359,7 +409,7 @@
     const roomSelect = document.querySelector('#liveRoomSelect');
     if (agentSelect) agentSelect.value = agentId;
     if (roomSelect && transcriptRoomId) roomSelect.value = transcriptRoomId;
-    const links = (state.data.agentLinks || []).filter(item => item.agentId === agentId && !['stale', 'revoked'].includes(item.status) && item.authorizationStatus !== 'revoked');
+    const links = callLinks().filter(item => item.agentId === agentId);
     const link = links.find(item => callReadiness(item).ready) || links[0];
     if (link) {
       const readiness = callReadiness(link);
@@ -384,6 +434,8 @@
   function setStatus(text, error = false) {
     const status = document.querySelector('#liveStatus');
     if (status) { status.textContent = text; status.classList.toggle('error', error); }
+    const voiceStatus = document.querySelector('[data-chat-voice-status]');
+    if (voiceStatus) { voiceStatus.textContent = text; voiceStatus.classList.toggle('error', error); }
     const hint = document.querySelector('#liveSupportHint');
     if (hint && error) hint.textContent = text;
   }
@@ -472,9 +524,17 @@
     if (start) { start.disabled = hasStream || mediaPending; start.textContent = mediaPending ? 'Requesting camera + mic…' : 'Start camera + mic'; }
     if (mic) { mic.disabled = !hasStream; mic.textContent = localStream?.getAudioTracks()?.[0]?.enabled === false ? 'Unmute mic' : 'Mute mic'; }
     if (camera) { camera.disabled = !hasStream; camera.textContent = localStream?.getVideoTracks()?.[0]?.enabled === false ? 'Turn camera on' : 'Turn camera off'; }
-    if (share) { share.disabled = screenPending || !navigator.mediaDevices?.getDisplayMedia; share.textContent = screenPending ? 'Choose a screen…' : hasScreen ? 'Stop screen preview' : 'Preview screen'; }
+    if (share) {
+      const supported = Boolean(window.HexiGridAndroidScreen || navigator.mediaDevices?.getDisplayMedia);
+      share.disabled = screenPending || !supported;
+      share.hidden = Boolean(window.HexiGridAndroidProviderHttp && !supported);
+      share.textContent = screenPending ? 'Choose a screen…' : hasScreen ? 'Stop screen preview' : 'Preview screen';
+    }
+    const screenHelp = document.querySelector('#liveAndroidScreenHelp');
+    if (screenHelp) screenHelp.hidden = !share?.hidden;
     if (frame) frame.disabled = !hasStream && !hasScreen;
-    document.querySelector('#liveStopMedia').disabled = !hasStream && !hasScreen && !mediaPending && !screenPending;
+    const stop = document.querySelector('#liveStopMedia');
+    if (stop) stop.disabled = !hasStream && !hasScreen && !mediaPending && !screenPending;
     updatePrivacy();
   }
 
@@ -487,6 +547,11 @@
       const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
       if (attempt !== mediaAttempt) { stream.getTracks().forEach(track => track.stop()); return; }
       localStream = stream;
+      for (const track of stream.getTracks()) track.addEventListener('ended', () => {
+        if (localStream !== stream) return;
+        releasePreviews({ discardFrame: true });
+        setStatus('Camera or microphone access ended. Start the preview again when ready.');
+      }, { once: true });
       const video = document.querySelector('#liveLocalVideo');
       video.srcObject = localStream; video.hidden = false; document.querySelector('#liveMediaEmpty').hidden = true;
       setStatus('Camera and mic ready'); setButtons();
@@ -497,38 +562,89 @@
   async function toggleScreen() {
     if (screenStream) return stopScreen();
     if (screenPending) return;
-    if (!navigator.mediaDevices?.getDisplayMedia) return setStatus('Screen sharing is not supported by this browser.', true);
+    const android = window.HexiGridAndroidScreen;
+    if (!android && !navigator.mediaDevices?.getDisplayMedia) return setStatus('Screen sharing is not supported by this browser.', true);
     const attempt = ++screenAttempt;
+    if (android) screenRequest = new AbortController();
     screenPending = true; setButtons();
     try {
-      const share = document.querySelector('#liveShareScreen');
-      if (share) { share.disabled = true; share.textContent = 'Choose a screen…'; }
-      setStatus('Choose a window, tab, or screen in the browser dialog. Nothing is shared until you confirm.');
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      setStatus(android ? 'Choose what to preview in Android’s screen sharing dialog.'
+        : 'Choose a window, tab, or screen in the browser dialog. Nothing is shared until you confirm.');
+      const stream = await (android ? android.open({ signal: screenRequest.signal })
+        : navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }));
       if (attempt !== screenAttempt) { stream.getTracks().forEach(track => track.stop()); return; }
       screenStream = stream;
       const video = document.querySelector('#liveScreenVideo'); video.srcObject = screenStream; video.hidden = false;
-      screenStream.getVideoTracks()[0].addEventListener('ended', () => { if (screenStream === stream) stopScreen(); }, { once: true });
-      setStatus('Screen share is on'); setButtons();
-    } catch (error) { if (attempt === screenAttempt) setStatus(error.name === 'NotAllowedError' ? 'Screen sharing was cancelled.' : `Screen sharing could not start: ${error.message}`, true); }
+      screenStream.getVideoTracks()[0].addEventListener('ended', () => {
+        if (screenStream !== stream) return;
+        clearFrame();
+        stopScreen();
+        setStatus('Screen access ended. Start the preview again when ready.');
+      }, { once: true });
+      setStatus(android ? 'Private screen preview is on.' : 'Screen share is on'); setButtons();
+    } catch (error) {
+      if (attempt !== screenAttempt) return;
+      releaseScreen();
+      setButtons();
+      setStatus(error.name === 'NotAllowedError' ? 'Screen sharing was cancelled.' : `Screen sharing could not start: ${error.message}`, true);
+    }
     finally { if (attempt === screenAttempt) { screenPending = false; setButtons(); } }
   }
 
-  function stopScreen() {
+  function stopVisualSharing() {
+    const auto = document.querySelector('#liveAutoFrame');
+    if (auto) auto.checked = false;
+    window.HexiGridRealtime?.stopVisualSharing?.();
+    updatePrivacy(false);
+  }
+
+  function releaseScreen() {
     ++screenAttempt; screenPending = false;
-    screenStream?.getTracks().forEach((track) => track.stop()); screenStream = null;
+    const request = screenRequest; screenRequest = null;
+    const stream = screenStream; screenStream = null;
+    if (request) request.abort();
+    else stream?.getTracks().forEach(track => track.stop());
     const video = document.querySelector('#liveScreenVideo'); if (video) { video.srcObject = null; video.hidden = true; }
+  }
+
+  function stopScreen() {
+    window.HexiGridLiveRecording?.stop();
+    releaseScreen();
+    stopVisualSharing();
     setStatus(localStream ? 'Camera and mic ready' : 'Ready'); setButtons();
+  }
+
+  function releasePreviews({ discardFrame = false, keepScreenChooser = false } = {}) {
+    const hadPreview = Boolean(localStream || screenStream || mediaPending || (screenPending && !keepScreenChooser));
+    ++mediaAttempt; mediaPending = false;
+    window.HexiGridLiveRecording?.stop();
+    const stream = localStream; localStream = null;
+    stream?.getTracks().forEach(track => track.stop());
+    if (!keepScreenChooser) releaseScreen();
+    const video = document.querySelector('#liveLocalVideo'); if (video) { video.srcObject = null; video.hidden = true; }
+    const empty = document.querySelector('#liveMediaEmpty'); if (empty) empty.hidden = false;
+    stopVisualSharing();
+    if (discardFrame) clearFrame();
+    setButtons();
+    return hadPreview;
   }
 
   function stopMedia() {
     stopListening();
-    ++mediaAttempt; mediaPending = false;
-    window.HexiGridLiveRecording?.stop();
-    localStream?.getTracks().forEach((track) => track.stop()); localStream = null; stopScreen();
-    const video = document.querySelector('#liveLocalVideo'); if (video) { video.srcObject = null; video.hidden = true; }
-    const empty = document.querySelector('#liveMediaEmpty'); if (empty) empty.hidden = false;
-    setStatus('Ready'); setButtons();
+    releasePreviews();
+    setStatus('Ready');
+  }
+
+  function closeWorkspaceMedia() {
+    stopListening();
+    turnController?.abort();
+    finishTurnVoice = null;
+    window.HexiGridLiveVoice?.closeFromChat?.();
+    window.HexiGridGeneratedVoice?.closeCustom?.();
+    window.HexiGridLiveVoice?.stop();
+    window.HexiGridRealtime?.stop?.('');
+    releasePreviews({ discardFrame: true });
+    return endDirectCall();
   }
 
   function toggleMic() { const track = localStream?.getAudioTracks()?.[0]; if (track) { track.enabled = !track.enabled; setButtons(); setStatus(track.enabled ? 'Mic on' : 'Mic muted'); } }
@@ -637,7 +753,7 @@
       const model = modelInfo(agentItem.model);
       if (model?.browser) {
         if (turnFrame) throw new Error('This on-device model connection accepts text only. Choose a vision-capable API model to attach a frame.');
-        const generated = await window.HexiGridBrowserChat.completeTurn({ agent: agentItem, room, settings: state.data.settings, memories: state.data.memories, model, modelId: model.remoteModel, ...trace, signal: turn.signal });
+        const generated = await window.HexiGridBrowserChat.completeTurn({ agent: agentItem, room, settings: state.data.settings, memories: state.data.memories, model, modelId: model.remoteModel, ...trace, signal: turn.signal, spokenReply: Boolean(activeCall && !model.androidApp) });
         turn.signal.throwIfAborted();
         response = await api(`/api/rooms/${room.id}/messages/browser`, { method: 'POST', signal: turn.signal, body: JSON.stringify({ agentId: agentItem.id, content: generated.content, inputTokens: generated.inputTokens, outputTokens: generated.outputTokens, inputText: message, outputText: generated.content, usageReservationId: generated.usageReservationId, workspaceContextTag: generated.workspaceContextTag, elapsedMs: generated.elapsedMs, ...trace }) });
       } else {
@@ -692,7 +808,9 @@
       return setStatus('On-device dictation is unavailable in this browser. Use text, or explicitly allow browser-service transcription below.', true);
     if ('processLocally' in instance) instance.processLocally = !remote;
     const agentId = selectedAgent()?.id, roomId = selectedRoom()?.id;
-    instance.hexigridCallAgent = directCall?.agentId === agentId ? selectedAgent()?.name || 'Agent' : '';
+    const ownerCall = directCall?.agentId === agentId ? directCall : null;
+    instance.hexigridCallAgent = ownerCall ? selectedAgent()?.name || 'Agent' : '';
+    instance.hexigridCallSessionId = ownerCall?.sessionId;
     const attempt = ++recognitionAttempt;
     recognition = instance;
     const current = () => recognition === instance && attempt === recognitionAttempt
@@ -703,7 +821,7 @@
     let finalText = '', failed = false;
     instance.onstart = () => { if (!current()) { try { instance.abort(); } catch {} return; } recognitionActive = true; setStatus(remote ? 'Listening · browser-service transcription allowed' : 'Listening · on-device transcription'); document.querySelector('#liveListen').textContent = 'Stop listening'; };
     instance.onresult = (event) => {
-      if (!current() || !listeningRequested) return;
+      if (!current() || !listeningRequested || ownerCall?.muted || (ownerCall && directCall !== ownerCall)) return;
       let interim = '';
       for (let index = event.resultIndex; index < event.results.length; index += 1) { const text = event.results[index][0].transcript; if (event.results[index].isFinal) finalText += ` ${text}`; else interim += text; }
       document.querySelector('#liveInterim').textContent = interim ? `Hearing: ${interim}` : '';
@@ -724,7 +842,7 @@
       failed = true; listeningRequested = false;
       if (directCall?.agentId === agentId) {
         directCall.muted = true;
-        window.HexiGridAndroidCall?.update?.({ agentName: selectedAgent()?.name || 'Agent', muted: true }).catch?.(() => {});
+        updateAndroidCallMute();
         renderCallDirectory();
       }
       setStatus(event.error === 'language-not-supported'
@@ -785,6 +903,7 @@
       const response = await api('/api/live/transcripts', { method: 'POST', body: JSON.stringify(payload) });
       if (response.transcript) state.data.liveTranscripts = [response.transcript, ...(state.data.liveTranscripts || []).filter(item => item.id !== response.transcript.id)];
       renderSavedTranscripts();
+      window.dispatchEvent(new CustomEvent('hexigrid:saved-transcripts-changed'));
       if (transcriptContext === context) savedTranscript = snapshot;
       if (transcriptContext === context && transcript === snapshot) {
         setStatus(filedInChat ? 'Transcript saved in Chat and in saved call history.' : 'Transcript saved locally.');
@@ -802,6 +921,7 @@
     try {
       await api(`/api/live/transcripts/${transcriptId}`, { method: 'DELETE' });
       state.data.liveTranscripts = (state.data.liveTranscripts || []).filter((item) => item.id !== transcriptId);
+      window.dispatchEvent(new CustomEvent('hexigrid:saved-transcripts-changed'));
       renderSavedTranscripts(); notify('Saved transcript deleted.');
     } catch (error) { notify(error.message, true); }
   }
@@ -818,12 +938,16 @@
         <section class="panel live-stage"><header class="module-header"><div><div class="eyebrow">PRIVATE PREVIEW</div><h3>Camera and screen</h3></div><span class="status-badge" id="livePrivacyBadge">LOCAL ONLY</span></header><div class="live-video-stage"><div id="liveMediaEmpty" class="live-media-empty"><span class="live-core">◈</span><strong>Camera is off</strong><p>Press Start camera + mic when you are ready. The browser will ask for permission.</p></div><div id="liveAvatarModel" class="live-avatar-model" hidden></div><video id="liveLocalVideo" class="live-video" autoplay muted playsinline hidden></video><video id="liveScreenVideo" class="live-screen-video" autoplay muted playsinline hidden></video><div class="live-agent-presence"><span class="presence-wave"><i></i><i></i><i></i></span><strong id="liveAgentPresence">Choose an agent</strong><small>Agent replies appear as text and can be read aloud by this browser.</small></div></div><div class="live-controls"><button class="primary-button" id="liveStartMedia" type="button" data-live-action="start-media">Start camera + mic</button><button class="secondary-button" id="liveMuteMic" type="button" data-live-action="mute" disabled>Mute mic</button><button class="secondary-button" id="liveToggleCamera" type="button" data-live-action="camera" disabled>Turn camera off</button><button class="secondary-button" id="liveShareScreen" type="button" data-live-action="screen">Preview screen</button><button class="ghost-button" id="liveStopMedia" type="button" data-live-action="stop-media" disabled>Stop media</button></div><div id="liveRecordingControls" class="live-recording-controls"></div><p id="liveSupportHint" class="microcopy">The agent cannot see this preview. Nothing records automatically; recording requires a separate click and saves directly to your device.</p></section>
         <section class="panel live-conversation"><header class="module-header"><div><div class="eyebrow">ONE RESPONDER AT A TIME</div><h3>Live conversation</h3></div><span class="status-badge">TEXT + VOICE</span></header><div class="live-selectors"><label>Agent<select id="liveAgentSelect"></select></label><label>Room<select id="liveRoomSelect"></select></label></div><div class="live-wake-controls"><label class="checkbox-control"><input id="liveWakeWordEnabled" type="checkbox"> Wait for a wake phrase</label><label>Wake phrase<input id="liveWakeWord" maxlength="80" placeholder="Optional, e.g. hey grid"></label></div><p id="liveNoAgent" class="empty-state hidden">Add an agent in Agents first. This view will populate automatically.</p><ol id="liveTranscript" class="live-transcript"></ol><p id="liveInterim" class="live-interim" aria-live="polite"></p><label class="check-line"><input id="liveRemoteSpeech" type="checkbox"/>Allow browser-service transcription</label><p class="microcopy">Dictation uses on-device processing by default. Enabling this option permits your browser to send microphone audio to its speech service. Recognized text goes to the selected agent. Changing the agent, room, or this option stops dictation.</p><form id="liveMessageForm" class="live-composer"><textarea id="liveMessageInput" rows="3" placeholder="Type a message, or start listening…"></textarea><div><button class="primary-button" type="submit">Send to agent</button><button class="secondary-button" id="liveListen" type="button" data-live-action="listen">Start listening</button><button class="ghost-button" id="liveStopReply" type="button" data-live-action="stop-reply">Stop voice</button></div></form><div class="live-record-actions"><button class="secondary-button" id="liveSaveTranscript" type="button" data-live-action="save-transcript" disabled>Save transcript</button><button class="ghost-button" type="button" data-live-action="clear-transcript">Clear this session</button></div><div id="liveSavedTranscripts" class="live-saved-transcripts"></div></section>
       </div>
-      <section class="panel live-voice-panel"><header class="module-header"><div><div class="eyebrow">VOICE PREVIEW</div><h3>Choose how this agent sounds</h3></div><span class="status-badge">BROWSER VOICE</span></header><p class="panel-copy">These are voices your device already provides. HexiGrid does not upload recordings or clone a voice. Preview three options, then save the one you like to the selected agent.</p><div class="live-voice-controls"><label>Voice<select id="liveVoiceSelect"></select></label><label>Rate<input id="liveVoiceRate" type="range" min="0.5" max="2" step="0.01" value="1"></label><label>Pitch<input id="liveVoicePitch" type="range" min="0" max="2" step="0.01" value="1"></label><label>Volume<input id="liveVoiceVolume" type="range" min="0.1" max="1" step="0.01" value="0.72"></label></div><div class="live-voice-actions"><button class="secondary-button" type="button" data-live-voice-action="preview" data-preview="0">Preview 1</button><button class="secondary-button" type="button" data-live-voice-action="preview" data-preview="1">Preview 2</button><button class="secondary-button" type="button" data-live-voice-action="preview" data-preview="2">Preview 3</button><button class="primary-button" type="button" data-live-voice-action="save">Save voice</button><button class="ghost-button" type="button" data-live-voice-action="stop">Stop preview</button></div><p id="liveVoiceSupport" class="microcopy">Checking this browser’s speech voices…</p><p id="liveVoiceValue" class="microcopy">1.00× · pitch 1.00</p></section></div></details>`;
+      <section class="panel live-voice-panel"><header class="module-header"><div><div class="eyebrow">VOICE PREVIEW</div><h3>Choose how this agent sounds</h3></div><span class="status-badge">DEVICE VOICE</span></header><p class="panel-copy">Choose a device voice, try the samples, and save your choice for this agent.</p><div id="expressiveVoiceControls" class="live-voice-actions" hidden><button class="secondary-button" type="button" data-live-voice-action="install-expressive">Download expressive voices</button><button class="ghost-button" type="button" data-live-voice-action="discard-expressive" hidden>Discard partial download</button><span class="microcopy">207 MB once on this device. Voice generation works offline after download.</span><p id="expressiveVoiceStatus" role="status" aria-live="polite"></p></div><div class="live-voice-controls"><label>Voice<select id="liveVoiceSelect"></select></label><label>Rate<input id="liveVoiceRate" type="range" min="0.5" max="2" step="0.01" value="1"></label><label>Pitch<input id="liveVoicePitch" type="range" min="0" max="2" step="0.01" value="1"></label><label>Volume<input id="liveVoiceVolume" type="range" min="0.1" max="1" step="0.01" value="0.72"></label></div><div class="live-voice-actions"><button class="secondary-button" type="button" data-live-voice-action="preview" data-preview="0">Greeting</button><button class="secondary-button" type="button" data-live-voice-action="preview" data-preview="1">Reassuring</button><button class="secondary-button" type="button" data-live-voice-action="preview" data-preview="2">Surprised</button><button class="primary-button" type="button" data-live-voice-action="save">Save voice</button><button class="ghost-button" type="button" data-live-voice-action="stop">Stop preview</button></div><p id="liveVoiceSupport" class="microcopy">Checking this browser’s speech voices…</p><p id="liveVoiceValue" class="microcopy">1.00× · pitch 1.00</p></section></div></details>`;
     if (window.HexiGridAndroidProviderHttp) {
       const help = section.querySelector('.call-directory .panel-copy');
       if (help) help.textContent = window.HexiGridAndroidCall
         ? 'On Android 11 and newer, you can switch apps during a call. Keep the HexiGrid call notification to mute or hang up. Older Android versions need HexiGrid open.'
         : 'Choose an agent to call. Your conversation is saved as text in Chat.';
+      section.querySelector('.live-controls')?.insertAdjacentHTML('afterend',
+        '<p id="liveAndroidScreenHelp" class="microcopy" hidden>Screen preview is unavailable on this Android device.</p>');
+      const tools = section.querySelector('.call-tools-disclosure');
+      tools?.addEventListener('toggle', () => { if (!tools.open) releasePreviews({ discardFrame: true }); });
     }
     section.querySelector('.live-controls')?.insertAdjacentHTML('beforeend', '<button class="secondary-button" id="liveCaptureFrame" type="button" data-live-action="capture-frame" disabled>Attach current frame</button>');
     section.querySelector('#liveRecordingControls')?.insertAdjacentHTML('beforebegin', '<div id="liveFrameAttachment" class="live-frame-attachment"><img id="liveFramePreview" alt="Frame attached to the next agent message" hidden><button class="ghost-button" id="liveClearFrame" type="button" data-live-action="clear-frame" hidden>Remove frame</button></div>');
@@ -843,7 +967,7 @@
       if (!agent) return;
       if (select.value === '__provider__') return;
       try {
-        const paired = (state.data.agentLinks || []).some(link => link.agentId === agent.id && link.status !== 'revoked' && link.authorizationStatus !== 'revoked');
+        const paired = callLinks().some(link => link.agentId === agent.id);
         const voiceProfile = { ...agent.voiceProfile, engine: paired && !select.value ? 'agent' : 'browser', voiceName: select.value };
         const result = await api(`/api/agents/${agent.id}`, { method: 'PATCH', body: JSON.stringify({ voiceProfile }) });
         Object.assign(agent, result.agent);
@@ -852,6 +976,7 @@
       } catch (error) { setStatus(error.message, true); renderCallDirectory(); }
     });
     (window.HexiGridAndroidVoice?.engine || window.speechSynthesis)?.addEventListener?.('voiceschanged', renderCallDirectory);
+    window.addEventListener?.('hexigrid:expressive-voices-changed', renderCallDirectory);
     document.addEventListener('click', (event) => {
       const setup = event.target.closest('[data-call-setup]');
       if (setup) {
@@ -899,33 +1024,58 @@
       }
       if (event.target.matches('#liveAgentSelect, #liveAutoFrame')) updatePrivacy();
     });
-    document.addEventListener('visibilitychange', () => {
+    document.addEventListener('visibilitychange', async () => {
       if (document.hidden) {
+        const stoppedPreview = window.HexiGridAndroidProviderHttp && releasePreviews({
+          discardFrame: true,
+          keepScreenChooser: Boolean(screenPending && screenRequest && !screenStream),
+        });
         if (directCall && callCanContinueInBackground()) {
           directCall.background = true; renderCallDirectory();
           setStatus('Call continues in the background. Use the HexiGrid call notification to mute or end it.');
         } else {
           if (directCall) { directCall.background = true; renderCallDirectory(); setStatus('Call paused while HexiGrid is in the background.'); }
+          else if (stoppedPreview) setStatus('Preview stopped while HexiGrid was in the background.');
           if (recognitionActive || listeningRequested) stopListening();
         }
       } else if (directCall?.background) {
+        const call = directCall;
+        if (callCanContinueInBackground()) {
+          const latest = await window.HexiGridAndroidCall.status().catch(() => null);
+          if (directCall !== call || document.hidden) return;
+          if (!latest?.active || latest.sessionId !== call.sessionId) { endDirectCall({ serviceEnded: Boolean(latest) }); return; }
+          call.muted = latest.muted === true;
+          if (call.muted && (recognitionActive || listeningRequested)) stopListening();
+        }
         directCall.background = false; renderCallDirectory();
         if (!directCall.muted && !directCall.waiting && !recognitionActive && !listeningRequested) startListening();
       }
     });
+    window.addEventListener('hexigrid:view-change', event => {
+      if (window.HexiGridAndroidProviderHttp && event.detail?.previousView === 'live' && event.detail.view !== 'live') {
+        releasePreviews({ discardFrame: true });
+      }
+    });
     window.addEventListener('hexigrid:android-call-action', event => {
       const action = event.detail?.action;
-      if (!directCall) return;
-      if (action === 'end') { endDirectCall(); return; }
+      if (!directCall || !directCall.sessionId || event.detail?.sessionId !== directCall.sessionId) return;
+      if (action === 'end') { endDirectCall({ serviceEnded: true }); return; }
       if (action !== 'mute') return;
-      directCall.muted = event.detail?.muted === true;
-      saveAndroidCallSnapshot();
+      const muted = event.detail?.muted === true;
+      const changed = directCall.muted !== muted;
+      directCall.muted = muted;
       if (directCall.muted) stopListening();
       else if (!directCall.waiting && !recognitionActive && !listeningRequested) startListening();
       renderCallDirectory();
-      setStatus(directCall.muted ? 'Microphone muted · call active.' : 'Microphone on · call active.');
+      if (changed) setStatus(directCall.muted ? 'Microphone muted · call active.' : 'Microphone on · call active.');
     });
-    window.addEventListener('beforeunload', () => { if (directCall) endDirectCall(); stopMedia(); window.HexiGridLiveVoice?.stop(); });
+    window.addEventListener('beforeunload', () => {
+      if (directCall) {
+        if (callCanContinueInBackground()) { stopListening(); turnController?.abort(); }
+        else endDirectCall();
+      }
+      stopMedia(); window.HexiGridLiveVoice?.stop();
+    });
   }
 
   window.addEventListener('hexigrid:rendered', () => { mount(); renderSelectors(); renderSavedTranscripts(); void restoreAndroidCallAfterReload(); });
@@ -935,7 +1085,7 @@
     window.focus();
     openAgentModal(item.id, { section: 'appearance' });
   }
-  window.HexiGridLiveCall = Object.freeze({ selectedAgent, selectedRoom, agentForLink, nameForLink, setStatus, renderSelectors, renderCallDirectory, setContactVisibility, activeMediaStream, addEntry, frameFromPreview, updatePrivacy, editCallAvatar, openSavedTranscript, requestCallFromChat, setTranscriptContext });
+  window.HexiGridLiveCall = Object.freeze({ selectedAgent, selectedRoom, agentForLink, nameForLink, setStatus, renderSelectors, renderCallDirectory, setContactVisibility, activeMediaStream, addEntry, frameFromPreview, updatePrivacy, editCallAvatar, openSavedTranscript, requestCallFromChat, setTranscriptContext, closeWorkspaceMedia, activeCall: () => Boolean(directCall || callStartBusy || window.HexiGridIncomingVoiceCall?.hasLiveCall?.()) });
   bind();
   setTimeout(mount, 0);
 })();

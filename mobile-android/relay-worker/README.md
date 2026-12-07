@@ -13,6 +13,8 @@ This Worker/Durable Object is the PC-independent carrier for the existing signed
 
 The Worker does not decrypt Link secrets, chat text, transcripts, files, or tool payloads. Production clients place Link request/response bodies inside AES-GCM envelopes from `lib/agent-relay-crypto.mjs` / the Android Link protocol. The Worker does see device/invitation/connection routing IDs, message sizes, and timing; a malicious authorized client could still send data outside the protocol, so this is not a content-inspection or DLP boundary.
 
+The first connection uses an unexpired invitation. After pairing consumes it, a client resumes with the connection ID, originating invitation ID and saved Link credential. Revoking the Link removes its relay authorization.
+
 ## Local development
 
 Use the root project Node runtime, run `node prepare-assets.mjs`, then `npx wrangler dev --local` with this directory's `wrangler.jsonc`. Local execution does not deploy anything. Do not run `wrangler deploy` until the owner explicitly approves a relay deployment. Workers Free currently has bounded Durable Object quotas; exceeding a free quota fails closed rather than being treated as guaranteed service capacity.

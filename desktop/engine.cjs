@@ -56,7 +56,7 @@ async function verifiedExisting(port, referenceRoot = path.resolve(__dirname, '.
   } catch { return null; }
 }
 
-async function startEngine({ root, node, dataDir, browserElectron, port = 4318, reuse = true, attachOnly = false, onFailure = () => {} }) {
+async function startEngine({ root, node, dataDir, browserElectron, googleDesktopClientId, port = 4318, reuse = true, attachOnly = false, onFailure = () => {} }) {
   // Attach only to a verified local engine. Never stop or copy an existing workspace.
   if (reuse || attachOnly) {
     const existing = await verifiedExisting(port, root);
@@ -75,6 +75,7 @@ async function startEngine({ root, node, dataDir, browserElectron, port = 4318, 
     PATH: `${path.dirname(node)}${path.delimiter}${process.env.PATH || ''}` };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH', 'HEXIGRID_AGENT_RELAY_PUBLIC_ORIGIN', 'HEXIGRID_RELEASE_MANAGER_ROOT']) delete env[key];
   if (browserElectron) env.HEXIGRID_BROWSER_ELECTRON = browserElectron;
+  if (googleDesktopClientId) env.HEXIGRID_GOOGLE_DESKTOP_CLIENT_ID = googleDesktopClientId;
   const launch = async () => {
     child = spawn(node, [path.join(root, 'server.mjs')], { cwd: root, env, windowsHide: true, stdio: 'ignore' });
     child.once('error', () => onFailure('The local engine could not start. Reopen HexiGrid to retry.'));

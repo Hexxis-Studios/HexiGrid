@@ -37,7 +37,6 @@ html[data-theme="aurora-light"]{--brand-word-a:#292630;--brand-word-b:#6b56b3;--
   body:not(.reduce-motion) #view-room .message.search-match .message-content { animation: searchMatch 900ms ease-out both; }
   @media (hover: hover) {
     body:not(.reduce-motion) .connection-pill:not(.hidden):hover { border-color: color-mix(in srgb, var(--mint) 38%, var(--line)); background: color-mix(in srgb, var(--surface-2) 86%, transparent); box-shadow: 0 6px 18px #0002; }
-    body:not(.reduce-motion) #view-room .room-item:hover { transform: translateX(2px); }
     body:not(.reduce-motion) #view-agents .agent-row:hover { border-color: color-mix(in srgb, var(--mint) 35%, var(--line)); }
     body:not(.reduce-motion) :is(#view-agents .agent-card, #view-tasks .task-item) { transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease; }
     body:not(.reduce-motion) :is(#view-agents .agent-card, #view-tasks .task-item):hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--mint) 32%, var(--line)); box-shadow: 0 12px 28px #0003; }

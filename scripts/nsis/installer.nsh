@@ -19,6 +19,19 @@
   ${endif}
 !macroend
 
+!macro customCheckAppRunning
+  ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    ; Test write access to this installation's image without modifying it.
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\${APP_EXECUTABLE_FILENAME}", i 0x40000000, i 7, p 0, i 3, i 0x80, p 0) p.r0'
+    ${if} $0 == -1
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Setup cannot update or remove the selected HexiGrid installation. Quit that copy from the notification area and check write access to its installation folder, then try again." /SD IDOK
+      SetErrorLevel 1
+      Quit
+    ${endif}
+    System::Call 'kernel32::CloseHandle(p r0)'
+  ${endif}
+!macroend
+
 !macro customInstall
   AddSize ${HEXOS_ISO_KIB}
   StrCpy $0 "$EXEDIR\hexos-amd64.iso"

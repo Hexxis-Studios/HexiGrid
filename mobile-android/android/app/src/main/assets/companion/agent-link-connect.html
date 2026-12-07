@@ -31,8 +31,10 @@
         <h2 id="agentWorkspaceTitle">Agent actions</h2>
         <pre id="agentOrientation" aria-label="Connection orientation"></pre>
         <p id="agentCapabilities"></p>
+        <button type="button" id="refreshAgentActions">Refresh available actions</button>
         <form id="agentActionForm">
           <label for="agentActionSelect">Action<select id="agentActionSelect" required></select></label>
+          <details><summary>Action arguments</summary><pre id="agentActionHelp"></pre></details>
           <label for="agentActionInput">Input (JSON)<textarea id="agentActionInput" rows="8" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></label>
           <button id="agentActionRun" type="submit">Run action</button>
         </form>

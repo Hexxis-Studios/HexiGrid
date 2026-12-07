@@ -41,7 +41,7 @@ test('rolling usage totals and chart include exact boundary once and exclude fut
   assert.equal(chartCounts.reduce((sum, count) => sum + count, 0), 66);
   const latest = controls.at(-1);
   const localOptions = { dateStyle: 'medium', timeStyle: 'short' };
-  const expectedDetail = `${new Date(at).toLocaleTimeString([], { hour: 'numeric' })} · 55 tokens · Local interval: ${new Date(at - 2 * 3600000).toLocaleString([], localOptions)} → ${new Date(at).toLocaleString([], localOptions)}`;
+  const expectedDetail = `${new Date(at).toLocaleTimeString([], { hour: 'numeric' })} · 55 tokens · Local interval: ${new Date(at - 2 * 3600000).toLocaleString([], localOptions)} → ${new Date(at).toLocaleString([], localOptions)} · Provider-reported tokens`;
   assert.equal(attribute(latest, 'aria-label'), expectedDetail);
   assert.equal(attribute(latest, 'data-usage-detail'), expectedDetail);
   assert.match(latest, /type="button"/);
@@ -55,7 +55,8 @@ test('chart buttons expose zero values, safely escaped labels, and native focus 
   assert.equal(controls.length, 12);
   assert.ok(controls.every(markup => /aria-label=".*0 tokens · Local interval:/.test(markup)));
   assert.match($('#usageChart').innerHTML, /<span class="usage-bar-value">0<\/span>/);
-  assert.match(controls[0], /data-usage-detail="&lt;hour &amp; &quot;label&quot;&gt; · 0 tokens · Local interval: &lt;local &amp; &quot;interval&quot;&gt; → &lt;local &amp; &quot;interval&quot;&gt;"/);
+  assert.match($('#usageChart').innerHTML, /<i class="level" hidden aria-hidden="true"><\/i>/);
+  assert.match(controls[0], /data-usage-detail="&lt;hour &amp; &quot;label&quot;&gt; · 0 tokens · Local interval: &lt;local &amp; &quot;interval&quot;&gt; → &lt;local &amp; &quot;interval&quot;&gt; · No requests recorded"/);
   assert.doesNotMatch(controls[0], /(?:aria-label|data-usage-detail)="</);
   assert.match(appScript, /document\.addEventListener\("focusin", \(event\) => \{[\s\S]*?#usageChartDetail/);
   assert.match(appScript, /const usageBar = event\.target\.closest\("#usageChart \[data-usage-detail\]"\);/);
@@ -71,7 +72,7 @@ test('usage remains token-only and clearly separates local counts from provider 
 
   assert.equal($('#usageTotal').textContent, '5,000');
   assert.doesNotMatch(JSON.stringify(report({ days: 1 })), /currency|price|cost|bill|usd/i);
-  assert.doesNotMatch([$('#usageTotal').textContent, $('#usageBudgetFeedback').textContent, $('#usageLegend').innerHTML].join(' '), /(?:\$|€|£|¥)\s?\d/u);
+  assert.doesNotMatch([$('#usageTotal').textContent, $('#usageBudgetFeedback').textContent, $('#usageTotalMetering').textContent].join(' '), /(?:\$|€|£|¥)\s?\d/u);
   const usageHeader = pageMarkup.slice(pageMarkup.indexOf('<section id="view-usage"'), pageMarkup.indexOf('<div class="usage-controls panel">'));
   assert.doesNotMatch(usageHeader, /<p\b/i);
   assert.match(pageMarkup, /this is not a spending cap/i);
@@ -85,12 +86,12 @@ test('rendering a new period or agent filter clears the previous chart detail', 
   $('#usageChartDetail').textContent = 'Old chart value';
   state.usagePeriod = 'week';
   render();
-  assert.equal($('#usageChartDetail').textContent, 'Scroll horizontally across longer ranges. Tap or focus a bar to see its exact token count and local interval.');
+  assert.equal($('#usageChartDetail').textContent, 'Select a bar for its count and time range.');
   assert.equal($('#usageChart').dataset.columns, '7');
   $('#usageChartDetail').textContent = 'Old chart value';
   $('#usageAgentFilter').value = 'a';
   render();
-  assert.equal($('#usageChartDetail').textContent, 'Scroll horizontally across longer ranges. Tap or focus a bar to see its exact token count and local interval.');
+  assert.equal($('#usageChartDetail').textContent, 'Select a bar for its count and time range.');
   assert.equal($('#usageAgentFilter').value, 'a');
   state.usagePeriod = 'month';
   render();
@@ -100,12 +101,13 @@ test('agent filter and metering labels agree for exact, estimated and unattribut
   const { state, $, render, record } = fixture();
   state.data.usage = [record('a', 1, 10, 1, false), record('b', 1, 20, 2, true), record('gone', 1, 30, 3, undefined)];
   render();
+  assert.equal($('#usageTotalMetering').textContent, 'Includes estimates');
   assert.match($('#usageAgentBreakdown').innerHTML, /Same · a.*11 tokens · Provider-reported tokens/);
   assert.match($('#usageAgentBreakdown').innerHTML, /Same · b.*22 tokens · Includes estimates/);
   assert.match($('#usageAgentBreakdown').innerHTML, /Removed agent · gone.*33 tokens · Metering source not recorded/);
   $('#usageAgentFilter').value = 'a'; render();
   assert.equal($('#usageTotal').textContent, '11');
-  assert.match($('#usageLegend').innerHTML, /Provider-reported tokens/);
+  assert.equal($('#usageTotalMetering').textContent, 'Provider-reported tokens');
   assert.doesNotMatch($('#usageAgentBreakdown').innerHTML, /Same · b/);
 });
 test('unconfirmed provider reservations are labeled and remain visible in the usage report', () => {
@@ -113,7 +115,7 @@ test('unconfirmed provider reservations are labeled and remain visible in the us
   state.data.usage = [{ ...record('a', 1, 12, 8, true), unconfirmed: true }];
   render();
   assert.match($('#usageAgentBreakdown').innerHTML, /Includes unconfirmed estimates/);
-  assert.match($('#usageLegend').innerHTML, /Includes unconfirmed estimates/);
+  assert.equal($('#usageTotalMetering').textContent, 'Includes unconfirmed estimates');
   assert.equal(report({ days: 1 }).unconfirmedRequests, 1);
 });
 test('removed selected agent resets to all before accounting; empty known agent stays empty', () => {

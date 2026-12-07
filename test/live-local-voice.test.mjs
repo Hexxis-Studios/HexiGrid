@@ -6,10 +6,14 @@ const source=await readFile(new URL('../public/live-voice.js',import.meta.url),'
 function fixture(voices){
   let currentVoices=voices;
   const nodes=new Map(), spoken=[], statuses=[], listeners=new Map();
-  const node=selector=>{if(!nodes.has(selector))nodes.set(selector,{value:'',textContent:'',innerHTML:''});return nodes.get(selector);};
+  const node=selector=>{
+    if(selector==='#expressiveVoiceControls') return null;
+    if(!nodes.has(selector))nodes.set(selector,{value:'',textContent:'',innerHTML:''});
+    return nodes.get(selector);
+  };
   const window={speechSynthesis:{getVoices:()=>currentVoices,speak:u=>spoken.push(u),cancel(){},addEventListener(){}},SpeechSynthesisUtterance:class{constructor(text){this.text=text;}},HexiGridLiveCall:{selectedAgent:()=>({id:'a'}),setStatus:(...args)=>statuses.push(args)}};
   vm.runInNewContext(source,{window,SpeechSynthesisUtterance:window.SpeechSynthesisUtterance,document:{querySelector:node,addEventListener:(name,fn)=>listeners.set(name,fn)}});
-  return {voice:window.HexiGridLiveVoice,spoken,statuses,node,listeners,replace:voices=>{currentVoices=voices;}};
+  return {window,voice:window.HexiGridLiveVoice,spoken,statuses,node,listeners,replace:voices=>{currentVoices=voices;}};
 }
 const local={name:'Local device',lang:'en-US',localService:true}, remote={name:'Remote default',lang:'en-US',localService:false,default:true};
 test('free output excludes remote voices and assigns an explicit local voice even for default selection',()=>{
@@ -33,4 +37,30 @@ test('stopped and replaced voice callbacks cannot overwrite the current status',
   ui.voice.stop();next.onstart();next.onend();assert.equal(ui.statuses.length,count);
   ui.voice.speak('Third');ui.listeners.get('change')({target:{matches:s=>s==='#liveAgentSelect'}});
   ui.spoken[2].onend();assert.equal(ui.statuses.length,count);
+});
+
+test('a saved expressive preset uses the local worker and keeps its assignment when the pack is absent',()=>{
+  const ui=fixture([local]);
+  const synth=[];
+  let installed=true;
+  ui.window.HexiGridExpressiveVoice={
+    options:()=>installed?[{name:'supertonic-3:F1',label:'Female 1'},{name:'supertonic-3:M1',label:'Male 1'}]:[],
+    installed:()=>installed,
+    stop(){},
+    speak:(text,profile,callbacks)=>synth.push({text,profile,callbacks}),
+  };
+  ui.voice.refreshVoices();
+  assert.match(ui.node('#liveVoiceSelect').innerHTML,/Female 1.*Male 1/);
+  const agent={voiceProfile:{voiceName:'supertonic-3:M1',rate:1,volume:.7}};
+  assert.equal(ui.voice.speak('Local reply',agent),true);
+  assert.equal(synth[0].profile.voiceName,'supertonic-3:M1');
+  assert.equal(ui.spoken.length,0);
+  ui.voice.stop();
+  const statuses=ui.statuses.length;
+  synth[0].callbacks.onStart();
+  assert.equal(ui.statuses.length,statuses);
+  installed=false;
+  assert.equal(ui.voice.speak('Local reply',agent),false);
+  assert.equal(ui.spoken.length,0);
+  assert.match(ui.statuses.at(-1)[0],/Download expressive voices/);
 });

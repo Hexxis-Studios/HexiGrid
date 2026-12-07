@@ -7,12 +7,16 @@
 3. Open **HexiGrid** from the desktop or Start menu.
 4. Complete setup, then connect your own agent or model.
 
-The Windows x64 installer includes its runtime. The QA installer is unsigned, so Windows may identify its publisher as unknown.
+The Windows x64 installer includes its runtime. The v0.1.0 open-testing installer is unsigned, so Windows may identify its publisher as unknown.
+
+## Prepare a Windows package from source
+
+Set `HEXIGRID_DESKTOP_QEMU_DIR` to the reviewed portable Windows runtime and `HEXIGRID_DESKTOP_QEMU_SOURCE_TAR` to its matching source archive. Run `npm run desktop:build -- --check-windows-vm-inputs` to verify the pair without creating a package. A Windows build checks the archive checksum and the complete runtime inventory before launching the QEMU version probes. Keep the generated source archive and `VM-SOURCE-COMPANION.json` with the installer, matching ISO and build report. The receipt identifies the exact installer and source archive by SHA-256.
 
 ## Sign in or recover access
 
-- To reopen an existing workspace, enter its **Local passcode** or select **Continue with Google** and choose the account already linked to it.
-- If you create a local passcode, use at least 10 characters and save the recovery code shown once during setup. For a Google-linked workspace, **Configure → Settings → Backup → Add local passcode** adds an offline sign-in option.
+- Choose **Continue with Google**. Use the same Google account when you open your workspace on another device. You can sign out from **Owner settings**.
+- To use a device-local workspace, choose the local passcode option. Use at least 10 characters and save the recovery code shown during setup.
 - If you forget the local passcode, open HexiGrid on the computer hosting the workspace and choose **Use a recovery code** on the unlock screen. Enter the saved code and a new passcode, then save the replacement code. This revokes earlier signed-in sessions. Keep your encrypted backup and its separate passphrase for data recovery.
 - If HexiGrid says it is disconnected, check that the app or host is running, then choose **Try again**. **Offline help** has the reconnect steps. If a message or task was interrupted, check **Dashboard → Activity** before retrying it.
 
@@ -39,11 +43,13 @@ Desktop data is stored separately from program files in your Windows roaming app
 
 The desktop app uses a separate workspace from an installation run from source. It does not automatically copy or stop that installation. To move data:
 
-1. In the original workspace, open **Configure → Settings → Backup** and choose **Download encrypted backup**.
-2. Open the desktop app, sign in, and choose **Configure → Settings → Backup → Restore encrypted backup**. Select the backup file, enter its passphrase, and review the confirmation.
+1. In the original workspace, open **Configure → Settings → Security** and choose **Download encrypted backup**.
+2. Open the desktop app, sign in, and choose **Configure → Settings → Security → Restore encrypted backup**. Select the backup file, enter its passphrase, and review the confirmation.
 3. Check the restored data before removing the original or its backup.
 
 If you restore the wrong file, use **Undo last restore** in the same section when a recovery point is available. Restored accounts and device connections need review before reuse.
+
+![Local encrypted backup, snapshot, and restore controls under Settings Security](../public/help/backup-controls.webp)
 
 ## HexOS Browser and the VM
 

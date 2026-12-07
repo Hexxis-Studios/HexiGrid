@@ -4,11 +4,16 @@ function usesPairedAgentModel(item) {
   return Boolean(item && (['ilands-link', 'agent-link'].includes(item.transport) || agentRosterLink(item)));
 }
 
-function agentSavedModelLabel(id) {
+function savedAgentProvider(modelId) {
+  const match = /^provider:([^:]+):/.exec(String(modelId || ''));
+  return match ? state.data.providers?.find(provider => provider.id === match[1]) : undefined;
+}
+
+function agentSavedModelLabel(id, provider) {
   const value = String(id || '');
   const codex = /^harness:codex:model:([A-Za-z0-9._-]+)$/.exec(value);
   if (codex) return `Codex · ${codex[1]} · not in current model list`;
-  if (value.startsWith('provider:')) return 'Disconnected model';
+  if (value.startsWith('provider:')) return provider ? modelLabelForSavedProvider(provider, value) : 'Disconnected model';
   return value || 'Default';
 }
 
@@ -31,13 +36,14 @@ function agentRosterAccountLabel(item) {
   if (label) return label;
   if (agentRosterLink(item)) return 'Agent Link paired';
   if (item.transport === 'local-opencode' && item.codexPoolAccountId) return 'Codex pool account assigned';
+  if (item.transport === 'local-opencode' && String(item.model || '').startsWith('harness:opencode:')) return 'Uses the installed OpenCode connection';
   if (item.transport === 'ilands-runner' && item.runnerProfileId && item.ilandsAgentId) return 'iLands Runner linked';
   return 'No account linked';
 }
 
 function agentRosterLink(item) {
   return (state.data.agentLinks || [])
-    .filter((link) => link.agentId === item.id && link.authorizationStatus === "connected")
+    .filter((link) => link.agentId === item.id && link.authorizationStatus === "connected" && link.purpose !== 'profile-return')
     .sort((a, b) => Date.parse(b.connectedAt || 0) - Date.parse(a.connectedAt || 0))[0] || null;
 }
 
@@ -53,16 +59,34 @@ function agentRosterSource(item) {
 
 function agentRosterConnectionState(item) {
   const link = agentRosterLink(item);
-  const paired = usesPairedAgentModel(item);
-  if (!paired && (item.transport === 'browser' || String(item.model || '').startsWith('provider:')) && !modelInfo(item.model)) {
-    return { label: item.model ? 'Model unavailable' : 'Choose a model', className: '', health: 'attention' };
-  }
   if (link) {
     const presence = window.HexiGridViewRenderers.linkPresence(link);
     const health = presence.state === 'online' ? 'ready' : presence.label === 'Paired · heartbeat idle' ? 'waiting' : 'attention';
     return { ...agentRosterPresence(link), health };
   }
-  if (paired) return { label: 'Offline', className: '', health: 'attention' };
+  if (usesPairedAgentModel(item)) return { label: 'No active link', className: '', health: 'attention' };
+  const savedModel = String(item.model || '');
+  if (['local-opencode', 'browser'].includes(item.transport)) {
+    if (savedModel.startsWith('provider:')) {
+      const provider = savedAgentProvider(savedModel);
+      const model = modelInfo(savedModel);
+      if (model && modelAllowedByPreference(model)) return { label: 'Connected', className: 'linked', health: 'ready' };
+      const label = model ? 'Unavailable under model policy' : provider && !provider.hasKey && providerUsesAccountSignIn(provider)
+        ? 'Sign-in needed' : 'Model unavailable';
+      return { label, className: '', health: 'attention' };
+    }
+    if (state.data.bridge?.standaloneBrowser && savedModel.startsWith('harness:')) {
+      return { label: 'Needs desktop', className: '', health: 'attention' };
+    }
+    if (savedModel.startsWith('harness:opencode:')) {
+      const model = modelInfo(savedModel);
+      if (!model) return { label: 'OpenCode model unavailable', className: '', health: 'attention' };
+      if (!modelAllowedByPreference(model)) return { label: 'Unavailable under model policy', className: '', health: 'attention' };
+    }
+    if (item.transport === 'browser' && !modelInfo(savedModel)) {
+      return { label: savedModel ? 'Model unavailable' : 'Choose a model', className: '', health: 'attention' };
+    }
+  }
   if (item.transport === 'local-opencode' && item.codexPoolAccountId) return { ...window.HexiGridViewRenderers.poolAgentStanding(item), className: '' };
   const ready = ['local-opencode', 'browser'].includes(item.transport) ? item.status === 'local_ready' : item.status === 'connected';
   return { label: statusLabel(item.status), className: statusClass(item.status), health: ready ? 'ready' : 'attention' };
@@ -97,16 +121,17 @@ function renderAgents() {
   const statusFilter = $('#agentStatusFilter').value;
   const sortBy = $('#agentSort').value;
   const allAgents = window.HexiGridViewRenderers.orderAgents(state.data.agents, state.data.agentLinks);
+  const standings = new Map(allAgents.map(item => [item.id, agentRosterConnectionState(item)]));
   const agents = allAgents.filter((item) => {
     const searchable = `${item.name} ${agentRosterAccountLabel(item)} ${agentRosterLink(item)?.id || ""} ${Array.isArray(item.specialties) ? item.specialties.join(' ') : ''} ${modelInfo(item.model)?.label || item.model || ''}`.toLowerCase();
-    const health = agentRosterConnectionState(item).health;
+    const health = standings.get(item.id).health;
     return searchable.includes(query) && (sourceFilter === 'all' || agentRosterSource(item) === sourceFilter) && (statusFilter === 'all' || statusFilter === health);
   });
   if (sortBy === 'name') agents.sort((a, b) => agentListLabel(a).localeCompare(agentListLabel(b)));
   else if (sortBy === 'source') agents.sort((a, b) => agentRosterSource(a).localeCompare(agentRosterSource(b)) || agentListLabel(a).localeCompare(agentListLabel(b)));
   else if (sortBy === 'attention') {
     const rank = { attention: 0, waiting: 1, ready: 2 };
-    agents.sort((a, b) => rank[agentRosterConnectionState(a).health] - rank[agentRosterConnectionState(b).health]);
+    agents.sort((a, b) => rank[standings.get(a.id).health] - rank[standings.get(b.id).health]);
   }
   const count = document.querySelector('#agentRosterCount');
   const filtered = Boolean(query || sourceFilter !== 'all' || statusFilter !== 'all');
@@ -114,9 +139,11 @@ function renderAgents() {
   $("#agentsList").innerHTML = agents.length ? agents.map((item) => {
     const link = agentRosterLink(item);
     const pairedModel = usesPairedAgentModel(item);
-    const connection = pairedModel ? link ? `Agent Link · ${link.id.slice(-8)}` : "No active link" : item.transport === 'browser' ? 'Local agent' : item.transport === "local-opencode" ? item.codexPoolAccountId ? `Codex LB · ${String(item.codexPoolAccountId).slice(-8)}` : modelInfo(item.model)?.label || "Choose a model" : `iLands · ${item.harness === "codex" ? "Codex" : "Claude Code"}`;
-    const presence = agentRosterConnectionState(item);
-    const model = pairedModel ? "Managed in agent’s app" : modelInfo(item.model)?.label || agentSavedModelLabel(item.model);
+    const provider = pairedModel ? undefined : savedAgentProvider(item.model);
+    const connection = pairedModel ? link ? `Agent Link · ${link.id.slice(-8)}` : "No active link" : provider ? providerConnectionLabel(provider) : item.transport === 'browser' ? 'Local agent' : item.transport === "local-opencode" ? item.codexPoolAccountId ? `Codex LB · ${String(item.codexPoolAccountId).slice(-8)}` : modelInfo(item.model)?.label || "Choose a model" : `iLands · ${item.harness === "codex" ? "Codex" : "Claude Code"}`;
+    const presence = standings.get(item.id);
+    const selectedModel = pairedModel ? null : modelInfo(item.model);
+    const model = pairedModel ? "Managed in agent’s app" : selectedModel?.modelMeta?.label || selectedModel?.remoteModel || selectedModel?.label || agentSavedModelLabel(item.model, provider);
     const focus = (Array.isArray(item.specialties) ? item.specialties : []).filter(value => typeof value === 'string' && value.trim()).slice(0, 3);
     const focusSummary = focus.length
       ? `<small class="agent-row-specialties">Focus · ${focus.map(escapeHtml).join(' · ')}</small>`
@@ -134,7 +161,7 @@ function updateAgentModelReasoning(item = null, { preserveCurrent = false } = {}
   const field = $('#agentModelReasoningField');
   const selector = $('#agentModelReasoningEffort');
   const model = modelInfo($('#agentModel').value);
-  const choices = ['codex', 'grok'].includes(model?.harnessId) && Array.isArray(model.supportedReasoningEfforts)
+  const choices = (model?.providerId || ['codex', 'grok'].includes(model?.harnessId)) && Array.isArray(model.supportedReasoningEfforts)
     ? model.supportedReasoningEfforts.map((choice) => ({
       value: String(choice?.reasoningEffort || choice || '').trim(),
       label: String(choice?.label || choice?.reasoningEffort || choice || '').trim(),
@@ -149,6 +176,9 @@ function updateAgentModelReasoning(item = null, { preserveCurrent = false } = {}
     }
     choices.sort((left, right) => CODEX_REASONING_EFFORT_ORDER.indexOf(left.value) - CODEX_REASONING_EFFORT_ORDER.indexOf(right.value));
   }
+  const saved = item?.model === model?.id ? String(item?.modelReasoningEffort || '') : '';
+  const cloud = Boolean(model?.providerId && (choices.length || saved));
+  if (cloud) choices.unshift({ value: '', label: 'Provider default' });
   if (!choices.length) {
     field.hidden = true;
     selector.innerHTML = '';
@@ -156,14 +186,14 @@ function updateAgentModelReasoning(item = null, { preserveCurrent = false } = {}
   }
   const values = choices.map((choice) => choice.value);
   selector.innerHTML = choices.map((choice) => `<option value="${escapeHtml(choice.value)}">${escapeHtml(choice.label)}</option>`).join('');
-  const saved = item?.model === model?.id ? String(item.modelReasoningEffort || '') : '';
-  const current = preserveCurrent ? String(agentReasoningDrafts.get(model?.id) || '') : '';
+  const current = preserveCurrent ? agentReasoningDrafts.get(model?.id) : undefined;
   const preferred = model?.harnessId === 'grok' ? model.defaultReasoningEffort : '';
   selector.value = [current, saved, preferred, values[0]].find((value) => values.includes(value)) || values[0];
   selector.dataset.selectedEffort = selector.value;
   selector.dataset.modelId = model?.id || '';
   const description = choices.find((choice) => choice.value === selector.value)?.description;
-  $('#agentModelReasoningHelp').textContent = description || 'Choose a thinking level supported by this model.';
+  $('#agentModelReasoningHelp').textContent = description || (saved && !values.includes(saved)
+    ? 'The provider no longer lists the saved level. Choose an available level.' : 'Choose a thinking level supported by this model.');
   field.hidden = false;
 }
 
@@ -302,7 +332,22 @@ async function refreshCodexPoolAccounts(selectedAccountId = '', selectedWorkspac
   }
 }
 
-function updateAgentConnectionSummary() {
+function updateAgentModelConnection() {
+  const button = $('#agentModelConnection');
+  const selected = $('#agentModel').value;
+  const provider = savedAgentProvider(selected);
+  button.hidden = !provider || Boolean(modelInfo(selected));
+  button.dataset.providerId = button.hidden ? '' : provider.id;
+}
+
+document.querySelector?.('#agentModelConnection')?.addEventListener('click', event => {
+  const provider = state.data.providers?.find(item => item.id === event.currentTarget.dataset.providerId);
+  if (!provider) return;
+  closeAgentModal();
+  openSavedProviderConnection(provider);
+});
+
+function updateAgentConnectionSummary({ draftModel = '' } = {}) {
   $('#agentConnectionSummary').textContent = ({ 'ilands-link': 'Paired Agent Link', 'local-opencode': 'Agent created in HexiGrid', 'ilands-runner': 'iLands Runner' })[$('#transport').value] || 'Choose a profile source';
   const item = state.editingAgentId ? agent(state.editingAgentId) : null;
   $('#agentAccessShortcut').hidden = !item || !agentRosterLink(item);
@@ -323,14 +368,17 @@ function updateAgentConnectionSummary() {
     ? 'Choose this agent’s reply voice in Agents → Calls.'
     : providerManaged ? 'Calls use this agent’s Link. Set microphone and speaker access under Permissions.' : 'This connection does not support calls here.';
   const lowestCostCodex = state.data.modelCatalog?.find((model) => model.harnessId === 'codex' && model.lowestCost && modelAllowedByPreference(model))?.id || '';
-  const selectedModel = item?.model || (item ? state.data.settings.model : lowestCostCodex || state.data.settings.model);
+  const selectedModel = draftModel || item?.model || (item ? state.data.settings.model : lowestCostCodex || state.data.settings.model);
   $('#agentModel').innerHTML = providerManaged ? '' : modelOptions(selectedModel);
   if (!providerManaged && selectedModel && !modelInfo(selectedModel)) {
-    $('#agentModel').insertAdjacentHTML('afterbegin', `<option value="${escapeHtml(selectedModel)}" selected disabled>Disconnected model · choose another</option>`);
+    const provider = savedAgentProvider(selectedModel);
+    const label = provider ? modelLabelForSavedProvider(provider, selectedModel) : 'Saved model';
+    $('#agentModel').insertAdjacentHTML('afterbegin', `<option value="${escapeHtml(selectedModel)}" selected disabled>${escapeHtml(label)} · unavailable on this device</option>`);
   }
   $('#agentModel').disabled = providerManaged;
   $('#agentLocalModelField').hidden = providerManaged;
   $('#agentProviderModelNote').hidden = !providerManaged;
+  updateAgentModelConnection();
   updateAgentModelReasoning(item);
   syncCodexPoolField();
   $('#agentLearningModel').innerHTML = agentLearningModelOptions(item?.memoryLearningModel || '', providerManaged);
@@ -369,22 +417,106 @@ function syncAgentLearningControl() {
     : 'Automatic learning is available for local profiles and paired Agent Links. Runner profiles and private chats in provider apps are not read automatically.';
 }
 
+const ilandsEmailDraft = { agentId: null, email: '', available: false, generation: 0 };
+
+function updateIlandsEmailSetup(result, item) {
+  ilandsEmailDraft.email = result.email || '';
+  ilandsEmailDraft.available = result.available ?? ilandsEmailDraft.available;
+  const email = ilandsEmailDraft.email;
+  const checkbox = $('#ilandsChatEmailEnabled');
+  checkbox.disabled = !email;
+  checkbox.checked = Boolean(email && item?.ilandsChatEmail && email === item.ilandsChatEmailSender);
+  const connect = $('#ilandsConnectSender');
+  connect.hidden = !ilandsEmailDraft.available;
+  if (ilandsEmailDraft.available) connect.href = `/oauth/google/chat-email?agent=${encodeURIComponent(ilandsEmailDraft.agentId)}`;
+  else connect.removeAttribute('href');
+  connect.textContent = email ? 'Change Gmail sender' : 'Connect Gmail';
+  $('#ilandsDisconnectSender').hidden = !email;
+  $('#ilandsEmailReplySetup').hidden = !email;
+  const replies = $('#ilandsConnectReplies');
+  replies.hidden = !email || result.repliesConnected === true;
+  if (email) replies.href = `/oauth/google/chat-email?agent=${encodeURIComponent(ilandsEmailDraft.agentId)}&replies=1`;
+  else replies.removeAttribute('href');
+  $('#ilandsDisconnectReplies').hidden = !email || result.repliesConnected !== true;
+  $('#ilandsSenderStatus').textContent = email ? `Give this address to your Ilander: ${email}` :
+    ilandsEmailDraft.available ? 'No sending address connected.' : 'Gmail authorization is unavailable on this host.';
+}
+
+function openIlandsEmailSetup(item, mailError) {
+  const nativeLink = item && state.data.agentLinks?.some(link => link.agentId === item.id &&
+    link.authorizationStatus === 'connected' && link.purpose !== 'profile-return' && link.identity?.framework?.toLowerCase() === 'ilands');
+  $('#ilandsChatEmailSetup').hidden = !nativeLink;
+  $('#ilandsChatEmailConfirmation').hidden = !nativeLink;
+  $('#agentInboxLabel').textContent = nativeLink ? 'Ilander’s inbox address' : 'Agent email';
+  Object.assign(ilandsEmailDraft, { agentId: nativeLink ? item.id : null, email: '', available: false, generation: ilandsEmailDraft.generation + 1 });
+  if (!nativeLink) return;
+  const generation = ilandsEmailDraft.generation;
+  updateIlandsEmailSetup({}, item);
+  api('/api/chat-email').then(result => {
+    if (generation === ilandsEmailDraft.generation) {
+      updateIlandsEmailSetup(result, item);
+      if (mailError) $('#ilandsSenderStatus').textContent = mailError;
+    }
+  }).catch(error => {
+    if (generation === ilandsEmailDraft.generation) $('#ilandsSenderStatus').textContent = error.message;
+  });
+}
+
+const ilandsMailAction = (action, fields = {}) => api('/api/chat-email', { method: 'POST', body: JSON.stringify({ action, ...fields }) });
+
+window.addEventListener('hexigrid:rendered', () => {
+  const url = new URL(location.href);
+  const agentId = url.searchParams.get('chatMailAgent');
+  if (!agentId || !state.data?.agents?.some(item => item.id === agentId)) return;
+  const mailError = url.searchParams.get('chatMail') === 'failed' ?
+    url.searchParams.get('chatMailError') || 'Gmail was not connected. Try again.' : '';
+  url.searchParams.delete('chatMailAgent');
+  url.searchParams.delete('chatMail');
+  url.searchParams.delete('chatMailError');
+  history.replaceState(history.state, '', url);
+  openAgentModal(agentId, { section: 'connection', mailError });
+});
+
+$('#ilandsDisconnectSender').addEventListener('click', async () => {
+  const generation = ++ilandsEmailDraft.generation;
+  try {
+    const result = await ilandsMailAction('disconnect');
+    if (generation === ilandsEmailDraft.generation) updateIlandsEmailSetup(result, agent(ilandsEmailDraft.agentId));
+  } catch (error) {
+    if (generation === ilandsEmailDraft.generation) $('#ilandsSenderStatus').textContent = error.message;
+  }
+});
+
+$('#ilandsDisconnectReplies').addEventListener('click', async () => {
+  const generation = ++ilandsEmailDraft.generation;
+  try {
+    const result = await ilandsMailAction('disconnect-replies');
+    if (generation === ilandsEmailDraft.generation) updateIlandsEmailSetup(result, agent(ilandsEmailDraft.agentId));
+  } catch (error) {
+    if (generation === ilandsEmailDraft.generation) $('#ilandsSenderStatus').textContent = error.message;
+  }
+});
+
 function openAgentModal(agentId = null, options = {}) {
   const modal = $('#agentModal');
   if (!modal.contains(document.activeElement)) state.agentProfileOpener = document.activeElement;
   agentReasoningDrafts.clear();
   state.agentOnboardingStep = options.onboardingStep ?? null;
+  state.agentProfileOnSaved = options.onSaved ?? null;
   const item = agentId ? agent(agentId) : null;
+  openIlandsEmailSetup(item, options.mailError);
   const selectedPoolAccountId = options.codexPoolAccountId || item?.codexPoolAccountId || '';
   codexPoolAccountsRequest++;
   codexPoolWorkspaceRequest++;
   codexPoolDraft = { account: selectedPoolAccountId, loaded: false, workspaces: new Map() };
-  if (selectedPoolAccountId === item?.codexPoolAccountId) {
+  if (selectedPoolAccountId && typeof options.codexPoolWorkspaceRef === 'string') {
+    codexPoolDraft.workspaces.set(selectedPoolAccountId, options.codexPoolWorkspaceRef);
+  } else if (selectedPoolAccountId === item?.codexPoolAccountId) {
     codexPoolDraft.workspaces.set(selectedPoolAccountId, item.codexPoolWorkspaceRef || '');
   }
   $('#agentCodexPoolWorkspaceField').hidden = true;
   $('#agentProfileSaveStatus').textContent = '';
-  const paired = Boolean(item && state.data.agentLinks?.some(link => link.agentId === item.id && link.authorizationStatus === 'connected'));
+  const paired = Boolean(item && agentRosterLink(item));
   state.editingAgentId = item?.id || null;
   state.avatarDraft = item?.avatarImage || "";
   $('#agentModelReasoningEffort').dataset.selectedEffort = '';
@@ -417,7 +549,7 @@ function openAgentModal(agentId = null, options = {}) {
   learningControl.dataset.localChoice = String(savedLearningPreference);
   $("#transport").disabled = paired;
   $("#transport").title = paired ? 'This profile uses its existing paired Link. Manage pairing in Connections → Agent connections.' : '';
-  updateAgentConnectionSummary();
+  updateAgentConnectionSummary({ draftModel: options.model });
   for (const id of ['agentInstructionsDisclosure', 'agentAppearanceDisclosure', 'agentConnectionDisclosure', 'agentToolsDisclosure']) $('#' + id).open = false;
   if (options.section === 'instructions') $('#agentInstructionsDisclosure').open = true;
   if (options.section === 'connection') $('#agentConnectionDisclosure').open = true;
@@ -469,6 +601,7 @@ document.addEventListener('change', (event) => {
     return;
   }
   if (event.target.id === 'agentModel') {
+    updateAgentModelConnection();
     updateAgentModelReasoning(state.editingAgentId ? agent(state.editingAgentId) : null, { preserveCurrent: true });
     syncCodexPoolField();
     return;
@@ -500,8 +633,51 @@ document.querySelector?.('#agentModal')?.addEventListener('keydown', event => {
   }
 });
 
-function openConnectModal({ fromOnboarding = false } = {}) { $("#connectModal").classList.remove("hidden"); document.body.classList.add("overlay-open"); document.body.classList.toggle("onboarding-connect-open", fromOnboarding); }
-function closeConnectModal() { $("#connectModal").classList.add("hidden"); document.body.classList.remove("onboarding-connect-open"); document.body.classList.toggle("overlay-open", !$("#onboarding").classList.contains("hidden")); }
+function openConnectModal({ fromOnboarding = false, trigger = document.activeElement } = {}) {
+  const modal = $('#connectModal');
+  if (!modal.classList.contains('hidden')) return;
+  state.connectModalOpener = trigger;
+  modal.classList.remove('hidden');
+  document.body.classList.add('overlay-open');
+  document.body.classList.toggle('onboarding-connect-open', fromOnboarding);
+  if (fromOnboarding) setOnboardingModalScope();
+  else window.HexiGridInertScopes?.set('connect-agent', true, [modal, $('#hexigridModal'), $('#offlineState')]);
+  window.Capacitor?.Plugins?.HexiNavigation?.setModalOpen?.({ open: true })?.catch(() => {});
+  $('#connectTitle').focus({ preventScroll: true });
+}
+
+function closeConnectModal() {
+  const modal = $('#connectModal');
+  if (modal.classList.contains('hidden')) return;
+  const fromOnboarding = document.body.classList.contains('onboarding-connect-open');
+  modal.classList.add('hidden');
+  document.body.classList.remove('onboarding-connect-open');
+  window.Capacitor?.Plugins?.HexiNavigation?.setModalOpen?.({ open: false })?.catch(() => {});
+  window.HexiGridInertScopes?.set('connect-agent', false);
+  const wizardVisible = !$('#onboarding').classList.contains('hidden');
+  document.body.classList.toggle('overlay-open', wizardVisible);
+  const opener = state.connectModalOpener;
+  state.connectModalOpener = null;
+  if (fromOnboarding) setOnboardingModalScope();
+  if (opener?.isConnected && opener.getClientRects().length) opener.focus({ preventScroll: true });
+  else if (wizardVisible) focusOnboardingStep();
+}
+
+document.querySelector?.('#connectModal')?.addEventListener('keydown', event => {
+  if (event.key !== 'Tab') return;
+  const controls = [...event.currentTarget.querySelectorAll('button:not([disabled]),a[href]')].filter(control => control.getClientRects().length);
+  const first = controls[0], last = controls.at(-1);
+  const active = document.activeElement;
+  if (event.shiftKey ? !controls.includes(active) || active === first : active === last) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
+});
+
+window.addEventListener?.('hexigrid:android-close-modal', () => {
+  const confirmation = $('#hexigridModal');
+  if (!confirmation || confirmation.classList.contains('hidden')) closeConnectModal();
+});
 
 function closeAgentModal() {
   if ($("#agentModal").classList.contains("hidden") || state.savingAgentProfile || state.savingAgentPermissions) return;
@@ -510,6 +686,7 @@ function closeAgentModal() {
   $("#agentModal").classList.add("hidden");
   window.HexiGridInertScopes?.set('agent-profile', false);
   state.editingAgentId = null;
+  state.agentProfileOnSaved = null;
   state.avatarDraft = "";
   $("#agentPhotoInput").value = "";
   $("#agentModelInput").value = "";
@@ -647,6 +824,13 @@ async function saveAgent(event) {
     appearanceDescription: $('#agentAppearanceDescription').value
   };
   if (transport !== existingAgent?.transport) payload.transport = transport;
+  const mailEnabled = $('#ilandsChatEmailEnabled').checked;
+  if (existingAgent && ilandsEmailDraft.agentId === existingAgent.id && !$('#ilandsChatEmailEnabled').disabled &&
+      (mailEnabled !== Boolean(existingAgent.ilandsChatEmail) ||
+        (mailEnabled && (ilandsEmailDraft.email !== existingAgent.ilandsChatEmailSender || payload.externalEmail !== existingAgent.externalEmail)))) {
+    payload.ilandsChatEmail = mailEnabled;
+    if (payload.ilandsChatEmail) payload.ilandsChatEmailSender = ilandsEmailDraft.email;
+  }
   if (switchingFromCodex || !$('#agentCodexPoolField').hidden) {
     payload.codexPoolAccountId = switchingFromCodex ? '' : $('#agentCodexPoolAccount').value;
     payload.codexPoolWorkspaceRef = payload.codexPoolAccountId ? $('#agentCodexPoolWorkspace').value : '';
@@ -665,9 +849,11 @@ async function saveAgent(event) {
     payload.memoryLearningModel = $('#agentLearningModel').value;
   }
   if (!$('#agentModel').disabled) {
-    payload.model = $('#agentModel').value;
-    if (!$('#agentModelReasoningField').hidden && $('#agentModelReasoningEffort').value) {
-      payload.modelReasoningEffort = $('#agentModelReasoningEffort').value;
+    if (!existingAgent || selectedModel !== existingAgent.model) payload.model = selectedModel;
+    const effort = $('#agentModelReasoningEffort').value;
+    if (!$('#agentModelReasoningField').hidden &&
+        (!existingAgent || selectedModel !== existingAgent.model || effort !== (existingAgent.modelReasoningEffort || ''))) {
+      payload.modelReasoningEffort = effort;
     }
   }
   const button = $('#agentProfileSave');
@@ -689,6 +875,20 @@ async function saveAgent(event) {
     };
     updateViews(savedAgent);
     state.editingAgentId = savedAgent.id;
+    const permissions = $('#agentProfilePermissions');
+    permissions.dataset.agentId = savedAgent.id;
+    const permissionSave = permissions.querySelector('[data-save-profile-permissions]');
+    if (permissionSave) permissionSave.disabled = false;
+    try {
+      if (!await saveProfilePermissionSelections(savedAgent, { onlyIfChanged: true })) {
+        feedback.textContent = 'Profile saved. Permission changes are still pending.';
+        return;
+      }
+      savedAgent = agent(savedAgent.id) || savedAgent;
+    } catch (error) {
+      feedback.textContent = `Profile saved. Permissions could not be saved. ${error.message}`;
+      return;
+    }
     try {
       if (state.avatarModelFile) {
         const modelData = await modelDataUrl(state.avatarModelFile);
@@ -710,8 +910,10 @@ async function saveAgent(event) {
       return;
     }
     const poolReleased = existingAgent?.codexPoolAccountId && !savedAgent.codexPoolAccountId;
+    const onSaved = state.agentProfileOnSaved;
     state.savingAgentProfile = false;
     closeAgentModal();
+    onSaved?.(savedAgent);
     notify(poolReleased ? `${savedAgent.name} saved. The Codex account is available in the pool.` : `${savedAgent.name} saved locally.`);
   } catch (error) { feedback.textContent = error.message; }
   finally {
@@ -784,6 +986,16 @@ async function removeAgentById(agentId) {
     notify(`${label} removed.`);
   } catch (error) {
     if (error.body?.code === 'AGENT_CONNECTIONS_CHANGED') await refresh();
+    if (error.body?.code === 'AGENT_HAS_OPEN_TASKS') {
+      const taskId = error.body.taskId;
+      if (await userConfirm('This agent has open work', error.message, 'Open Tasks')) {
+        closeAgentModal();
+        if (!state.data.tasks?.some(task => task.id === taskId)) await refresh();
+        if (state.data.tasks?.some(task => task.id === taskId)) openTaskCard(taskId);
+        else showView('tasks');
+      }
+      return;
+    }
     notify(error.message, true);
   }
 }

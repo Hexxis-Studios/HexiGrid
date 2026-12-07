@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
 const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-const start = source.indexOf('function availableModels()');
+const start = source.indexOf('function providerConnectionLabel(');
 const end = source.indexOf('\nfunction modelInfo', start);
 assert.ok(start >= 0 && end > start, 'exercise the production model catalog helper');
 
@@ -18,4 +18,37 @@ function getAvailableModels(data) {
 test('model catalog rendering tolerates the UI loading before bootstrap data arrives', () => {
   assert.deepEqual(getAvailableModels(null), []);
   assert.deepEqual(getAvailableModels({ modelCatalog: [], providers: [] }), []);
+});
+
+test('identical model names from two ChatGPT connections stay separately assignable', () => {
+  const provider = { name: 'qa@example.test', apiStyle: 'chatgpt-plan', enabled: true, modelIds: ['listed-model'] };
+  const models = getAvailableModels({ providers: [
+    { ...provider, id: 'provider-00000001' }, { ...provider, id: 'provider-00000002' }
+  ] });
+  assert.deepEqual(models.map(model => model.id), ['provider:provider-00000001:listed-model', 'provider:provider-00000002:listed-model']);
+  assert.notEqual(models[0].label, models[1].label);
+});
+
+test('the catalog labels the exact refreshed workspace and distinguishes accounts with the same display name', () => {
+  const account = { name: 'qa@example.test', enabled: true, modelIds: ['listed-model'] };
+  const personal = { ...account, id: 'provider-personal', apiStyle: 'chatgpt-plan', chatGPTPlanAtSignIn: 'plus', chatGPTReportedPlan: 'unknown' };
+  const business = { ...account, id: 'provider-business', apiStyle: 'chatgpt-plan', chatGPTPlanAtSignIn: 'business', chatGPTReportedPlan: 'enterprise',
+    chatGPTPlanReportedAt: '2026-12-04T12:00:00.000Z' };
+  const model = { ...account, name: 'same-hugging-face-name', apiStyle: 'huggingface-oauth' };
+  const models = getAvailableModels({ providers: [personal, business, { ...model, id: 'provider-00000001' }, { ...model, id: 'provider-00000002' }] });
+  assert.equal(models[0].label, 'qa@example.test · Plus / listed-model');
+  assert.equal(models[1].label, 'qa@example.test · Enterprise / listed-model');
+  assert.equal(models[1].id, 'provider:provider-business:listed-model');
+  assert.notEqual(models[2].label, models[3].label);
+});
+
+test('OpenCode keeps the underlying provider label and identifies its own route', () => {
+  const direct = { id: 'harness:codex:model:shared', label: 'Codex · Shared', harnessId: 'codex' };
+  const wrapped = { id: 'harness:opencode:openai/shared', label: 'Codex pool · Shared', harnessId: 'opencode', provider: 'openai' };
+  const named = { id: 'harness:opencode:opencode/test', label: 'OpenCode test', harnessId: 'opencode' };
+  const models = getAvailableModels({ modelCatalog: [direct, wrapped, named] });
+  assert.deepEqual(models.map(model => model.id), [direct.id, wrapped.id, named.id]);
+  assert.deepEqual(models.map(model => model.label), [direct.label, 'OpenCode · Codex pool · Shared', named.label]);
+  assert.equal(models[1].provider, 'openai');
+  assert.equal(wrapped.label, 'Codex pool · Shared');
 });

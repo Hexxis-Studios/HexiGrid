@@ -1,0 +1,11 @@
+# Windows Admin tasks
+
+**Admin** is a separate permission on an agent profile. Open **Agents → Agent profiles**, edit the agent, then enable Admin under **Permissions** and confirm its warning. It lets that agent request only the owner-configured tasks listed below; it is not a general command prompt or unrestricted Windows control. The agent does not need an active screen-sharing session for these tasks. A paired agent must have a connected, signed HexiGrid Link with the profile grant. Work mode and approval policy still apply when it lists or starts a task. A submitted task has been accepted for execution; check its outcome in Task Scheduler.
+
+On the host, a Windows administrator registers the intended maintenance tasks in the **HexiGrid** folder of Task Scheduler. Use on-demand tasks with fixed executable paths and arguments, run with highest privileges under the intended Windows account, and protect task definitions and programs from edits by ordinary accounts. Give the account running HexiGrid permission to read and start those tasks. Set `HEXIGRID_WINDOWS_ADMIN_TASKS` in the host launch environment to the comma-separated names of the approved tasks. HexiGrid matches those names to available tasks and shows them before the grant is saved.
+
+Grant Admin only to the intended agent profile and accept the confirmation. HexiGrid lists only configured, enabled, demand-start tasks whose Windows security context is elevated or SYSTEM. Revoking Admin blocks future requests. Windows manages jobs it has already accepted, including termination and history. HexiGrid stores no Windows password and passes no agent-supplied command or arguments to the scheduler.
+
+Linked agents reach these tasks over their signed, direct HexiGrid Link on the private tailnet. Local agents use the local agent interface. Before granting Admin, confirm that the HexiGrid host lists the intended eligible tasks in the profile's Admin section.
+
+Microsoft documents how task run levels and task permissions work and what an on-demand submission does. [Task Scheduler security contexts](https://learn.microsoft.com/en-us/windows/win32/taskschd/security-contexts-for-running-tasks) [On-demand task execution](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/schtasks-run)

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCustomVoice, validateCustomVoiceRequest } from '../lib/custom-voice-provider.mjs';
+import { createCustomVoice, customVoiceAccess, validateCustomVoiceRequest } from '../lib/custom-voice-provider.mjs';
 
 const audio = `data:audio/webm;base64,${Buffer.from('audio-bytes').toString('base64')}`;
 
@@ -32,4 +32,25 @@ test('failed voice creation attempts to remove the uploaded consent record', asy
     return Response.json({ deleted: true });
   } }), /creation failed/);
   assert.equal(urls.at(-1), 'https://voice.example/v1/audio/voice_consents/cons_1234');
+});
+
+test('custom voice creation requires explicit recording approval outside Chat', () => {
+  assert.equal(customVoiceAccess(false).approvalRequired, true);
+  assert.equal(customVoiceAccess(true), null);
+});
+
+test('revoking permission during consent upload skips the voice sample and cleans up consent', async () => {
+  const requests = [];
+  let active = true;
+  await assert.rejects(createCustomVoice({ baseUrl: 'https://voice.example/v1' }, 'fixture-key', {
+    name: 'QA voice', language: 'en-US', consentAudio: audio, sampleAudio: audio, consentConfirmed: true,
+  }, {
+    authorize: () => { if (!active) throw new Error('Provider was revoked'); },
+    fetcher: async (url, options) => {
+      requests.push([options.method, new URL(url).pathname]);
+      active = false;
+      return Response.json({ id: 'cons_fixture' });
+    },
+  }), /Provider was revoked/);
+  assert.deepEqual(requests, [['POST', '/v1/audio/voice_consents'], ['DELETE', '/v1/audio/voice_consents/cons_fixture']]);
 });

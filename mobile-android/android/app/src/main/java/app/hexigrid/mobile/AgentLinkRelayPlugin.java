@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.os.Build;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -34,6 +33,7 @@ public final class AgentLinkRelayPlugin extends Plugin {
                 notifyListeners("localRequest", event); return;
             }
             event.put("status", intent.getStringExtra("status"));
+            if (AgentLinkRelayService.isLocalMode()) event.put("mode", "local");
             event.put("detail", intent.getStringExtra("detail"));
             event.put("deviceId", intent.getStringExtra("deviceId"));
             event.put("relayUrl", intent.getStringExtra("relayUrl"));
@@ -46,8 +46,7 @@ public final class AgentLinkRelayPlugin extends Plugin {
 
     @Override public void load() {
         IntentFilter filter = new IntentFilter(AgentLinkRelayService.ACTION_EVENT);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ContextCompat.registerReceiver(getContext(), receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
-        else getContext().registerReceiver(receiver, filter);
+        ContextCompat.registerReceiver(getContext(), receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     @PluginMethod public synchronized void start(PluginCall call) {

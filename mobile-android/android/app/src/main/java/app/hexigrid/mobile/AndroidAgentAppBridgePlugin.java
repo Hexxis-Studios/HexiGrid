@@ -72,21 +72,27 @@ public final class AndroidAgentAppBridgePlugin extends Plugin {
         if (prompt == null || prompt.trim().isEmpty() || prompt.length() > 50_000) { call.reject("The conversation is empty or too long for the installed app."); return; }
         if (!isInstalled(getContext(), packageName)) { call.reject("Install Meta AI on this phone before connecting it."); return; }
         if (!canShareText(getContext())) { call.reject("This version of Meta AI cannot receive a room message from HexiGrid on this phone."); return; }
-        if (!isServiceEnabled(getContext())) { call.reject("Enable the HexiGrid app conversation service in Android settings, then try again."); return; }
-        call.setKeepAlive(true);
-        calls.put(id, call);
+        if (!serviceConnected) { call.reject("The HexiGrid app conversation service is not running. Enable it in Android Accessibility settings, then try again."); return; }
+        if (calls.putIfAbsent(id, call) != null) { call.reject("This phone-app request is already running."); return; }
         try {
             AndroidAgentAppBridgeState.begin(id, packageName, prompt);
+        } catch (IllegalStateException error) {
+            calls.remove(id, call);
+            call.reject(error.getMessage());
+            return;
+        }
+        try {
             Intent send = new Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
                 .setPackage(packageName)
                 .putExtra(Intent.EXTRA_TEXT, prompt)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(send);
-        } catch (Exception error) {
-            calls.remove(id);
+            if (!MetaAiAccessibilityService.requestPending()) {
+                AndroidAgentAppBridgeState.finish(getContext(), id, "", "The HexiGrid app conversation service disconnected before the reply returned.");
+            }
+        } catch (RuntimeException error) {
             AndroidAgentAppBridgeState.finish(getContext(), id, "", "Android could not open Meta AI with this message.");
-            call.reject("Android could not open Meta AI with this message.");
         }
     }
 
@@ -101,17 +107,22 @@ public final class AndroidAgentAppBridgePlugin extends Plugin {
         if (!serviceConnected) { call.reject("The HexiGrid app conversation service is not running. Enable it in Android Accessibility settings, then try again."); return; }
         Intent app = context.getPackageManager().getLaunchIntentForPackage(AndroidAgentAppBridgeState.ILANDS_PACKAGE);
         if (app == null) { call.reject("Android could not open iLands on this phone."); return; }
-        call.setKeepAlive(true);
-        calls.put(id, call);
+        if (calls.putIfAbsent(id, call) != null) { call.reject("This phone-app request is already running."); return; }
         try {
             AndroidAgentAppBridgeState.beginIlandsMessage(id, agentName, message);
+        } catch (IllegalStateException | IllegalArgumentException error) {
+            calls.remove(id, call);
+            call.reject(error.getMessage());
+            return;
+        }
+        try {
             app.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(app);
-            MetaAiAccessibilityService.requestPending();
-        } catch (Exception error) {
-            calls.remove(id);
+            if (!MetaAiAccessibilityService.requestPending()) {
+                AndroidAgentAppBridgeState.finish(context, id, "", "The HexiGrid app conversation service disconnected. Check the queued Link message in HexiGrid.");
+            }
+        } catch (RuntimeException error) {
             AndroidAgentAppBridgeState.finish(context, id, "", "Android could not open the paired iLands chat.");
-            call.reject("Android could not open the paired iLands chat.");
         }
     }
 

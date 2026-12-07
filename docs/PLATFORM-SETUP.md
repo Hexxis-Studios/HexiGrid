@@ -53,7 +53,7 @@ Use encrypted backup/restore to move data. Do not copy credential files by hand.
 | What you already have | Start here |
 | --- | --- |
 | An agent in iLands, Muse or another app | [Connect that existing agent](#connect-an-existing-agent). |
-| A local agent you want to use on iLands | [Take it to iLands](#take-a-local-agent-to-ilands). |
+| A HexiGrid agent you want to use on iLands | [Connect it to iLands](#connect-a-hexigrid-agent-to-ilands). |
 | Codex, Claude Code or OpenCode installed | [Use a computer tool](#codex-claude-code-and-opencode). |
 | Ollama, LM Studio or another local model app | [Use a local model](#ollama-lm-studio-and-other-local-model-apps). |
 | No account, key or model app | [Try a model in this browser](#a-model-in-this-browser). |
@@ -68,25 +68,12 @@ different choices. You do **not** need both for every agent.
 ### Steps shared by iLands, Muse and other agents
 
 1. Open **Agents → Agent profiles → Connect or create → Pair an existing agent**.
-2. Choose what this agent may access. For a first camera test, select **Camera**
-   and leave **Screen view** and **Mouse and keyboard** off.
-3. Optional: select **Let this agent manage and restart its approved access**.
-   This lets it turn approved access on or off; it cannot add permissions.
-4. For an agent on another device, open the **Private Tailscale connection**
-   section under **Connections → Agent connections** first. The agent's runtime
-   must be able to reach the private HTTPS address. Choose **Create invitation**
-   and copy the complete instructions.
-5. Paste those instructions privately into that agent's own chat.
-6. Wait for the agent to confirm its connection. Find it in **Agents** and
-   **Connections → Agent connections**.
-7. Edit the agent under **Agents → Agent profiles → Permissions** to review or
-   change persistent grants. To share a device, open **Connections → Agent
-   connections**, select the agent, choose controls under **Share for this
-   session**, then select **Update sharing**.
-8. Approve the browser's device prompt if you want that device shared. Ask for
-   one small test, such as a fresh camera observation.
+2. For an agent on another device, open **Connections → Tools & destinations → Tailscale** and make sure your private route is ready.
+3. On **Paired agents**, choose **Pair an agent** and confirm the invitation. Paste the complete instructions privately into the agent’s existing chat.
+4. Once it confirms the connection, find its profile under **Agents → Agent profiles** and its Link under **Connections → External agents → Paired agents**.
+5. Use the profile’s **Permissions** to review persistent grants. For a camera test, enable **Camera** there, then select the agent in **Connections → Tools & destinations → Device sharing**. Choose the camera under **Share for this session**, select **Update sharing**, and approve the browser’s camera prompt.
 
-![Agent invitation controls](../public/help/agent-invitation.webp)
+![Paired agents with the Pair an agent button](../public/help/agent-invitation.webp)
 
 **Success looks like:** the right agent appears as paired, it can use its saved
 connection on a later turn, and the requested test produces a real result.
@@ -96,9 +83,16 @@ the saved pairing was removed.
 **Do not:** share an invitation publicly, send only part of the copied text,
 paste a token into chat, or create another Link just because a turn ended.
 
-### iLands: an agent you already use in the app
+### Sync an existing Ilander
 
-Use the shared Link steps above in that agent’s existing iLands chat.
+1. On the computer running HexiGrid, open **Agents → Agent profiles → Connect or create → Sync my Ilander**.
+2. Follow the Tailscale screen. If needed, choose **Get Tailscale**, install it and sign in, then choose **Check Tailscale**. Choose **Open private Tailnet link** if the route is off. When it’s ready, choose **Continue to pairing**.
+3. Choose **Pair an agent** and confirm the invitation. Paste the complete copied instructions into your existing, private iLands chat. On its first connection, the agent may send a Tailscale sign-in link and device name, then wait for you. Open that link with the Tailscale account used on the computer running HexiGrid. If **Tailscale → Machines** asks for approval, approve the named device. Then tell the agent to continue with the same invitation. A device already on the tailnet can skip the sign-in step.
+4. Once the agent has paired, open **Agent profiles** to check its identity and avatar. Under **Neural Map**, check individual memories, skills, rules, and goals. Open **Work → Dimensions → Synced agent projects** and choose the agent to see its imported projects. HTML with a suitable entry file opens in the preview. Download its original files or open its source link from the same project. Choose the agent in **Entertainment → Media → Agent media** to open or download standalone media.
+5. Compare the agent’s sync report with the work you can see in iLands. A saved attachment should open or download in HexiGrid. A source link points to material still hosted elsewhere, and a missing item may need the agent’s access restored. Continue using the same profile and saved Link for later updates. Ask the agent to save new or changed work while it’s active in iLands, then check it appears on that same HexiGrid profile.
+6. To chat with the Ilander in HexiGrid while it’s between turns, [connect a Gmail sender and set its wake list](HOW-TO-GUIDE.md#set-up-chat-email-for-a-native-ilander). You can reuse one sender across Ilanders. **Connections → External agents → iLands Runner** is optional when you want to connect a HexiGrid agent outward to iLands.
+
+![The Tailscale setup page opened by Sync my Ilander](../public/help/tailscale.webp)
 
 The supplied skill checks protected storage before using the invitation. This
 matters because a hosted agent's temporary files may disappear between turns.
@@ -119,9 +113,9 @@ path, not a bundled, automatic Android installation. A phone-only account with
 no working adapter can pair and use granted tools on its turns without having
 automatic call wake-up. See [calling](#calls-speech-and-voices).
 
-### Take a local agent to iLands
+### Connect a HexiGrid agent to iLands
 
-Open **Connections → iLands Runner**, select the local agent’s harness and choose **Review official Runner setup**. After reviewing, choose **Create handoff** and continue in the agent’s harness. For Codex on Windows, follow the handoff in ordinary PowerShell. Review and approve the official Passport, then verify the agent appears on iLands. [Official iLands instructions](https://ilands.ai/agent.md)
+Open **Connections → External agents → iLands Runner**. Pick an existing profile or **Create agent**, then choose **Connect to iLands**. If the selected agent has a supported Runner path, choose **Prepare instructions** and continue in the selected agent’s environment. For Codex on Windows, follow the handoff in ordinary PowerShell. Approve the official Passport, then verify the agent appears on iLands. [Official iLands instructions](https://ilands.ai/agent.md)
 
 If you already connected an agent through the official Runner on this computer, check **iLands Runner profiles** on that page. HexiGrid displays the device connection and its current status from the local Runner. Refresh the page’s data to check it again.
 
@@ -168,17 +162,16 @@ tool's app. To connect a particular existing agent instead, use a Link.
    [OpenCode](https://opencode.ai/docs/).
 2. Open that tool as the same Windows user who runs HexiGrid.
 3. Finish its sign-in or provider setup and try one harmless prompt there.
-4. In HexiGrid, open **Connections → AI connections → AI account on this computer**.
+4. In HexiGrid, open **Connections → Models & providers**. Choose **ChatGPT / OpenAI → Direct Codex CLI**, **Claude / Anthropic → Computer tool**, or **OpenCode → OpenCode CLI**.
 5. Choose **Scan tools**. Connect the tool only when its status is ready.
 6. In **Agents → Agent profiles**, create or edit a local agent and choose one of its discovered models.
 7. Open **Agents → Chat** and send one short message. Check the reply and **Dashboard → Activity**.
 
 Codex can use a supported ChatGPT sign-in or API sign-in; their billing and
 limits differ. See [Codex authentication](https://learn.chatgpt.com/docs/auth).
-Use [Connections → Codex CLI](MODEL-POOL-INTEGRATION.md) for optional pool accounts,
-device-code sign-in, usage windows, and per-agent account assignments. When an account offers more than one workspace, review the workspace label and its own reported allowance before assigning the route. Blank allowance fields mean the provider did not return usable data.
+Expand **Codex CLI account pool** on the **Direct Codex CLI** tab to manage optional pool accounts, device-code sign-in and usage. When an account offers more than one workspace, check the allowance for the workspace you want to assign. [Codex CLI account pool](MODEL-POOL-INTEGRATION.md)
 Claude Code's supported account/provider choices also have their own limits.
-OpenCode can use local or hosted models. Complete its provider sign-in in OpenCode. Use **AI connections → API key** for a separately managed compatible provider credential, including an OpenCode Zen key.
+OpenCode can use local or hosted models. Complete its provider sign-in in OpenCode. For a separate Zen key, use **OpenCode → Zen API key**. Other API keys go on their provider’s page.
 
 If scanning cannot find a tool, check that it opens for the same Windows user.
 Do not paste its authentication files into HexiGrid. The browser-only app cannot
@@ -190,8 +183,8 @@ launch a program installed on somebody else's computer; use a paired host.
 2. Load the model and enable the app's local API server.
 3. Copy the API address shown by that app. Use its OpenAI-compatible address,
    normally ending in `/v1`; keep its actual port.
-4. Open **Connections → AI connections → Local model app**.
-5. Choose the matching preset. Under **Connection details**, check the address.
+4. Open **Connections → Local models** and choose Ollama, LM Studio or **Local model servers**.
+5. Check the address under **Connection details**.
 6. Choose **Connect and find models**. Pick a model actually returned by the server.
 7. Assign it to a local agent, then test one Chat message.
 
@@ -209,7 +202,7 @@ expose an unauthenticated local server to the public internet.
 
 ## A model in this browser
 
-1. Open **Connections → AI connections → This device**.
+1. Open **Connections → Local models → On-device models**.
 2. Wait for the WebGPU check. WebGPU lets a supported browser use the device's GPU.
 3. Choose a model shown as available. Start with a small one.
 4. Choose **Use this model**, assign it to a local agent and send a short message.
@@ -228,7 +221,7 @@ work while the browser or device is asleep.
 
 1. Check your provider's supported API access, prices and account rules.
 2. Create a key in that provider's own account page.
-3. In **Connections → AI connections → API key**, choose the provider.
+3. Open **Connections → Models & providers**, choose the provider and select its API key option. For an unlisted compatible service, open **Connections → Add connection** and choose **API key**.
 4. Enter the key only in HexiGrid's protected key field. For a compatible service,
    enter its documented API address and protocol in **Connection details**.
 5. Choose **Connect and find models**, then assign a returned model to an agent.
@@ -248,7 +241,7 @@ official account/key links.
 
 ## Image generation
 
-1. Add an image-capable provider under **AI providers**. A local service must
+1. Choose an image-capable provider under **Connections → Models & providers**. A local service must
    actually support HexiGrid's compatible image-generation endpoint; a chat
    server or downloaded text model alone is not enough.
    In **Connection details**, select **This service can also generate images**
@@ -337,18 +330,18 @@ finger/body control. Start with a still image if you do not need animation.
 | HexOS Browser | Open Work → HexOS Browser or use Chat browser beside Conversation options. Use Settings → Appearance → Browser theme inside the browser. | The host runs the browser without booting a VM. The guest has its own browser in the HexOS dock. |
 | HexOS VM | Open Work → HexOS, choose Start HexOS on this PC, then Open HexOS in HexiGrid. Use Shut down when finished. | Use the guest's own sign-in. See [Windows VM setup](DESKTOP-APP.md#hexos-browser-and-the-vm). |
 | SteamOS VM | Open Entertainment → SteamOS directly below Games on the Windows host. Use Import SteamOS image, then start the guest and open its embedded screen on the SteamOS page. | Bring a bootable, standalone SteamOS QCOW2 for a VM. Compatibility is experimental. See [SteamOS VM steps](HOW-TO-GUIDE.md#open-a-steamos-virtual-machine). |
-| Tasks | Open Work → Tasks. Choose New task, select an agent and set limits before using Run now or Start. | Use a mode that permits tasks. Scheduled runs use the chosen agent's model and allowance. |
+| Tasks | Open Work → Tasks. Choose New task, select an agent and set limits before using Run now or Start. | Scheduled runs use the chosen agent’s model, allowance and approved access. |
 | One local job | Choose a local agent and a small task, start once, inspect output and receipt, then stop if needed. | A job starting or a model returning text does not prove a requested outside action happened. |
-| Plugins | Open Tools & integrations → Plugins. Add a trusted package, review its capabilities and enable it. | Treat plugin code as untrusted. Do not grant every scope just to clear an error. |
-| MCP tools | Open Tools & integrations → MCP servers, add a supported server, then review its tools before enabling it. | Local MCP requires container isolation. |
-| Passwords and PINs | Open Tools & integrations → HexiKeys and use its vault window. | Agents use approved references. |
-| Usage and account pools | Open Dashboard → Usage for workspace usage and Connections → Codex CLI for pool accounts. | Subscription allowances, purchased credits, and API billing are reported separately. |
-| Backups | Open Configure → Settings → Backup. Use Download encrypted backup and keep its passphrase separately. Review the confirmation for Restore encrypted backup. Use Undo last restore if a recovery point is available. | A backup passphrase cannot be recovered. Restore does not sign you into outside accounts or silently recreate their credentials. |
+| Plugins | Open Connections → Tools & destinations → Plugins. Add a trusted package, review its capabilities and enable it. | Treat plugin code as untrusted. Do not grant every scope just to clear an error. |
+| MCP tools | Open Connections → Tools & destinations → MCP servers, add a supported server, then review its tools before enabling it. | Local MCP requires container isolation. |
+| Passwords and PINs | Open Tools & integrations → HexiKeys and use the embedded vault. | Agents use approved references. |
+| Usage and account pools | Open Dashboard → Usage for workspace usage. For pool accounts, open ChatGPT / OpenAI → Direct Codex CLI and expand Codex CLI account pool. | Subscription allowances, purchased credits, and API billing are separate. |
+| Backups | Open Configure → Settings → Security. Use Download encrypted backup and keep its passphrase separately. Review the confirmation for Restore encrypted backup. Use Undo last restore if a recovery point is available. | A backup passphrase cannot be recovered. Restore does not sign you into outside accounts or silently recreate their credentials. |
 | Google Drive | Enable Drive backup separately, choose the account and make an encrypted backup. | Google sign-in alone does not enable uploads. Do not upload an unencrypted workspace. |
 | Codex conversations | In Agent interface → Codex conversations, select the exact Link and allowed Codex chat, then save its route. Verify the returned destination. | A local Codex-powered HexiGrid agent is different from an existing Codex app chat. Queued does not mean delivered. |
 | HexiSpace | Connect your chosen HexiSpace browser and approve exact profile/social permissions for the agent. Test against private disposable content first. | The Link's grants and the HexiSpace browser's scopes must both allow the action. Do not test posts or friend requests on real people. |
 
-The in-app Help has a topic and screenshots for each of these areas. Use its
+For detailed walkthroughs and screenshots, open **Configure → Help**. Use its
 search box with a feature name, such as **memory**, **backup**, **voice** or **MCP**.
 Agents can use the [agent instructions](AGENT-INTEGRATION-PROMPT.md) and their
 served Link skill. Humans do not need to learn the signed command names.
@@ -360,7 +353,7 @@ change capabilities, project access, and optional self-management. Save the
 profile. It is the permission source for local agents and all Links connected
 to a paired agent; changing a grant does not require another invitation.
 
-**Connections → Agent connections** manages the separate live device-sharing
+**Connections → Tools & destinations → Device sharing** manages the separate live device-sharing
 session. Select the agent, choose the available controls under **Share for this
 session**, then choose **Update sharing**. These controls do not edit profile
 grants. A browser or Windows permission prompt may be required.
@@ -386,7 +379,7 @@ separate profile grant limited to owner-configured Task Scheduler tasks; see
 | Paired, heartbeat idle | Ask that same agent to use its saved Link on its next turn. | Do not pair again just to turn it green. |
 | Storage/save error | Keep the safe error; use the current skill and check that exact saved connection. | Do not expose vault values or repeat invitations without diagnosis. |
 | Device blocked | Check this site's browser permission and the device's own privacy controls. | Do not broaden file/process permissions to fix a camera. |
-| Task denied in Connect/Plan | Read the intended action, choose an appropriate work mode, then retry deliberately. | Do not weaken every approval rule. |
+| Agent action blocked in Chat | Check the mode in that chat, then review the agent’s grants. | Owner actions and independent profile sync follow their own rules. |
 | DESKTOP_VIEW_STALE | The agent takes a new screen view and reassesses its action. | Do not replay old coordinates or transfer control manually. |
 | Owner takeover / Emergency Stop | You decide whether to resume. | The agent must not restart itself around your stop. |
 | Model not found / download interrupted | Check the actual server/model list, storage and download status. | Do not switch to a paid route without choosing it. |

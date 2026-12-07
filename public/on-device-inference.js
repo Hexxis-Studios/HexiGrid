@@ -10,7 +10,9 @@
     loadAttempt: 0,
     cancelLoad: null,
     loadingModelId: '',
-    maintenance: null
+    operation: null,
+    turns: new Set(),
+    shutdownVersion: 0
   };
 
   function runtimeError(message, cause) {
@@ -19,15 +21,40 @@
     return error;
   }
 
+  const stopped = () => Object.assign(runtimeError('On-device generation was stopped.'), { name: 'AbortError' });
+
+  function useEngine(operation) {
+    const version = state.shutdownVersion;
+    const run = () => {
+      if (version !== state.shutdownVersion) throw stopped();
+      return operation();
+    };
+    const pending = state.operation ? state.operation.catch(() => {}).then(run) : run();
+    state.operation = pending;
+    const clear = () => { if (state.operation === pending) state.operation = null; };
+    pending.then(clear, clear);
+    return pending;
+  }
+
   function failureGuidance(error) {
     const detail = String(error?.message || error || '').slice(0, 800);
+    const localOnly = ' HexiGrid will not send your prompt to a cloud model automatically.';
+    if (/requires WebGPU extension|requires feature .+not yet supported/i.test(detail)) {
+      return 'The selected model needs a graphics feature unavailable on this device. Choose another on-device model.' + localOnly;
+    }
+    if (/QuotaExceededError|storage quota|quota has been exceeded/i.test(detail)) {
+      return 'The app ran out of storage for the on-device model. Remove a downloaded model you no longer use or choose a smaller model, then retry.' + localOnly;
+    }
+    if (/cannot handle tokenizer files|missing `model_lib`/i.test(detail)) {
+      return 'This version of HexiGrid could not load the selected model’s files. Choose another on-device model.' + localOnly;
+    }
     if (/out.?of.?memory|allocation|device lost|gpu|webgpu|shader|buffer size/i.test(detail)) {
-      return 'This device could not start the selected model. Try a smaller model, close other GPU-heavy apps, then retry. HexiGrid will not send your prompt to a cloud model automatically.';
+      return 'This device could not start the selected model. Try a smaller model, close other GPU-heavy apps, then retry.' + localOnly;
     }
     if (/failed to fetch|network|download|http\s*[45]\d\d|connection|cors/i.test(detail)) {
-      return 'The browser could not download or prepare the local model. Check your connection and available storage, then retry or choose a smaller model. HexiGrid will not send your prompt to a cloud model automatically.';
+      return 'The browser could not download or prepare the local model. Check your connection and available storage, then retry or choose a smaller model.' + localOnly;
     }
-    return 'The local model could not prepare a reply. Retry, choose a smaller model, or use another connection. HexiGrid will not send your prompt to a cloud model automatically.';
+    return 'The local model could not prepare a reply. Retry, choose a smaller model, or use another connection.' + localOnly;
   }
 
   async function loadModule() {
@@ -92,14 +119,15 @@
 
   function ensureEngine(modelId, onProgress) {
     if (!modelId) return Promise.reject(runtimeError('Choose an on-device model first.'));
-    if (state.maintenance) return state.maintenance.then(() => ensureEngine(modelId, onProgress));
-    if (state.loading) return state.loadingModelId === modelId ? state.loading : state.loading.then(() => ensureEngine(modelId, onProgress));
     if (state.engine && state.modelId === modelId) return Promise.resolve(state.engine);
     const attempt = ++state.loadAttempt;
     let worker = null;
-    let cancelReject;
-    const cancelled = new Promise((_, reject) => { cancelReject = reject; });
-    state.cancelLoad = cancelReject;
+    const cancelled = new Promise((_, reject) => {
+      state.cancelLoad = () => {
+        if (worker && state.worker === worker) releaseEngine();
+        reject(runtimeError('The on-device model download was cancelled.'));
+      };
+    });
     state.loadingModelId = modelId;
     state.progress = onProgress || null;
     // Reserve the attempt before asynchronous catalog/engine work so concurrent callers share it.
@@ -108,7 +136,7 @@
       if (!catalog.supported) throw runtimeError(catalog.reason);
       if (!catalog.models.some((item) => item.id === modelId)) throw runtimeError('That on-device model is not supported by this HexiGrid runtime. Refresh the model list.');
       if (attempt !== state.loadAttempt) throw runtimeError('The on-device model download was cancelled.');
-      await unloadCurrentEngine();
+      releaseEngine();
       const webllm = await loadModule();
       if (attempt !== state.loadAttempt) throw runtimeError('The on-device model download was cancelled.');
       worker = new Worker('/on-device-worker.js', { type: 'module', name: 'hexigrid-on-device-model' });
@@ -123,10 +151,7 @@
           window.dispatchEvent(new CustomEvent('hexigrid:on-device-progress', { detail: next }));
         }
       });
-      if (attempt !== state.loadAttempt) {
-        try { await engine.unload?.(); } catch {}
-        throw runtimeError('The on-device model download was cancelled.');
-      }
+      if (attempt !== state.loadAttempt) throw runtimeError('The on-device model download was cancelled.');
       return engine;
     })();
     state.loading = Promise.race([preparing, cancelled]).then((engine) => {
@@ -137,10 +162,7 @@
       return engine;
     }).catch((error) => {
       if (attempt !== state.loadAttempt) throw runtimeError('The on-device model download was cancelled.');
-      worker?.terminate();
-      state.worker = null;
-      state.engine = null;
-      state.modelId = '';
+      if (worker && state.worker === worker) releaseEngine();
       const message = worker ? failureGuidance(error) : String(error?.message || failureGuidance(error));
       window.dispatchEvent(new CustomEvent('hexigrid:on-device-load-state', { detail: { state: 'failed', modelId, retry: true, cancel: false, message } }));
       throw runtimeError(message, error);
@@ -157,11 +179,7 @@
   function cancelLoad() {
     if (!state.loading) return false;
     ++state.loadAttempt;
-    state.cancelLoad?.(runtimeError('The on-device model download was cancelled.'));
-    state.worker?.terminate();
-    state.worker = null;
-    state.engine = null;
-    state.modelId = '';
+    state.cancelLoad?.();
     state.loading = null;
     state.loadingModelId = '';
     state.cancelLoad = null;
@@ -170,79 +188,130 @@
     return true;
   }
 
-  async function complete({ modelId, model = '', agentId = null, messages, roomId = null, turnRequestId = null, parentMessageId = null, workspaceContextTag, signal, onProgress }) {
-    if (typeof modelId !== 'string' || !modelId.trim()) throw runtimeError('Choose an on-device model first.');
-    if (signal?.aborted) throw runtimeError('On-device generation was stopped.');
-    if (!Array.isArray(messages) || !messages.length) throw runtimeError('The on-device request did not contain a conversation.');
-    await window.hexigridCheckUsageBudget?.();
-    if (signal?.aborted) throw runtimeError('On-device generation was stopped.');
-    const engine = await ensureEngine(modelId, onProgress);
-    if (signal?.aborted) throw runtimeError('On-device generation was stopped.');
-    const abort = () => { try { engine.interruptGenerate(); } catch {} };
-    if (signal?.aborted) abort();
-    signal?.addEventListener('abort', abort, { once: true });
-    let usageReservation = null;
+  async function complete(options) {
+    const caller = options.signal;
+    if (caller?.aborted) throw stopped();
+    const turn = new AbortController();
+    const cancel = () => turn.abort();
+    caller?.addEventListener('abort', cancel, { once: true });
+    state.turns.add(turn);
+    let begun = false;
+    const queuedStop = new Promise((_, reject) => {
+      turn.signal.addEventListener('abort', () => { if (!begun) reject(stopped()); }, { once: true });
+    });
     try {
+      const completion = useEngine(() => {
+        begun = true;
+        return generate({ ...options, signal: turn.signal });
+      });
+      return await Promise.race([completion, queuedStop]);
+    } finally {
+      caller?.removeEventListener('abort', cancel);
+      state.turns.delete(turn);
+    }
+  }
+
+  async function generate({ modelId, model = '', agentId = null, messages, roomId = null, turnRequestId = null, parentMessageId = null, workspaceContextTag, signal, onProgress, maxOutputTokens = 512 }) {
+    if (typeof modelId !== 'string' || !modelId.trim()) throw runtimeError('Choose an on-device model first.');
+    const check = () => { if (signal.aborted) throw stopped(); };
+    check();
+    if (!Array.isArray(messages) || !messages.length) throw runtimeError('The on-device request did not contain a conversation.');
+    const tokenLimit = Number.isSafeInteger(maxOutputTokens) ? Math.max(1, Math.min(512, maxOutputTokens)) : 512;
+    const version = state.shutdownVersion;
+    let preparing = false;
+    let generating = false;
+    let engine;
+    let timeout;
+    let rejectStopped;
+    const cancellation = new Promise((_, reject) => { rejectStopped = reject; });
+    const abort = () => {
+      if (preparing) cancelLoad();
+      if (!generating || version !== state.shutdownVersion) { rejectStopped(stopped()); return; }
+      try { engine.interruptGenerate(); } catch { /* An unresponsive worker is terminated below. */ }
+      timeout = setTimeout(() => {
+        if (engine === state.engine) releaseEngine();
+        rejectStopped(stopped());
+      }, 1500);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    let usageReservation = null;
+    const reportUnconfirmed = reservation => {
+      if (reservation?.reservationId) {
+        void Promise.resolve(window.hexigridMarkUsageUnconfirmed?.({ model: model || modelId, reservationId: reservation.reservationId })).catch(() => {});
+      }
+    };
+    const reply = (async () => {
+      await window.hexigridCheckUsageBudget?.();
+      check();
+      preparing = true;
+      engine = await ensureEngine(modelId, onProgress);
+      preparing = false;
+      check();
       const inputText = messages.map(item => `${item.role || 'user'}\n${typeof item.content === 'string' ? item.content : JSON.stringify(item.content)}`).join('\n\n');
+      usageReservation = await window.hexigridCheckUsageBudget?.({ model: model || modelId, agentId, inputText, maxOutputTokens: tokenLimit, roomId, turnRequestId, parentMessageId, workspaceContextTag });
+      if (signal.aborted) { reportUnconfirmed(usageReservation); usageReservation = null; }
+      check();
       const dispatchStartedAt = Date.now();
-      usageReservation = await window.hexigridCheckUsageBudget?.({ model: model || modelId, agentId, inputText, maxOutputTokens: 512, roomId, turnRequestId, parentMessageId, workspaceContextTag });
-      if (signal?.aborted) throw runtimeError('On-device generation was stopped.');
-      const stream = await engine.chat.completions.create({ messages, temperature: 0.7, max_tokens: usageReservation?.outputTokenLimit || 512, stream: true, stream_options: { include_usage: true } });
+      generating = true;
+      const stream = await engine.chat.completions.create({ messages, temperature: 0.7, max_tokens: Math.min(tokenLimit, usageReservation?.outputTokenLimit || tokenLimit), stream: true, stream_options: { include_usage: true } });
       let content = '';
       let usage = null;
       for await (const chunk of stream) {
-        if (signal?.aborted) abort();
+        if (signal.aborted) continue;
         content += chunk?.choices?.[0]?.delta?.content || '';
         if (chunk?.usage) usage = chunk.usage;
         onProgress?.({ text: content.slice(-240), progress: null, generating: true });
       }
-      if (signal?.aborted) throw runtimeError('On-device generation was stopped.');
+      check();
       if (!content.trim()) throw runtimeError('The on-device model returned no text. Try a smaller model or another connection.');
       return { content: content.trim().slice(0, 20000), inputTokens: Number.isSafeInteger(usage?.prompt_tokens) ? usage.prompt_tokens : null, outputTokens: Number.isSafeInteger(usage?.completion_tokens) ? usage.completion_tokens : null, modelId, elapsedMs: Math.max(0, Date.now() - dispatchStartedAt),
         ...(usageReservation?.reservationId ? { usageReservationId: usageReservation.reservationId } : {}) };
-    } catch (error) {
-      if (usageReservation?.reservationId) await window.hexigridMarkUsageUnconfirmed?.({ model: model || modelId, reservationId: usageReservation.reservationId });
-      if (signal?.aborted) throw runtimeError('On-device generation was stopped.');
+    })();
+    try { return await Promise.race([reply, cancellation]); }
+    catch (error) {
+      reportUnconfirmed(usageReservation);
+      if (signal.aborted) throw stopped();
+      if (generating && engine === state.engine) releaseEngine();
       if (error?.body?.code === 'BROWSER_TURN_CHANGED') throw Object.assign(error, { code: error.body.code });
+      if (!generating) throw error;
       throw runtimeError(failureGuidance(error), error);
-    } finally { signal?.removeEventListener('abort', abort); }
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+    }
   }
 
   function retryLoad(modelId) {
     if (typeof modelId !== 'string' || !modelId.trim()) throw runtimeError('Choose an on-device model first.');
-    return ensureEngine(modelId);
+    if (state.loading && state.loadingModelId === modelId && !state.turns.size) return state.loading;
+    return useEngine(() => ensureEngine(modelId));
   }
 
-  async function unloadCurrentEngine() {
-    const engine = state.engine;
+  function releaseEngine() {
     const worker = state.worker;
     state.engine = null;
     state.worker = null;
     state.modelId = '';
-    try { await engine?.unload?.(); } catch {}
     worker?.terminate();
   }
 
-  function maintainEngine(operation) {
-    const pending = (state.maintenance || Promise.resolve()).catch(() => {}).then(operation);
-    state.maintenance = pending;
-    return pending.finally(() => { if (state.maintenance === pending) state.maintenance = null; });
-  }
-
   function unload() {
+    ++state.shutdownVersion;
+    for (const turn of state.turns) turn.abort();
     cancelLoad();
-    return maintainEngine(unloadCurrentEngine);
+    releaseEngine();
   }
 
   function clearCache(modelId) {
     if (!modelId || !/^[A-Za-z0-9][A-Za-z0-9._-]{1,180}$/.test(modelId)) return Promise.reject(runtimeError('The browser model identifier is invalid.'));
     if (state.loadingModelId === modelId) cancelLoad();
-    return maintainEngine(async () => {
+    return useEngine(async () => {
       const webllm = await loadModule();
-      if (state.modelId === modelId) await unloadCurrentEngine();
+      if (state.modelId === modelId) releaseEngine();
       await webllm.deleteModelAllInfoInCache(modelId, webllm.prebuiltAppConfig);
     });
   }
 
   window.HexiGridOnDevice = Object.freeze({ capabilities, supportedModels, hasCachedModel, complete, unload, clearCache, cancelLoad, retryLoad, retry: (options) => complete(options), activeModel: () => state.modelId, failureGuidance });
+  window.addEventListener?.('pagehide', unload);
 })();

@@ -131,7 +131,7 @@
         const item = callProfile(call?.linkId);
         if (item) {
           avatarChoices.set(item.id, kind.value);
-          try { window.localStorage.setItem(`hexigrid-call-avatar-kind:${item.id}`, kind.value); } catch {}
+          try { (window.HexiGridStandalone?.workspaceStorage?.() ?? localStorage).setItem(`hexigrid-call-avatar-kind:${item.id}`, kind.value); } catch {}
         }
         renderCallVideo();
       });
@@ -150,7 +150,7 @@
       const image = item?.avatarImage;
       if (item && !avatarChoices.has(item.id)) {
         try {
-          const saved = window.localStorage.getItem(`hexigrid-call-avatar-kind:${item.id}`);
+          const saved = (window.HexiGridStandalone?.workspaceStorage?.() ?? localStorage).getItem(`hexigrid-call-avatar-kind:${item.id}`);
           if (saved === '2d' || saved === '3d') avatarChoices.set(item.id, saved);
         } catch {}
       }

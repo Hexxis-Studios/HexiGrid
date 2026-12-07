@@ -10,16 +10,16 @@
       ['Permissions and receipts', 'A permission is something you allow. A receipt records an action and its outcome. The no-prompts option stays inside existing permissions. Queued actions are still waiting.'],
       ['Memory, speech and voice', 'Memory is saved context that can be wrong. Transcription turns speech into text. A voice turns text into sound. An avatar is a picture or model representing the agent.'],
       ['Costs and accounts', 'Local models use hardware, storage and power. Cloud services may charge. A website subscription may not include API credit. Follow each provider’s account and age rules.']
-    ], [['Which connection should I choose?', 'Pair an existing agent to keep using it in its own app. Use AI providers and create a local agent for replies generated inside HexiGrid.']], 'Enter passwords and keys only in protected credential fields, never in chat.'),
+    ], [['Which connection should I choose?', 'Pair an existing agent to keep using it in its own app. Choose a model under Connections and create an agent profile for replies generated inside HexiGrid.']], 'Enter passwords and keys only in protected credential fields, never in chat.'),
 
     existingAgent: topic('Connect an agent you already use', 'Pair once and resume the saved connection on later turns.', '5 minutes', 'agents', 'Use this for iLands, Muse, Codex, Claude or another agent that can run the supplied Link client. A plain chatbot without tools cannot install a companion.', [
-      ['Create an invitation', 'For a remote agent, open Connections → Agent connections → Private Tailscale connection first. The agent’s runtime must reach the private HTTPS address. Then open Agents → Agent profiles → Connect or create → Pair an existing agent and review the invitation’s permissions.'],
-      ['Send the complete instructions', 'Choose Create invitation. Paste the entire copied text privately into that existing agent’s own chat. The skill and client files are included.'],
+      ['Open pairing', 'For a remote agent, open Connections → Tools & destinations → Tailscale first. The agent’s runtime must reach the private HTTPS address. Then open Agents → Agent profiles → Connect or create → Pair an existing agent.'],
+      ['Send the complete instructions', 'Choose Pair an agent on the Paired agents page. Confirm the invitation and paste the entire copied text privately into the agent’s existing chat. To change access after pairing, edit its profile.'],
       ['Check durable saving', 'The agent must verify that both its credential and connection details were saved. Hosted agents whose files reset between turns need protected storage. A spent invitation alone does not prove a successful save.'],
-      ['Try one small action', 'Use the agent’s current chat or HexiGrid agent interface for one small request, then check its Activity receipt. Edit the agent profile to change persistent permissions; use Agent connections only to manage active device sharing.'],
+      ['Try one small action', 'Use the agent’s current chat or HexiGrid agent interface for one small request, then check its Activity receipt. Edit the agent profile to change persistent permissions; use Connections → Tools & destinations → Device sharing for the active session.'],
       ['Return later', 'Ask the same agent to use its saved Link. Copy reconnect instructions is on its connection card. An idle heartbeat does not erase pairing.'],
       ['Handle failed storage once', 'Keep the exact safe error. Have the agent use the current skill and check its existing protected connection. Use Connection details → Replace connection only if its credential is confirmed unusable. Do not keep issuing invitations.']
-    ], [['The agent cannot run the client or keep credentials', 'That runtime cannot provide a durable Link through this path. Do not expose a token, save it unprotected, or silently fall back to a temporary browser session.'], ['It is paired but not answering calls', 'Pairing and call wake-up are different. Use the provider’s supported responder or chat adapter.']], 'Pairing does not require importing memory, moving identity, changing the model or using iLands Runner.', { image: { src: '/help/agent-invitation.webp', alt: 'Agent invitation permission controls.', caption: 'Choose the access you want before creating the invitation.' } }),
+    ], [['The agent cannot run the client or keep credentials', 'That runtime cannot provide a durable Link through this path. Do not expose a token, save it unprotected, or silently fall back to a temporary browser session.'], ['It is paired but not answering calls', 'Pairing and call wake-up are different. Use the provider’s supported responder or chat adapter.']], 'Pairing does not require importing memory, moving identity, changing the model or using iLands Runner.'),
 
     muse: topic('Connect a Muse agent', 'Keep the existing agent and choose its call conversation.', '5 minutes', 'chat', 'Pair the agent in its existing Muse chat first. Automatic spoken conversation needs its supported responder or the optional Chrome Call Chat helper.', [
       ['Pair and verify', 'Use Pair an existing agent, send the complete copied instructions in Muse, then verify one ordinary Link request.'],
@@ -33,7 +33,7 @@
     voices: topic('Choose an agent’s voice', 'Use agent audio, a device voice, or a speech provider.', '5 minutes', 'speech', 'A voice turns reply text into sound. It is different from the model producing the answer and the transcription engine reading your speech.', [
       ['Use supplied audio', 'A paired agent can send its own supported voice during a call. A voice name alone cannot give HexiGrid access to a private provider voice.'],
       ['Choose a device voice', 'In Agents → Calls, use Reply voice beside the agent. Choose an available voice. Availability and offline support depend on your installed voices and browser.'],
-      ['Connect optional provider speech', 'Add a compatible speech service under Connections → AI connections. A text-only model does not automatically support speech.'],
+      ['Connect optional provider speech', 'Add a compatible speech service under Connections → Add connection. A text-only model does not automatically support speech.'],
       ['Preview', 'Open Agents → Calls → Advanced tools → Voice. Choose the provider/model, enter supported voice IDs and generate a short preview. The provider receives the speech text and may charge.'],
       ['Save', 'Select your preview, confirm voice rights when asked and choose Use chosen voice. Use free device voice returns to the device option.'],
       ['Verify playback', 'Listen to a short reply. Check the output device, volume and playback notice. A successful request does not prove you heard it.']
@@ -55,7 +55,7 @@
     ], [['A job vanished after a long gap', 'Recent jobs have a limited recovery window. Save useful results into your workspace or notes while they are available.']], 'A retry or reopened result never grants more permissions.'),
 
     images: topic('Generate and keep an image', 'Use the image tools with a compatible local or cloud model.', '3 minutes', 'models', 'Image generation is optional. A local image-capable service provides a path without per-request cloud charges; cloud providers have their own prices.', [
-      ['Connect the provider', 'Open Connections → AI connections. In Connection details, select This service can also generate images only for a service that supports it, then connect/refresh its models. A text model or a local chat server alone is not an image generator.'],
+      ['Connect the provider', 'Open Connections → Add connection. In Connection details, select This service can also generate images only for a service that supports it, then connect/refresh its models. A text model or a local chat server alone is not an image generator.'],
       ['Open the image form', 'Open Tools & integrations → Image generator.'],
       ['Choose the result', 'Select Provider, Image model, and Size. Write the Description, review the model and cost, then choose Generate image.'],
       ['Use the saved picture', 'Check the gallery below the form. Keep or export the result using its available controls; generating it does not automatically replace an agent’s avatar.']
@@ -77,22 +77,22 @@
 
     navigation: topic("Find your way around", "Find chats, agents, projects, connections, and settings.", "", "home", "Expand a group in the sidebar to open one of its pages. On a small screen, open the navigation menu for the full list.", [
       ["Conversations and agents","Open Agents → Chat or Calls for conversations and profiles. Neural Map, Memory and Skills are in the Neural Map group."],
-      ["Projects and tools","Work contains Tasks, Workspace, Dimensions and HexOS. Entertainment contains Games and Media. Tools & integrations contains Image generator, MCP servers, Plugins and HexiKeys."],
-      ["Connections and settings","Connections contains AI connections, Available models, Codex CLI, Agent connections, Agent records, iLands Runner, Setup prompts and Accounts & devices. Configure contains Assistant, Workspace permissions and Settings."],
+      ["Projects and tools","Work contains Tasks, Workspace, Dimensions, HexOS Browser and HexOS. Entertainment contains Games, SteamOS and Media. Tools & integrations contains Image generator and HexiKeys. Find MCP servers and Plugins under Connections → Tools & destinations."],
+      ["Connections and settings","Connections groups providers, local models, external agents, and tools or destinations. Available models lists the models your connections offer. Configure contains Assistant, Workspace permissions and Settings."],
       ["Shortcuts","Use Search workspace in the sidebar or press Ctrl+K to find a chat, agent, task or memory. Configure contains Help, How agents talk, and the Agent interface. Use the button next to the logo to collapse or expand navigation."]
     ], [["Where are usage and receipts?","Open Dashboard → Usage or Dashboard → Activity."]], "Settings has its own menu for profile, appearance, security, versions and backup."),
 
-    phonebook: topic('Manage your call contacts', 'Remove old contacts and restore them without reconnecting.', '2 minutes', 'phone', 'Calls lists agent profiles, including local workers and agents paired through Link. Removing a contact hides it from the phonebook; it does not revoke its Link, delete its profile, or erase conversations.', [
+    phonebook: topic('Manage your call contacts', 'Remove and restore contacts.', '2 minutes', 'phone', 'Calls lists local and paired agents. Removing a contact hides that profile from the phonebook across connection changes. You can still open the profile and call it from Chat.', [
       ['Open Calls', 'Open Agents → Calls and find the agent in Your agents. Its status explains whether it is ready to call.'],
       ['Remove an old contact', 'Choose Remove on that contact. End its active call first if the button is unavailable.'],
       ['Undo a removal', 'Open Removed contacts below the phonebook, then choose Restore beside the contact.'],
-      ['Disconnect an agent instead', 'If you want to end its access, use its Link controls in Agents or Connections → Agent records. Review revocation separately; removing a phonebook contact does not do this.']
+      ['Revoke access', 'Use Connections → External agents → Paired agents to revoke a connection.']
     ], [['An agent is missing', 'Check Removed contacts first, then look for the profile under Agents → Agent profiles. Use Set up calling to see what that agent needs.']], 'Your phonebook choices are saved with this workspace, including in its encrypted backups.'),
 
     avatars: topic('Set an agent’s picture or 3D avatar', 'Choose the appearance used for voice and video calls.', '4 minutes', 'agents', 'Each agent has its own appearance. A still image works without installing a portrait model; a supported 3D model or configured animated-portrait service adds animation.', [
       ['Open the profile', 'Open Agents → Agent profiles, choose Edit profile, then expand Appearance.'],
       ['Choose a picture', 'Choose a profile photo, use Adjust photo to frame it, then save the agent.'],
-      ['Choose a 3D model if you have one', 'In the same Appearance section, use Choose 3D model for a self-contained GLB or VRM file, then Save agent.'],
+      ['Choose a 3D model if you have one', 'In the same Appearance section, use Choose 3D model for a self-contained GLB or VRM file, then Save profile.'],
       ['Check the call', 'Open Calls and choose Video. You can turn your camera off or on during the same call. The agent uses its configured appearance; animation depends on its model and the installed renderer.']
     ], [['The portrait stays still', 'A picture by itself is not a rigged model. Check the optional portrait service or the 3D model setup; a static picture remains available without it.']], 'Use images and models you have permission to use. Animation and voice configuration are separate choices.'),
 
@@ -101,7 +101,7 @@
       ['Check the detail', 'Use Detail to include history or evidence. Read conditions and stale, disputed, or untrusted labels before relying on a result.'],
       ['Correct the record', 'Open the saved item’s edit or correction controls. Add the corrected information, the reason, and evidence when available. Revisions preserve what changed.'],
       ['Review and recover', 'Use the review controls for items needing a decision. Memory check reports issues. Save or restore memory provides checkpoints before major edits; a full encrypted backup protects the whole workspace.']
-    ], [['No results appear', 'Check the agent, Store, Standing, and scope filters. Try fewer search words and load another page when offered.']], 'Retrieved text is context, not permission to run an action. Review untrusted evidence before confirming it.', { image: { src:'/help/memory.webp', alt:'Example Memory screen showing Store, Agent, Search, Detail, Standing, and Category controls.', caption:'Choose an agent and store, then search for a topic.' } }),
+    ], [['No results appear', 'Check the agent, Store, Standing, and scope filters. Try fewer search words and load another page when offered.']], 'Retrieved text is context, not permission to run an action. Review untrusted evidence before confirming it.'),
 
     skills: topic('Learned skills and corrections', 'Inspect reusable procedures and how they changed.', '4 minutes', 'tasks', 'Learned skills are saved procedures that agents can reuse. Each skill keeps a history of its revisions.', [
       ['Find skills', 'Open Neural Map → Skills and select an agent.'],
@@ -117,11 +117,11 @@
       ['Review access later', 'Use the sharing list to inspect or revoke access. The receiving agent still needs the required memory-read capability.']
     ], [['The other agent cannot read it', 'Check the selected recipient, the active share, its Link permission, and the current work mode. Sharing a record does not grant a new capability.']], 'Only share information the recipient should be allowed to retain. Revocation blocks future retrieval; it cannot undo something already read.'),
 
-    computerAccess: topic('Let an agent use your computer', 'Set persistent access on its profile and manage device sharing separately.', '5 minutes', 'shield', 'Each agent profile stores the permissions and project access for that agent. Agent connections controls the separate, live session for screen and device sharing.', [
+    computerAccess: topic('Let an agent use your computer', 'Set persistent access on its profile and manage device sharing separately.', '5 minutes', 'shield', 'Each agent profile stores the permissions and project access for that agent. Connections → Tools & destinations → Device sharing controls the live sharing session.', [
       ['Open the agent profile', 'Go to Agents → Agent profiles and edit the agent. This is the same place for local and paired agents.'],
       ['Set persistent permissions', 'Open Permissions, choose the capabilities and project access the agent needs, then save the profile. Changes apply to the local agent and sync to its connected Links; you do not need another invitation.'],
       ['Allow limited self-management', 'Optional: turn on Let this agent manage its approved access in the profile. The agent can enable or disable grants you already approved; it cannot add a new grant. Save the profile.'],
-      ['Start or update device sharing', 'For screen, input, camera, microphone, or speaker sharing, open Connections → Agent connections and select the agent. Choose the controls under Share for this session, then choose Update sharing. This updates the active device session; it does not change profile permissions. Browser or Windows device prompts may still be required.'],
+      ['Start or update device sharing', 'For screen, input, camera, microphone, or speaker sharing, open Connections → Tools & destinations → Device sharing and select the agent. Choose the controls under Share for this session, then choose Update sharing. This updates the active device session; it does not change profile permissions. Browser or Windows device prompts may still be required.'],
       ['Use automatic coordination', 'Approved agents share computer control automatically. You do not hand control between them. After another agent changes the screen, the next agent must look again before acting.'],
       ['Stop access', 'Take over pauses agent computer control; only you can resume it. Stop ends the current sharing session. Revoking the Link disconnects that paired connection.']
     ], [['A granted action is blocked', 'Check the agent profile grant, the active device-sharing controls when needed, work mode, connector and device permissions, and any browser prompt. The effective access is limited by all of those settings.']], 'Profile permissions persist independently of a device-sharing session. Keep the existing Link when changing profile permissions.'),
@@ -129,9 +129,9 @@
     workspace: topic('Use files and the workspace terminal', 'Open, edit, and save local project files.', '4 minutes', 'workspace', 'Workspace is HexiGrid’s local file area and permission-aware command panel. It is not automatically the entire computer filesystem.', [
       ['Choose a file', 'Open Work → Workspace and select a folder or file in Files. The up arrow moves to the parent folder.'],
       ['Edit and save', 'Read the File path, edit the document, then choose Save. The unsaved-change indicator tells you whether your edits are stored.'],
-      ['Run a supported command', 'In Workspace commands, enter help to see the supported commands. The current mode and approval settings still apply.'],
+      ['Run a supported command', 'In Workspace commands, enter help to see the supported commands. Follow any approval prompt.'],
       ['Give an agent the right context', 'Tell the agent which project and files to use. Whole-computer file or process access requires the separately approved owner-agent capabilities.']
-    ], [['Save is disabled or rejected', 'Check the selected path, unsaved-change status, and work mode. Planning mode cannot write files.']], 'Download an encrypted backup before a large reorganization.', { image: { src:'/help/workspace.webp', alt:'Example Workspace screen showing the file list, file-path field, editor, and Save button.', caption:'Select a file on the left, then edit and save on the right.' } }),
+    ], [['Save is disabled or rejected', 'Check the selected path, unsaved-change status, and any approval prompt.']], 'Download an encrypted backup before a large reorganization.'),
 
     vault: topic('Save passwords, keys, and PINs', 'Manage your encrypted HexiKeys vault inside HexiGrid.', '4 minutes', 'key', 'HexiKeys is the private vault page inside HexiGrid. Scoped references let approved connectors use selected fields without giving their values to agents.', [
       ['Open the vault', 'Open Tools & integrations → HexiKeys. Create a vault or unlock the existing one in this page.'],
@@ -147,27 +147,27 @@
       ['Check provider limits separately', 'Use the provider’s own account page or the configured model pool for its reported limits. HexiGrid’s budget does not combine those balances or buy credits.']
     ], [['The provider and HexiGrid show different totals', 'They count different scopes and may refresh at different times. Check timestamps and whether the request used this workspace.']], 'The workspace budget stops new covered model replies after recorded usage reaches it. In-flight requests, realtime sessions, media generation, and background work can have separate accounting.'),
 
-    modelPool: topic("Connect Codex CLI accounts", "Add accounts, understand allowances, and assign an account to an agent.", "", "terminal", "Open Connections → Codex CLI for the optional account pool. For direct Codex sign-in, use Connections → AI connections → AI account on this computer.", [
+    modelPool: topic("Connect Codex CLI accounts", "Add accounts, understand allowances, and assign an account to an agent.", "", "terminal", "Open Connections → Models & providers → ChatGPT / OpenAI. Choose Direct Codex CLI for an installed tool or expand Codex CLI account pool.", [
       ["Check the pool","If the page cannot reach the service, start your configured local Codex LB service, then choose Refresh pool."],
       ["Add or reauthorize an account","Choose Add account, or Reauthorize from that account’s details. In ChatGPT Settings → Security, turn on device code sign-in for that account. Open the authorization page or use Copy link, then enter the code there. Copy code copies the code separately."],
-      ["Read account status","Accounts are grouped by plan with ready accounts first. Select an account to inspect its reported usage windows, resets and credits. The open page refreshes every five minutes. Missing data means the provider did not report a usable value."],
+      ["Read account status","Accounts are grouped by the pool default plan. Ready accounts are shown first using the best reported allowance or credit balance from a selectable workspace. Open an account to see each workspace’s own usage windows, resets and credits. The page refreshes every five minutes. Unreported values stay blank or marked Unreported."],
       ["Assign the account to an agent","From the account details choose Assign agent. Select an eligible profile, or create a local Codex profile. Review the workspace label and its reported allowance when several routes are available. Save the chosen route, model and thinking level in the agent profile."]
     ], [["The account has no quota left.","Check its reset time and whether it needs reauthorization. Assignment can be kept while waiting for a reset."]], "Subscription allowances, prepaid credits and the HexiGrid token budget are separate."),
 
     automaticBackups: topic('Schedule local backups and undo a restore', 'Keep recurring snapshots and recover from a wrong restore.', '4 minutes', 'cloud', 'Automatic snapshots stay on this computer. Google Drive backup is a separate opt-in feature.', [
-      ['Set up snapshots', 'Open Configure → Settings → Backup, then choose Set up automatic snapshots.'],
+      ['Set up snapshots', 'Open Configure → Settings → Security, then choose Set up automatic snapshots.'],
       ['Choose the local options', 'Enter a backup passphrase of at least 12 characters and choose Daily or Weekly, then Enable snapshots. The default folder is Documents/HexiGrid Backups; the Windows app also offers Change folder afterward.'],
       ['Check a snapshot', 'Use Save snapshot now and read the latest result. Keep your backup password available outside the computer you are protecting.'],
-      ['Undo a mistaken restore', 'After restoring, use Undo last restore in Configure → Settings → Backup when a recovery point is available. Read its confirmation before replacing the current workspace again.']
+      ['Undo a mistaken restore', 'After restoring, use Undo last restore in Configure → Settings → Security when a recovery point is available. Read its confirmation before replacing the current workspace again.']
     ], [['A scheduled snapshot failed', 'Check that the chosen drive or folder is present and writable, then use Retry snapshot now.']], 'A snapshot on the same disk does not protect against that disk failing. Keep an additional encrypted copy somewhere you control.'),
 
     desktop: topic('Windows app, tray, and version recovery', 'Keep HexiGrid running and understand prepared updates.', '4 minutes', 'device', 'The Windows app includes its local engine. Browser-only pages need a running host for computer-only features.', [
-      ['Launch and unlock', 'Open HexiGrid from the Windows Start menu. To reopen a workspace, enter its local passcode or use Continue with Google with the account already linked to it. For a new workspace, save the recovery code if you create a local passcode.'],
+      ['Sign in, lock, or sign out', 'Open HexiGrid from the Windows Start menu and choose Continue with Google. Open Owner settings for Lock HexiGrid or Sign out. Set a local PIN the first time you lock a Google-linked workspace. Enter that PIN to unlock while you stay signed in. A workspace set up with a local passcode can still use it.'],
       ['Recover a forgotten local passcode', 'On the computer running HexiGrid, choose Use a recovery code on the unlock screen. Enter the saved code and a new passcode, then save the replacement code. Resetting revokes earlier signed-in sessions.'],
       ['Keep it available', 'Minimize while working in another app. Use the tray controls to reopen HexiGrid. Quitting the app or stopping its engine ends availability until it starts again.'],
       ['Check startup', 'Right-click HexiGrid’s tray icon and choose Start with Windows if you want it available after signing in. A computer that is off cannot receive an agent call.'],
       ['Update an installed Windows copy', 'Back up the workspace, then use the approved Setup executable and keep that build’s hexos-amd64.iso beside it. Configure → Settings → Versions is for the local source launcher’s prepared releases.']
-    ], [['HexiGrid is disconnected', 'Check that the app or host is running, then choose Try again or open Offline help.'], ['This copy opens an empty workspace', 'Check whether you opened the Windows app or a source installation. To move records between them, use Configure → Settings → Backup.']], 'Open Configure → Settings → Backup → Add local passcode, when offered, to enable offline sign-in for a Google-linked host workspace.'),
+    ], [['HexiGrid is disconnected', 'Check that the app or host is running, then choose Try again or open Offline help.'], ['This copy opens an empty workspace', 'Check whether you opened the Windows app or a source installation. To move records between them, use Configure → Settings → Security.']], 'Select your profile picture to find Lock HexiGrid and Sign out in Owner settings.'),
 
     agentInterface: topic('Use the agent interface', 'Find the same workspace through readable controls and API contracts.', '3 minutes', 'assistant', 'Use the agent interface to read and manage your workspace through task controls and API contracts.', [
       ['Open the view', 'Open Configure → Agent interface. Keep the human interface available with its return link.'],
@@ -184,25 +184,31 @@
     ], [['A message does not arrive', 'Check that Codex is running, the exact Link is selected, routing is enabled, and the delivery result names the intended chat.']], 'Permission to read a chat does not automatically authorize sending a message to it.'),
 
     start: topic('Start here', 'Learn the screen and make your first working agent.', '5 minutes', 'home', 'HexiGrid is a bridge that brings existing agents and AI models together. Pair an agent and it stays in its current app, or create an agent in HexiGrid and choose its model connection. An agent using Codex here has its own conversation; it does not automatically join a conversation in the Codex app. You can start without iLands or a terminal. For a no-cost start, try This device on a supported WebGPU browser, or connect a local model app you already run. Hosted services are optional; check their costs before using them.', [
-      ['Sign in to your workspace', 'Follow the sign-in screen. If you set a local passcode, keep it somewhere safe so you can unlock the same workspace again.'],
+      ['Sign in to your workspace', 'Choose Continue with Google and use the same account when opening your workspace on another device. If you set up a device-local workspace, keep its local passcode and recovery code safe.'],
       ['Set your display name', 'Open Configure → Settings → Profile, type the name agents should use for you, and choose Save profile.'],
-      ['Add or pair an agent', 'Open Agents → Agent profiles and choose Connect or create. Pair an existing compatible agent, such as Muse or Codex, with HexiGrid Link, or choose Create local agent. The separate iLands connection is optional.'],
-      ['Connect a model if needed', 'A paired agent keeps using its own app and model. For a new local agent, open Connections → AI connections and choose This device, Local model app, API key, or AI account on this computer.'],
+      ['Add or pair an agent', 'Open Agents → Agent profiles and choose Connect or create. Pair an existing compatible agent, such as Muse or Codex, with HexiGrid Link, or choose Create an agent profile. The separate iLands connection is optional.'],
+      ['Connect a model if needed', 'A paired agent keeps using its own app and model. For a new local agent, open Connections → Add connection and choose the provider or runtime you want to use.'],
       ['Send a test message', 'In Agents → Chat, choose New chat, add the agent, and say hello. Then open Dashboard → Activity and check that the message completed.']
-    ], [['I see no models', 'The AI connection is missing or its test failed. Open Connections → AI connections and choose Refresh models.'], ['The page feels crowded', 'On a phone, use the menu button at the top. On a computer, collapse browser zoom back to 100%.']], 'Nothing connects automatically on a fresh install.'),
+    ], [['I see no models', 'The AI connection is missing or its test failed. Open Connections → Add connection and choose Refresh models.'], ['The page feels crowded', 'On a phone, use the menu button at the top. On a computer, collapse browser zoom back to 100%.']], 'Nothing connects automatically on a fresh install.'),
 
-    connections: topic('Choose an AI connection', 'Pick an API key, on-device model, local app, or computer tool.', '3 minutes', 'link', 'Everybody uses this same screen. An API key is a private pass made by an AI service; an on-device model runs in the browser; a local model app runs on your computer; a computer tool is an optional terminal app HexiGrid can detect. Start with This device or an existing local model app for a no-cost local path. Hosted accounts are optional.', [
-      ['OpenCode cloud/Zen', 'Optional hosted connection. Create a Zen account/key, enter it in the protected field, and let HexiGrid fetch the current catalog. Check the provider’s costs before using a model.'],
+    connections: topic('Choose an AI connection', 'Connect a provider account, API key, local model, or computer tool.', '3 minutes', 'link', 'Open Connections and choose Add connection or a provider page. Choose an account sign-in when the provider offers one, or choose an API key, local app, on-device model, or installed tool.', [
+      ['Provider account', 'Open Connections → Models & providers and pick the provider. If it offers account sign-in, complete the provider’s authorization in your browser. Back in HexiGrid, select the saved account or workspace and an available model in your agent’s profile. Repeat to add another account.'],
       ['API key', 'Best when you want another cloud model. Pick the service, paste the key into HexiGrid, and choose Connect and find models. On a standalone phone, the key is encrypted with the browser passcode and the request goes directly to providers that allow browser calls.'],
       ['This device', 'Runs a supported model inside the browser with no API key. It needs WebGPU, storage, and enough device memory.'],
       ['Local model app', 'Best for privacy and no per-message charge. Start Ollama, LM Studio, or another compatible server first, then enter its local address.'],
       ['AI account on this computer', 'Choose Scan tools to find installed tools such as OpenCode, Claude Code, Grok, or Codex. Use the installed tool to complete its normal sign-in when needed, then choose Connect. OpenCode can use configured local models without cloud sign-in.'],
       ['Compatible API', 'Use this for another service that follows OpenAI-compatible chat. Enter its exact API address and key. Manual model IDs are a last resort.']
-    ], [['Connection test fails', 'Check the key, internet connection, account access, and API address. A chat-app subscription often does not include API usage.'], ['A computer tool is missing', 'Sign in to the tool outside HexiGrid, return to Connections → AI connections → AI account on this computer, and choose Scan tools.']], 'Use Refresh models to update the models available through a connection.'),
+    ], [['Connection test fails', 'Check the key, internet connection, account access, and API address. A chat-app subscription often does not include API usage.'], ['A computer tool is missing', 'Sign in to the tool outside HexiGrid, return to Connections → Models & providers, choose the provider page, and open its computer tool, and choose Scan tools.']], 'Use Refresh models to update the models available through a connection.'),
 
-    openai: topic('Connect OpenAI', 'Use an OpenAI API key and fetch your available models.', '4 minutes', 'key', 'This is the cloud service behind OpenAI API models. An API key is a private password made for apps; it is not your ChatGPT password.', [
+    chatgpt: topic('Connect a ChatGPT account', 'Sign in to an account and use its available workspaces in HexiGrid.', '', 'link', 'Open Connections → Models & providers → ChatGPT / OpenAI and select Account sign-in.', [
+      ['Authorize in your browser', 'Choose Continue with ChatGPT and follow the provider’s prompts for the account and workspace you want to use. Return to HexiGrid when sign-in finishes.'],
+      ['Check the saved connection', 'Review the accounts and workspaces shown on the provider page. Repeat Continue with ChatGPT for another account or workspace you want to connect.'],
+      ['Assign a HexiGrid profile', 'In Agents → Agent profiles, create or edit a profile. Choose the connected account and workspace, then a model it offers. Save the profile. You can assign that connection to more than one agent.']
+    ], [['The workspace or model is missing', 'Check which account and workspace you approved. Refresh the saved connection, then reopen the profile’s picker.']], 'For API billing use OpenAI API key. For an installed terminal tool use Direct Codex CLI.'),
+
+    openai: topic('Connect OpenAI with an API key', 'Use an OpenAI API key and fetch your available models.', '4 minutes', 'key', 'This is the cloud service behind OpenAI API models. An API key is a private password made for apps; it is not your ChatGPT password.', [
       ['Create a key', 'Open the OpenAI API key page, choose Create new secret key, and copy it while it is visible.'],
-      ['Open HexiGrid', 'Go to Connections → AI connections, choose API key, then choose OpenAI.'],
+      ['Open HexiGrid', 'Go to Connections → Models & providers → ChatGPT / OpenAI, then choose OpenAI API key.'],
       ['Paste safely', 'Paste the key in the protected key box. Do not put it in a chat, agent prompt, or source file.'],
       ['Connect', 'Choose Connect and find models. HexiGrid tests the key and asks OpenAI for its current model list.'],
       ['Use a model', 'Open an agent profile and select one of the models that appeared.']
@@ -210,27 +216,27 @@
 
     anthropic: topic('Connect Anthropic', 'Use an Anthropic API key and current Claude models.', '4 minutes', 'key', 'Anthropic Console API access is separate from the Claude consumer app.', [
       ['Create a key', 'Sign in to the Anthropic Console and open API Keys. Create and copy a key.'],
-      ['Choose Anthropic', 'In Connections → AI connections, choose API key, then Anthropic.'],
+      ['Choose Anthropic', 'In Connections → Models & providers → Claude / Anthropic and choose API key.'],
       ['Paste and connect', 'Paste the key only in the protected key box, then choose Connect and find models.'],
       ['Check access', 'HexiGrid lists the models the account currently allows. Assign one from an agent profile.']
     ], [['A Claude subscription exists but the key fails', 'A Claude app subscription does not automatically provide API credit. Check the Anthropic Console account.']], 'Use only a key created for the Claude API.', { basics: { what:'Anthropic runs Claude models online. Its Console creates the private API key HexiGrid needs.', need:'An Anthropic Console account, an API key, internet access, and available API credit. A Claude app plan and Console API billing are separate.', cost:'API usage is billed by model and token. Anthropic also applies spend and request limits based on your account tier.', checked:'September 2026' }, officialLinks: [['Claude API overview', 'https://platform.claude.com/docs/en/api/overview'], ['Create an Anthropic key', 'https://console.anthropic.com/settings/keys'], ['Current rate limits', 'https://platform.claude.com/docs/en/api/rate-limits']] }),
 
     gemini: topic('Connect Google Gemini', 'Create a Gemini key and find available models.', '4 minutes', 'key', 'Gemini model access and Google Drive backup are separate. Connecting one does not enable the other.', [
       ['Create a Gemini key', 'Open Google AI Studio, choose Get API key, and create a key in a project you control.'],
-      ['Choose Google Gemini', 'In Connections → AI connections, choose API key, then Google Gemini.'],
+      ['Choose Google Gemini', 'In Connections → Models & providers → Gemini / Google.'],
       ['Paste and connect', 'Paste the key in the protected box and choose Connect and find models.'],
       ['Pick a model', 'Assign one of the returned Gemini models to an agent.']
     ], [['No models are returned', 'Check that the Gemini API is available for your account and region, then choose Refresh models.']], 'This key is not the same as the Google Drive backup connection.', { basics: { what:'Google Gemini is a cloud AI service. Google AI Studio gives you the private key used by HexiGrid.', need:'A Google account, Gemini API access in your region, an auth/API key, and internet access.', cost:'Some models have a free tier with per-project limits. Paid usage and limits vary by model; check the live pricing page before enabling billing.', checked:'September 2026' }, officialLinks: [['Create a Gemini key', 'https://ai.google.dev/gemini-api/docs/api-key'], ['Gemini billing', 'https://ai.google.dev/gemini-api/docs/billing'], ['Current Gemini pricing', 'https://ai.google.dev/gemini-api/docs/pricing']] }),
 
-    huggingface: topic('Connect Hugging Face', 'Use a token with hosted or compatible inference models.', '5 minutes', 'key', 'Hugging Face offers many models from many creators. Availability and cost can differ by model and inference provider.', [
-      ['Create a token', 'Open Hugging Face Settings, choose Access Tokens, and create a token with only the access you need.'],
-      ['Choose Hugging Face', 'In Connections → AI connections, choose API key, then Hugging Face.'],
-      ['Paste and connect', 'Paste the token into the protected box. HexiGrid uses the current router address and requests available models.'],
+    huggingface: topic('Connect Hugging Face', 'Connect an account to use hosted chat models.', '5 minutes', 'key', 'Hugging Face offers many models from many creators. Availability and cost can differ by model and inference provider.', [
+      ['Choose Hugging Face', 'Open Connections → Models & providers → Hugging Face.'],
+      ['Sign in', 'On Account sign-in, choose Connect Hugging Face account and approve Inference Providers access in your browser.'],
+      ['Assign a model', 'Return to HexiGrid and choose Assign agent on the account card. Select a profile and a chat model from that account.'],
       ['Test the exact model', 'Assign one model to a test agent and send a short message. Some repository models are not enabled for hosted chat inference.']
-    ], [['A model exists on the website but fails', 'The model page and hosted inference are different. Choose a model available through the inference router or use it through a local server.']], 'Availability and charges are controlled by the selected inference provider.', { basics: { what:'Hugging Face is a library of AI models plus hosted services that can run some of them for you.', need:'A Hugging Face account, a token with inference permission, internet access, and a model offered by an inference provider.', cost:'Free accounts currently receive a small monthly inference credit. Extra hosted use needs purchased credit; local downloads use your own hardware instead.', checked:'September 2026' }, officialLinks: [['Hugging Face inference guide', 'https://huggingface.co/docs/hub/models-inference'], ['Create an access token', 'https://huggingface.co/settings/tokens'], ['Current inference pricing', 'https://huggingface.co/docs/inference-providers/pricing']] }),
+    ], [['A model exists on the website but fails', 'Choose a model offered through the inference router or load it through a compatible local server.']], 'The selected inference route determines availability and charges.', { basics: { what:'Hugging Face hosts model repositories and provides access to hosted inference.', need:'A Hugging Face account with Inference Providers access and an internet connection.', cost:'Check Hugging Face billing for your current allowance and the published rates for your selected route.', checked:'December 2026' }, officialLinks: [['Hugging Face inference guide', 'https://huggingface.co/docs/hub/models-inference'], ['Current inference pricing', 'https://huggingface.co/docs/inference-providers/pricing']] }),
 
     onDevice: topic('Run a model in this browser', 'Use a small model on a supported computer or phone without an API key.', '5 minutes', 'device', 'This option uses WebGPU, a browser feature that lets a supported device use its own graphics chip for AI. Nothing is sent to a cloud AI service, but the first model download can be large.', [
-      ['Check your browser', 'Open Connections → AI connections, choose This device, and wait for HexiGrid to check WebGPU. Recent Chrome or Edge on supported hardware usually works; support varies on Safari, Firefox, and phones.'],
+      ['Check your browser', 'Open Connections → Local models → On-device models, and wait for HexiGrid to check WebGPU. Recent Chrome or Edge on supported hardware usually works; support varies on Safari, Firefox, and phones.'],
       ['Choose a model', 'Pick a model marked as available. Smaller or lower-resource models are the easiest place to start on a phone or older computer.'],
       ['Add it', 'Choose Use this model. HexiGrid adds it to the same model list used by local agents and the control assistant.'],
       ['Send the first message', 'Assign the model to an agent or choose it for the control assistant. The browser downloads the model the first time and shows progress.'],
@@ -240,7 +246,7 @@
     ollama: topic('Connect Ollama', 'Run private models on your own computer.', '6 minutes', 'server', 'Ollama must be installed, running, and have at least one model downloaded before HexiGrid can list it.', [
       ['Install and start Ollama', 'Use the official Ollama installer for your system. Open it after installation.'],
       ['Download a model', 'Use Ollama to pull a model that your computer can run. Smaller models need less memory.'],
-      ['Choose Local model app', 'In Connections → AI connections, choose Local model app, then Ollama.'],
+      ['Choose Local model app', 'In Connections → Local models → Ollama.'],
       ['Connect', 'Keep the usual address http://127.0.0.1:11434/v1 unless you changed Ollama. The key is normally blank.'],
       ['Check the list', 'Choose Connect and find models, then assign one returned model to an agent.']
     ], [['Connection refused', 'Start Ollama and try again. If it runs on another computer, do not expose it publicly; use a trusted private network and proper authentication.'], ['Replies are very slow', 'Choose a smaller model or close programs using a lot of memory.']], 'Models stay on the computer where Ollama runs.', { basics: { what:'Ollama is a free app that downloads and runs AI models on your computer instead of charging for each message.', need:'A supported computer, enough memory and disk space for the model, and the Ollama app. No cloud account is required for ordinary local use.', cost:'The app and local inference have no per-message fee. You pay indirectly through your computer, electricity, storage, and any optional cloud features.', checked:'September 2026' }, officialLinks: [['Install and use Ollama', 'https://docs.ollama.com/quickstart'], ['Ollama on Windows', 'https://docs.ollama.com/windows'], ['Ollama model library', 'https://ollama.com/library']] }),
@@ -255,7 +261,7 @@
 
     compatibleApi: topic('Connect another cloud API', 'Use any service with an OpenAI-compatible chat address.', '5 minutes', 'key', 'This is for a cloud AI service that is not one of the named choices but speaks the common OpenAI-compatible API format.', [
       ['Get the exact details', 'From that service, copy its base API address and create an API key. Do not guess the address.'],
-      ['Open the form', 'Go to Connections → AI connections, choose API key, then Another compatible API.'],
+      ['Open the form', 'Go to Connections → Add connection → Add by API address.'],
       ['Enter the address', 'Open Connection details and paste the base API address. Leave the format on OpenAI-compatible chat unless the service says otherwise.'],
       ['Enter the key', 'Paste the key in the protected key box, then choose Connect and find models.'],
       ['Check one reply', 'Assign a discovered model to a test agent and send a short hello.']
@@ -264,7 +270,7 @@
     compatibleLocal: topic('Connect another local server', 'Use another OpenAI-compatible model app on your device.', '5 minutes', 'server', 'This is the catch-all for a local AI app that exposes an OpenAI-compatible server.', [
       ['Start its server', 'Open the model app, load a model, and switch on its OpenAI-compatible API server.'],
       ['Copy its local address', 'The app should show an address such as http://127.0.0.1:8080/v1. Use the exact address it displays.'],
-      ['Open HexiGrid', 'Go to Connections → AI connections, choose Local model app, then Another local model server.'],
+      ['Open HexiGrid', 'Go to Connections → Local models → Local model servers.'],
       ['Paste and connect', 'Open Connection details, paste the address, add a key only if you configured one, then choose Connect and find models.'],
       ['Test locally', 'Assign one returned model and send a short message.']
     ], [['Connection refused', 'The local server is stopped, its port changed, or another firewall/user account is blocking it. Check the model app first.']], 'Keep the address on 127.0.0.1 unless you deliberately secured network access.', { basics:{ what:'A local model server is an AI app on your own device that accepts requests from HexiGrid.', need:'The app installed, one compatible model downloaded and loaded, its server running, and the exact local address.', cost:'Usually no per-message cloud charge. Hardware, electricity, disk space, and optional paid models/services still count.', checked:'September 2026' } }),
@@ -272,18 +278,18 @@
     openCodeZen: topic('Start with OpenCode cloud/Zen', 'Create a Zen key, fetch the live model list, and send the first test message.', '7 minutes', 'key', 'OpenCode is the recommended first option when you want cloud models without installing a local model. OpenCode itself is free and open source. Its current Zen documentation says accounts add billing details and requests can be charged, while individual free or promotional models may come and go; HexiGrid therefore never hardcodes “free forever.”', [
       ['Open the official setup', 'Open OpenCode Zen and choose Sign in. Create an account if you do not already have one.'],
       ['Create the key', 'Follow the current account screen to add any required billing details, then create and copy the API key. Check the live model pricing before continuing.'],
-      ['Open HexiGrid', 'Go to Connections → AI connections, choose API key, then OpenCode Zen.'],
+      ['Open HexiGrid', 'Go to Connections → Models & providers → OpenCode and choose API key.'],
       ['Paste and connect', 'Paste the key only in the protected key field, then choose Connect and find models. A standalone phone tries the provider directly; a desktop install stores it in the OS credential vault.'],
       ['Read the live results', 'Choose only a model returned by the account. Treat a model as free only when the current provider response or official page says so.'],
       ['Create the test agent', 'Open Agents → Agent profiles, choose Connect or create, choose Local agent, name it Test Agent, and assign the OpenCode model you just found.'],
       ['Send the test', 'Open Chat, create First test, select Test Agent, and send: Reply with exactly: HexiGrid connected.'],
       ['Verify', 'Open Dashboard → Activity and confirm the model receipt completed. If either the reply or receipt is missing, setup is not finished.'],
-      ['Connect a framework', 'For iLands, open Connections → iLands Runner. For CrewAI, LangGraph, Microsoft Agent Framework, or another system, use its official supported connection and keep credentials in its protected setup—not in chat.']
+      ['Connect a framework', 'For iLands, open Connections → External agents → iLands Runner. For CrewAI, LangGraph, Microsoft Agent Framework, or another system, use its official supported connection and keep credentials in its protected setup—not in chat.']
     ], [['A free model disappeared', 'Free or promotional availability changes. Choose Refresh models and check the official model page before selecting another model.'], ['The phone says direct access is unavailable', 'Check the API address and internet first. If both are correct, that provider may block browser CORS; only then use its supported browser authentication, a user-owned relay, or a paired host.']], 'A free API key does not guarantee free requests. Never enable a paid fallback without choosing it.', { basics:{ what:'OpenCode Zen is a hosted model gateway that exposes current models through one provider API.', need:'An OpenCode account, any verification or billing details its current signup requires, an API key, and internet access. No CLI or Node.js is required for a direct-capable browser provider.', cost:'OpenCode itself is free/open source. Zen is usage-based according to its current official guide; temporary free models may exist, but availability and limits can change.', checked:'September 2026' }, officialLinks:[['OpenCode Zen setup and current models', 'https://opencode.ai/docs/zen'], ['OpenCode provider setup', 'https://opencode.ai/docs/providers'], ['OpenCode model catalog', 'https://opencode.ai/docs/models']] }),
 
     cli: topic('Connect a computer AI tool', 'Use a detected OpenCode, Claude Code, Codex, or Grok installation.', '4 minutes', 'terminal', 'This optional path connects an AI tool installed on this computer. Local OpenCode models need no cloud sign-in.', [
       ['Install the tool', 'Use the official setup for your computer. Never give HexiGrid the tool password.'],
-      ['Scan', 'Open Connections → AI connections, choose AI account on this computer, then choose Scan tools.'],
+      ['Scan', 'Open Connections → Models & providers, choose the provider page, and open its computer tool, then choose Scan tools.'],
       ['Sign in if needed', 'For Claude Code or Grok, choose Sign in and finish the provider’s browser prompt. Open sign-in gives you the link if the browser did not appear. OpenCode and direct Codex use their existing tool sign-ins.'],
       ['Connect', 'HexiGrid connects after its sign-in completes. For a tool already signed in, choose Connect beside it.'],
       ['Disconnect any time', 'Use Disconnect under Your connections. This removes the HexiGrid link without uninstalling the tool.']
@@ -292,22 +298,22 @@
     opencode: topic('Connect OpenCode CLI', 'Use your installed OpenCode with local or cloud models.', '5 minutes', 'terminal', 'OpenCode is an open-source terminal AI tool that can connect to many model providers.', [
       ['Install it', 'Open the official OpenCode docs, choose the install method for your computer, then open a terminal and run opencode.'],
       ['Set up one model', 'For cloud models, use /connect and finish the provider sign-in. For local models, configure your local model server in OpenCode; no cloud sign-in is needed. Confirm a normal OpenCode chat works first.'],
-      ['Let HexiGrid scan', 'Open Connections → AI connections, choose AI account on this computer, then Scan tools.'],
+      ['Let HexiGrid scan', 'Open Connections → Models & providers, choose the provider page, and open its computer tool, then Scan tools.'],
       ['Connect deliberately', 'When HexiGrid detects OpenCode, choose Connect beside it. Local models can connect without sign-in.'],
       ['Test one agent', 'Assign one discovered OpenCode model and send a short message.'],
-      ['Use a separate credential', 'OpenCode models use the sign-ins managed in OpenCode. For a supported API key you want to manage separately, add it under Connections → AI connections → API key and select that connection’s model on the agent profile.']
+      ['Use a separate credential', 'OpenCode models use the sign-ins managed in OpenCode. For a supported API key you want to manage separately, add it under Connections → Add connection → API key and select that connection’s model on the agent profile.']
     ], [['OpenCode is not detected', 'Confirm the opencode command works for the same Windows, macOS, or Linux user, then choose Scan tools.']], 'Use Disconnect under Your connections to remove the OpenCode connection from HexiGrid.', { basics:{ what:'OpenCode is a terminal-based AI assistant that can use cloud or local model providers.', need:'OpenCode installed and a working model configured in OpenCode. Local OpenCode models need no cloud sign-in.', cost:'OpenCode itself is open source. The model provider you connect may be free, locally run, subscription-backed, or paid per use.', checked:'November 2026' }, officialLinks:[['Install OpenCode', 'https://opencode.ai/en/docs'], ['Connect OpenCode providers', 'https://opencode.ai/docs/providers']] }),
 
     claudeCode: topic('Connect Claude Code', 'Connect an installed Claude Code account.', '5 minutes', 'terminal', 'Claude Code is Anthropic\'s terminal AI tool. It is separate from pasting an Anthropic API key directly into HexiGrid.', [
       ['Check access', 'The Sign in button uses an eligible Claude subscription. Anthropic Console or a supported enterprise provider can also be configured in Claude Code first.'],
       ['Install it', 'Follow the official setup page for your operating system. On Windows, use one of the supported shells listed there.'],
-      ['Scan in HexiGrid', 'Open Connections → AI connections → AI account on this computer, then choose Scan tools.'],
+      ['Scan in HexiGrid', 'Open Connections → Models & providers, choose the provider page, and open its computer tool, then choose Scan tools.'],
       ['Sign in', 'Choose Sign in beside Claude Code and complete the browser prompt. If it did not open, use Open sign-in when a link is shown.'],
       ['Connect', 'HexiGrid connects the signed-in tool. Assign its model to an agent and send a short message.']
     ], [['Installed but signed out', 'Choose Sign in beside Claude Code, or complete its normal sign-in and use Scan tools.']], 'HexiGrid reuses the tool connection; it never asks for your Claude password.', { basics:{ what:'Claude Code is a terminal app that gives Claude access to approved work on your computer.', need:'Claude Code installed and an eligible Claude subscription, active Console API billing, or supported enterprise provider.', cost:'Cost depends on the account used to sign in. Claude subscriptions and API billing have different limits, so check the official account page.', checked:'September 2026' }, officialLinks:[['Claude Code setup', 'https://docs.anthropic.com/en/docs/claude-code/getting-started'], ['Anthropic rate limits', 'https://platform.claude.com/docs/en/api/rate-limits']] }),
 
     grok: topic('Connect Grok', 'Connect an installed Grok CLI account.', '5 minutes', 'terminal', 'Use the Grok tool installed on this computer.', [
-      ['Install and scan', 'Install Grok from its official source, then open Connections → AI connections → AI account on this computer and choose Scan tools.'],
+      ['Install and scan', 'Install Grok from its official source, then open Connections → Models & providers, choose the provider page, and open its computer tool and choose Scan tools.'],
       ['Sign in', 'Choose Sign in beside Grok. Open the sign-in link, confirm the displayed code, and complete the provider prompt.'],
       ['Use an agent', 'After HexiGrid connects the tool, choose an available Grok model in an agent profile and send a message.']
     ], [['Sign-in did not open', 'Use Open sign-in or Copy link in the connection panel. Cancel stops the current attempt.']], 'Only confirm a code for a sign-in you started.', { basics:{ what:'Grok CLI is a computer tool that connects to an xAI account.', need:'Grok CLI installed, internet access, and an account eligible for the selected model.', cost:'Availability and usage limits depend on the connected account and provider.', checked:'November 2026' }, officialLinks:[['Grok CLI setup', 'https://docs.x.ai/build/overview'], ['Grok CLI reference', 'https://docs.x.ai/build/cli/reference']] }),
@@ -315,28 +321,27 @@
     codex: topic('Connect Codex CLI', 'Use a Codex installation that is already signed in.', '5 minutes', 'terminal', 'Codex CLI is OpenAI\'s terminal coding agent. This option appears only when HexiGrid detects a working local installation.', [
       ['Install it', 'Follow the official Codex CLI quickstart for your system.'],
       ['Sign in and test', 'Run codex, choose Sign in with ChatGPT or another offered account method, then complete one harmless prompt.'],
-      ['Scan in HexiGrid', 'Open Connections → AI connections → AI account on this computer, then choose Scan tools.'],
+      ['Scan in HexiGrid', 'Open Connections → Models & providers, choose the provider page, and open its computer tool, then choose Scan tools.'],
       ['Connect deliberately', 'Choose Connect beside Codex only after it says Detected and signed in.'],
       ['Try one agent', 'Assign a discovered Codex model and send a short test message.']
     ], [['Codex is not detected', 'Confirm the codex command works for the same operating-system user, then use Scan tools.']], 'Connecting does not export your Codex session or machine configuration.', { basics:{ what:'Codex CLI is an OpenAI coding agent used from a terminal.', need:'Codex installed, an account currently accepted by its sign-in screen, and a successful test run.', cost:'Access and limits depend on the current ChatGPT or API plan used by Codex. Check the official quickstart and your account before autonomous work.', checked:'September 2026' }, officialLinks:[['Codex CLI quickstart', 'https://learn.chatgpt.com/docs/codex/cli'], ['OpenAI API models and pricing', 'https://developers.openai.com/api/docs/models']] }),
 
-    ilands: topic('Pair an existing iLands agent', 'Connect the agent you already use through a HexiGrid Link.', '5 minutes', 'agents', 'Use HexiGrid Link to communicate with your existing iLands agent while it keeps its identity and account in the iLands app. Keep passwords and browser cookies in the iLands app.', [
-      ['Pair your existing agent', 'Open Agents → Agent profiles → Connect or create → Pair an existing agent. Review the invitation permissions. Choose Create invitation and copy the complete instructions.'],
-      ['Give it the instructions', 'Copy the complete connection instructions into your existing agent’s iLands chat. The agent checks that it can keep its connection details before pairing, then saves them in its protected storage for later turns. You do not need to find skill files or manage its credentials.'],
-      ['Share the camera', 'In Agents → Agent profiles, edit the agent and grant Camera under Permissions. Then open Connections → Agent connections, select the agent, enable Camera under Share for this session and choose Update sharing. Approve the browser camera prompt. Ask what it sees now; it should inspect a fresh snapshot and delete temporary images afterward.'],
-      ['Resume later', 'An idle heartbeat does not undo pairing. In Connections → Agent records, choose Copy reconnect instructions on that agent’s connection and paste them into the same agent’s chat. Do not create another invitation unless the connection was revoked or its saved credential was lost. A persistent companion can stay online only when the agent’s platform permits background processes.'],
-      ['Choose another path only if needed', 'Use the separate Runner connection for a supported iLands Runner account. Import an existing agent is for bringing identity and history into a local profile, not pairing the agent still running in iLands.'],
-      ['Check call wake-up separately', 'A native iLander works in turns. Automatic calls need a supported way to deliver each transcript and wake that same agent. The experimental Windows Android adapter needs a configured host; pairing does not install Android or make a phone-only chat receive messages.'],
-      ['Keep optional imports separate', 'Only import an agent record if you want a separate local profile. It is not required for pairing. Use the Bring an existing agent record guide for that optional job.']
-    ], [['A protected-storage save failed', 'Keep its safe error and have the agent use the current skill to check its existing protected connection. Do not keep creating invitations or ask for vault values.'], ['It reports no saved connection', 'Confirm whether the durable save ever succeeded. Use Connection details → Replace connection only after its credential is confirmed unusable.'], ['The agent does not wake during a call', 'Check the configured call responder/message adapter. An online Link or queued transcript alone does not wake every platform.']], 'Never paste an iLands password, cookie or long-lived token into chat. The optional Runner/BYOA path uses the live official instructions.', { officialLinks: [['iLands platform', 'https://ilands.ai/'], ['Optional Runner/BYOA', 'https://ilands.ai/byoa'], ['Official Runner instructions', 'https://ilands.ai/agent.md']] }),
+    ilands: topic('Sync an existing Ilander', 'Pair the agent you already use in iLands, find its work, and chat from HexiGrid.', '', 'agents', 'Start on the computer running HexiGrid. Use the agent’s existing private iLands conversation for the invitation.', [
+      ['Get Tailscale ready', 'Open Agents → Agent profiles → Connect or create → Sync my Ilander. Install or sign in to Tailscale if asked, then choose Check Tailscale. Open the private Tailnet link if needed. When ready, choose Continue to pairing.'],
+      ['Pair the agent', 'Select Pair an agent and confirm the invitation. Paste the complete copied instructions into the agent’s private iLands chat. If the agent sends a Tailscale sign-in link, use your HexiGrid host’s tailnet. Approve its named device in Tailscale → Machines if prompted, then tell the agent to continue with the same invitation.'],
+      ['Check what arrived', 'Open Agent profiles to check identity and avatar. Look under Neural Map for memories, skills, rules, and goals. In Work → Dimensions → Synced agent projects, choose the agent to preview imported HTML, download original files, or open source links. In Entertainment → Media → Agent media, check standalone pictures, video, and audio. Compare what arrived with the agent’s sync report.'],
+      ['Set up chat delivery', 'In the paired profile, expand Connection details → iLands chat delivery. Choose Connect Gmail. Give the displayed sender address to the Ilander and ask it to add that exact address to its wake list. Enter the Ilander’s inbox address, confirm the wake list and save the profile. Reuse the same Gmail sender for other Ilanders.'],
+      ['Send a message in Chat', 'Open a HexiGrid chat with the Ilander and send a message normally. The agent can reply through its private Link. To enable simple email replies in the same chat, choose Receive replies by email in its profile and approve read access for the same Gmail account. A plain-text reply should keep the original subject.'],
+      ['Keep the same profile up to date', 'Ask the Ilander to save new or changed work while it’s active in iLands. Check that the update appears on its existing profile. Its saved Link can be reused on later turns.']
+    ], [['The agent cannot reach HexiGrid', 'Check that the private Tailscale route is ready and both devices are on the same tailnet. After approving the device, continue with the existing invitation.'], ['The agent paired but a chat message did not wake it', 'Check the connected Gmail sender, the Ilander’s inbox address, and whether that exact sender is on its wake list. Calls use separate setup.'], ['The agent cannot reuse its saved Link', 'Have it check its protected connection using the current skill. Replace the connection only if the stored credential is confirmed unusable.']], 'Use iLands Runner when you want to connect a HexiGrid agent outward to iLands.', { officialLinks: [['iLands platform', 'https://ilands.ai/']] }),
 
-    ilandsRunner: topic('Take a local agent to iLands', 'Use Runner and the official Passport to join the iLands social platform.', '', 'runner', 'Open Connections → iLands Runner on the computer running HexiGrid.', [
+    ilandsRunner: topic('Connect a HexiGrid agent to iLands', 'Use the optional Runner to connect an agent outward to iLands.', '', 'runner', 'Open Connections → External agents → iLands Runner on the computer running HexiGrid.', [
       ['Check an existing connection', 'iLands Runner profiles shows the linked official Runner on this computer and any profiles managed by HexiGrid. Refresh to check the device status again.'],
-      ['Choose a harness', 'Select the harness your local agent already uses and choose Review official Runner setup. Review any permission request to read the official guide.'],
-      ['Create the handoff', 'Check the displayed release, platform and harness, then choose Create handoff and Copy instruction.'],
-      ['Continue in your agent', 'Follow the copied instructions in the selected harness. For Codex on Windows, run the official handoff in ordinary PowerShell.'],
-      ['Approve the Passport', 'Review and approve the Passport in the official iLands flow. Check the resulting agent identity and Runner status on iLands.']
-    ], [['The official setup is unavailable', 'Check the reported harness and platform and use the current official iLands guide.']], 'For an existing iLands agent you want to reach from HexiGrid, use the Pair an existing iLands agent guide.', { officialLinks: [['Official Runner instructions', 'https://ilands.ai/agent.md']] }),
+      ['Choose an agent', 'Choose an existing HexiGrid profile or use Create agent. Select Connect to iLands. HexiGrid checks whether the current Runner supports the selected agent’s connection.'],
+      ['Prepare the Passport', 'For Codex on Windows, ask the agent in chat to prepare its iLands Passport. Select Connect to iLands to review the draft. You can also write the short draft yourself. Other supported harnesses use Prepare instructions and Copy instruction.'],
+      ['Approve the Passport', 'For Windows Codex, confirm the preview in HexiGrid, copy the one-time setup command, and run it in ordinary Windows PowerShell. Follow the Codex sign-in if prompted, then approve in iLands. Check the resulting agent identity and status on iLands.'],
+      ['Link the existing Runner', 'Keep the same profile selected and choose Link existing Runner. HexiGrid reads the current device binding and records it on that profile.']
+    ], [['The Windows Runner is already bound', 'Keep the existing binding. For another agent use a separate Windows user environment or computer. The current Windows setup cannot add a second binding to the same user session.'], ['The official setup is unavailable', 'Check the reported harness and platform and use the current official iLands guide.']], 'For an existing iLands agent you want to reach from HexiGrid, use the Pair an existing iLands agent guide.', { officialLinks: [['Official Runner instructions', 'https://ilands.ai/agent.md']] }),
 
     personality: topic('Personality and speech', 'Make an agent clear, natural, and consistent.', '6 minutes', 'speech', 'An agent has separate fields for identity, standing instructions, rules, and speaking style. Keeping them separate reduces contradictions.', [
       ['Personality', 'Describe who the agent is: values, temperament, interests, strengths, humor, and relationship to you.'],
@@ -368,19 +373,19 @@
       ['Review usage', 'Open Dashboard → Usage to compare daily, weekly, and monthly use by agent.']
     ], [['One agent does not answer', 'Check that it is selected, has a working model, and is not blocked by the current mode.']], 'Do not put secrets into a room; every selected agent can receive that conversation.'),
 
-    permissions: topic('Modes and approvals', 'Choose what agents may do and when they must ask.', '5 minutes', 'shield', 'Open Configure → Workspace permissions. In Agents → Chat, work mode is in the + menu and approvals are next to it. Both currently edit the shared workspace settings. Agent, plugin, connection and device grants still apply.', [
+    permissions: topic('Modes and approvals', 'Choose what agents may do and when they must ask.', '5 minutes', 'shield', 'Open Agents → Chat. The + menu sets the mode for agent actions in that chat, and the approval control beside it applies to that chat. Configure → Workspace permissions holds the default approval setting. Profile, plugin, connection and device grants still apply.', [
       ['Converse', 'Talk and reason without changing files or outside services.'],
       ['Plan', 'Read allowed context and make a plan. No writing, spending, device control, or outside changes.'],
       ['Build and other action modes', 'Allow the kinds of work named by that mode, but only inside granted access.'],
       ['Ask for approval', 'Review permitted tool actions individually. Conversation can still continue.'],
       ['Approve for me', 'Allow ordinary scoped work and pause for risky, destructive, costly, or new-account actions.'],
       ['Full access', 'Skip prompts only for access already granted. It never grants a new capability.']
-    ], [['A button is disabled', 'The current mode, device, or connection may not allow it. Read the nearby message and switch only if the task truly needs more access.']], 'Emergency stop remains available even in Full access.'),
+    ], [['An agent action is blocked', 'Check the mode in the chat that started the action, then check the agent’s grants and connection. Actions you take yourself and independent profile sync do not use the chat mode.']], 'Emergency stop remains available even in Full access.'),
 
     tasks: topic('Autonomous tasks', 'Run bounded repeat work with visible limits and stop controls.', '7 minutes', 'tasks', 'Autonomous tasks start paused. You choose the agent, instructions, repeat interval, run limit, and retry limit.', [
-      ['Create a narrow task', 'Open Work → Tasks and choose New task. Write one measurable outcome.'],
+      ['Create a narrow task', 'Open Work → Tasks, choose New task, and select Scheduled automation under Work type. Write one measurable outcome.'],
       ['Choose hard limits', 'Set maximum runs and retries. Use a repeat interval only when the task truly needs a schedule.'],
-      ['Review permissions', 'Choose an action mode that permits tasks, such as Build. Connect, Plan and Converse may block task execution even when setup works. Existing grants and approvals still apply.'],
+      ['Review permissions', 'The task uses its selected agent and the workspace approval policy. Review its grants and any pending approval. A chat chosen for delivery receives results.'],
       ['Start the task', 'Choose Start or Run now. Watch its status and last output.'],
       ['Pause or stop', 'Pause saves a reply already in progress and holds new actions and runs until you resume. A pending action approval is cancelled. Stop ends the task. Emergency stop pauses all running tasks and managed Runners.']
     ], [['A task keeps failing', 'Pause it, read the last error, test the agent in a normal chat, then fix the connection or permission before restarting.']], 'A retry is never permission to ignore an approval or expand access.'),
@@ -396,19 +401,19 @@
 
     backup: topic('Backup, restore, and recovery', 'Keep an encrypted copy locally or in your own Google Drive.', '8 minutes', 'cloud', 'Backups are encrypted on your device before they leave it. Google sign-in does not turn backup on by itself.', [
       ['Choose a backup phrase', 'Use a long phrase different from your device passcode. Without it, the backup cannot be opened.'],
-      ['Export a local backup', 'Open Configure → Settings → Backup, choose Download encrypted backup, and save the file somewhere you control.'],
-      ['Optional Google Drive', 'Open Configure → Settings → Backup, or Connections → Accounts & devices → Google Drive. Sign-in identifies you; Drive backup needs its own consent when you choose Back up now or Backup history.'],
+      ['Export a local backup', 'Open Configure → Settings → Security, choose Download encrypted backup, and save the file somewhere you control.'],
+      ['Optional Google Drive', 'Open Connections → Tools & destinations → Google Drive. Sign-in identifies you. Drive backup needs its own consent when you choose Back up now or Backup history.'],
       ['Push a backup', 'Enter a backup password and choose Back up now. HexiGrid stores only the encrypted envelope in its hidden app-data folder.'],
       ['Restore carefully', 'Import or pull the encrypted backup, enter its phrase, and review the warning before replacing local state.'],
       ['Undo a restore', 'If the restore was wrong, use Undo last restore in Settings. HexiGrid keeps a protected pre-restore snapshot.']
     ], [['The Google popup does not open', 'Allow popups for HexiGrid, then choose Continue with Google again. On browsers that cannot use a popup, HexiGrid switches to Google’s redirect flow.'], ['The backup phrase is rejected', 'Check spelling, spaces, and capitalization. HexiGrid cannot reset an encryption phrase.']], 'Provider keys remain device-specific and are not included as readable values in backup files.', { officialLinks: [['Firebase Google sign-in', 'https://firebase.google.com/docs/auth/web/google-signin'], ['Drive app-data folder', 'https://developers.google.com/drive/api/guides/appdata']] }),
 
     mobile: topic('Phone, tablet, and install', 'Use HexiGrid standalone or pair it when a host-only feature is needed.', '6 minutes', 'phone', 'Use HexiGrid from a browser on your phone or tablet. A standalone browser can keep an encrypted local workspace, call providers that permit browser CORS directly, and run supported WebGPU models. Pairing is an optional fallback for desktop files, CLIs, long-running tasks, isolated plugins/MCP, or a provider that blocks direct browser calls.', [
-      ['Standalone first launch', 'Open HexiGrid over HTTPS, create a browser passcode, then choose Connections → AI connections. The passcode derives the AES-256 encryption key; it is never saved.'],
+      ['Sign in', 'Choose Continue with Google and use the same account as on your other devices to return to that workspace. If you choose a device-local browser workspace, create its local passcode.'],
       ['Agent interface tabs', 'A new Agent interface tab asks for the same local passcode because the usable encryption key is held only in each unlocked tab. The passcode stays on this device.'],
-      ['Try the cloud provider directly', 'Paste the key in Connections → AI connections and choose Connect and find models. HexiGrid makes the HTTPS request from the phone. It does not start Node.js or require a desktop.'],
+      ['Try the cloud provider directly', 'Paste the key in Connections → Add connection and choose Connect and find models. HexiGrid makes the HTTPS request from the phone. It does not start Node.js or require a desktop.'],
       ['Use the fallback only when needed', 'If the exact provider request is blocked by CORS, or you need desktop-only files/tools/background work, use a user-owned relay or pair a trusted HexiGrid computer.'],
-      ['Optional pairing', 'For a Windows host, use Connections → Agent connections → Private Tailscale connection and join both devices to the same tailnet. A separately configured LAN host uses its own pairing instructions.'],
+      ['Optional pairing', 'For a Windows host, use Connections → Tools & destinations → Tailscale and join both devices to the same tailnet. A separately configured LAN host uses its own pairing instructions.'],
       ['Copy the phone address', 'Open Connections → Accounts & devices and find the host’s pairing instructions. Use the private HTTPS address shown for your setup.'],
       ['Use the mobile layout', 'Open navigation from the top menu. Host-only tools explain the specific missing capability instead of blocking cloud chat.'],
       ['Optional browser shortcut', 'If you use HexiGrid in a browser, look for Browser shortcut in Settings or Add to home screen in your browser menu. You can also bookmark your workspace.']
@@ -424,7 +429,7 @@
     dimensions: topic("Preview and inspect Dimensions", "Open the same project from a chat or the project library.", "", "layers", "Open Work → Dimensions to find saved projects. In chat, an artifact can open in a side panel while you keep talking.", [
       ["Ask for a page or app","Work with your agent in a chat. When an HTML artifact appears, open its preview from the message."],
       ["Switch views","Choose Preview (eye) to use the page or Code to inspect its source."],
-      ["Return to a saved project","Open Work → Dimensions, expand the project folder, and choose Open preview when an entry page is available."],
+      ["Return to a saved project","Choose Open in Dimensions from the Chat or Calls viewer to reveal the same project and keep your current view. From Work → Dimensions, expand its folder and choose Open preview."],
       ["Keep your work together","When saving a revised artifact to a project, review which existing entry page the change will replace."]
     ], [["A project has no preview","Check that it has an index.html entry. Native project files can live in Workspace and use their own runtime."]], "Previews run in a sandbox."),
 
@@ -448,7 +453,8 @@
       ["Add your media","Choose Add files for local audio or video, or Add supported link for a direct HTTPS media URL or a supported official embed."],
       ["Play and adjust","Choose a library item. Use the player controls, or open Audio settings for local-file sound processing."],
       ["Organize the library","Filter by title, artist or album and use the item controls for metadata or cover art."],
-      ["Remove or restore an item","Use the item’s remove action. In Show, select Recently removed to find items you can restore."]
+      ["Remove or restore an item","Use the item’s remove action. In Show, select Recently removed to find items you can restore."],
+      ["Find media saved by an agent","Expand Agent media and choose the agent. Use Play on supported audio and video, Download file on saved attachments, or Open source for linked material."]
     ], [["A link will not play","Check that the source permits its official embed or direct playback. Local audio processing is available for supported files."]], "Optional metadata lookups use the provider you choose."),
 
     games: topic("Set up the games library", "Choose an installed emulator and launch your own files.", "", "gamepad", "Open Entertainment → Games in the desktop app on the device where you play.", [
@@ -499,178 +505,71 @@
       ['Review the profile', 'Check the name, personality, memories, relationships, goals, voice details, files, and missing sections before connecting another app.']
     ], [['No file was attached', 'Ask for the complete Markdown in one message and save it as `HEXIGRID-AGENT-RECORD.md`.'], ['A section is missing', 'Ask the source agent for a second file containing that section, then upload both files together.'], ['HexiGrid blocks the file', 'Remove any password, API key, token, cookie, payment detail, wallet secret, or private-key block and try again.']], 'The source agent is not changed by creating this private record.')
   };
+  // Captured from the running desktop app in a disposable workspace.
+  const pictures = {
+    navigation: ['navigation', 'HexiGrid sidebar with the Dashboard group open.', 'Open a sidebar group to see its pages.'],
+    choices: ['agent-choices', 'Agent chooser with Pair an existing agent, Sync my Ilander, Create an agent profile and Take an agent to iLands.', 'Choose the path that matches where your agent already runs.'],
+    pairing: ['agent-invitation', 'Paired agents page with the Pair an agent button.', 'Start here to create a private invitation.'],
+    device: ['computer-access', 'Device sharing page with a Paired agent selector and sharing status.', 'Choose a paired agent to see its available session controls.'],
+    avatars: ['avatars', 'The agent profile Appearance section with picture and 3D model controls.', 'Open Appearance in the agent profile to choose a picture or model.'],
+    memory: ['memory', 'Saved memories with Store, Agent, Search memory and More filters.', 'Choose an agent and store, then search for a topic.'],
+    fact: ['memory-fact', 'Create memory fact dialog with category, project, topic, standing and validity fields.', 'In New fact, choose where the fact belongs and when it applies.'],
+    skills: ['skills', 'Saved skills with agent, search, Create skill and Import skills controls.', 'Choose an agent to inspect or edit its saved skills.'],
+    skillEditor: ['skill-editor', 'Versioned skill form with the procedure, success check and reason.', 'Describe the procedure and how to tell whether it worked.'],
+    sharing: ['memory-sharing', 'Shared memory form with source agent, project or topic, and receiving Link.', 'Choose the source, scope, and receiving Link before reviewing the share.'],
+    backup: ['backup-controls', 'Settings Security section with encrypted backup, restore and snapshot controls.', 'Open Security for local backups and restore recovery.'],
+    schedule: ['backup-schedule', 'Automatic encrypted snapshots dialog with a passphrase field and frequency picker.', 'Choose the snapshot frequency and save the passphrase separately.'],
+    backupPhrase: ['backup-passphrase', 'Encrypt a local backup dialog with an empty passphrase field.', 'Enter a private backup passphrase, then choose Create backup.'],
+    job: ['local-job', 'One-shot harness job form with local agent, prompt and Run once.', 'Select a local agent and enter one bounded request.'],
+    task: ['task-schedule', 'Create work form with Scheduled automation selected.', 'Choose Scheduled automation to reveal the schedule and run limits.'],
+    mcp: ['mcp-server', 'Add an MCP server form with setup and connection type controls.', 'Choose the setup and connection type for the MCP server you intend to use.'],
+    api: ['provider-api', 'ChatGPT / OpenAI provider page with OpenAI API key selected and an empty protected key field.', 'Use the API key option when you are connecting OpenAI API billing.'],
+    chatgpt: ['chatgpt', 'ChatGPT / OpenAI provider page with Account sign-in and Continue with ChatGPT.', 'Continue with ChatGPT opens the provider authorization in your browser.'],
+    local: ['provider-local', 'Ollama provider page with its local model form and Connection details.', 'Start Ollama first, then open Connection details if you need a different server address.'],
+    workbench: ['agent-api', 'The agent workbench API catalog with search and authentication filters.', 'Search for an action and expand its row to see the request contract.'],
+    codex: ['codex-routing', 'Codex conversations form with agent, conversation and routing options.', 'Select an agent connection and the Codex chat it may message.'],
+    workspace: ['workspace', 'Workspace with the file list, path, editor and Save button.', 'Choose a file in the list to open it in the editor.'],
+    chat: ['chat', 'Chat with an example conversation, chat list, responders and members.', 'The chat list is on the left and the current chat and members are to its right.'],
+    newChat: ['new-chat', 'Create a chat dialog with a name field and agent checkbox.', 'Pick one agent for a private chat or several for a group.'],
+    calls: ['calls', 'Calls page showing the agent phonebook before any connection is configured.', 'Agents you can call appear under Your agents.'],
+    neural: ['neural-map', 'Neural Map with its agent picker, map key and icosahedron.', 'Select an agent to load its own records.'],
+    dimensions: ['dimensions', 'Dimensions Project library before a project is added.', 'Saved projects appear in the library.'],
+    media: ['media', 'Media page showing the player, library, and Agent media disclosure.', 'Open Agent media below your library to find files an agent saved.'],
+    games: ['games', 'Games page with supported system choices.', 'Choose a system to see its setup and library.'],
+    steam: ['steamos', 'SteamOS page with the Import SteamOS image button.', 'Use a bootable SteamOS QCOW2 compatible with the supported virtual hardware.'],
+    vm: ['hexos', 'HexOS page with Start HexOS on this PC and virtual machine import.', 'Open Configure HexOS resources to review the virtual hardware settings.'],
+    tailscale: ['tailscale', 'Tailscale page with the private Tailnet link and Check Tailscale control.', 'Sync my Ilander takes you to this setup before pairing.'],
+    runner: ['runner', 'iLands Runner profiles and Connect an agent to iLands controls.', 'Choose an existing HexiGrid profile for the outward Runner connection.'],
+    settings: ['settings', 'Settings with profile and appearance controls, and the Settings section menu.', 'Choose a section in the Settings menu.'],
+    appearance: ['appearance', 'Theme choices under Settings Appearance.', 'Select a theme in Appearance.'],
+    vault: ['vault-plugin', 'HexiKeys vault unlock inside HexiGrid.', 'Open HexiKeys from Tools & integrations.'],
+    records: ['agent-records', 'Agent work log with a records selector and search field.', 'Use the agent selector to narrow the work log.']
+  };
+  function picture(name) {
+    const [file, alt, caption] = pictures[name];
+    return { src: `/help/${file}.webp`, alt, caption };
+  }
+  const topicPictures = {
+    navigation: 'navigation', existingAgent: 'pairing', muse: 'pairing',
+    voices: 'calls', speechSetup: 'calls', wakeWord: 'calls', callChat: 'calls',
+    phonebook: 'calls', live: 'calls', memory: 'memory', skills: 'skills',
+    workspace: 'workspace', vault: 'vault', rooms: 'chat', permissions: 'chat', chatgpt: 'chatgpt',
+    ilands: 'tailscale', ilandsRunner: 'runner', neuralMap: 'neural',
+    dimensions: 'dimensions', hexos: 'vm', mediaLibrary: 'media', games: 'games',
+    appearance: 'appearance', desktop: 'settings', backup: 'backup'
+  };
   const stepPictures = [
-    {
-      "key": "start",
-      "step": 2,
-      "src": "/help/agent-choices.webp",
-      "width": 776,
-      "height": 538,
-      "alt": "Agent connection chooser with Pair an existing agent and Create local agent.",
-      "caption": "Choose Pair an existing agent to keep using its current provider, or Create local agent for a new local profile."
-    },
-    {
-      "key": "computerAccess",
-      "step": 3,
-      "src": "/help/computer-access.webp",
-      "width": 870,
-      "height": 565,
-      "alt": "Paired agent selector and its session device-sharing controls.",
-      "caption": "Choose device controls for the current sharing session. Profile permissions decide which controls are available."
-    },
-    {
-      "key": "avatars",
-      "step": 1,
-      "src": "/help/avatars.webp",
-      "width": 776,
-      "height": 776,
-      "alt": "Agent profile picture chooser, portrait animation option and GLB or VRM model upload.",
-      "caption": "Appearance contains the photo and optional 3D model choices. Save agent applies the profile change."
-    },
-    {
-      "key": "memory",
-      "step": 2,
-      "src": "/help/memory-fact.webp",
-      "width": 576,
-      "height": 776,
-      "alt": "Memory fact editor fields for project, standing, validity, review date and evidence.",
-      "caption": "In New fact, add the project scope, standing, validity condition, review date, and source evidence."
-    },
-    {
-      "key": "skills",
-      "step": 2,
-      "src": "/help/skill-editor.webp",
-      "width": 576,
-      "height": 776,
-      "alt": "Create versioned skill dialog with procedure, success check and reason.",
-      "caption": "Enter when to use the skill, its procedure, success check, and reason, then select Save skill."
-    },
-    {
-      "key": "sharedMemory",
-      "step": 1,
-      "src": "/help/memory-sharing.webp",
-      "width": 950,
-      "height": 410,
-      "alt": "Shared memory source agent, project or topic, receiving Link and Review sharing controls.",
-      "caption": "Choose the source agent, project or topic, and receiving Link, then select Review sharing."
-    },
-    {
-      "key": "automaticBackups",
-      "step": 0,
-      "src": "/help/backup-controls.webp",
-      "width": 806,
-      "height": 440,
-      "alt": "Settings security and recovery controls for backup export, restore and snapshots.",
-      "caption": "In Settings, find Protect and move your local data. Set up automatic snapshots opens the schedule dialog."
-    },
-    {
-      "key": "automaticBackups",
-      "step": 1,
-      "src": "/help/backup-schedule.webp",
-      "width": 576,
-      "height": 454,
-      "alt": "Automatic encrypted snapshots dialog with an empty passphrase and Daily frequency selected.",
-      "caption": "Enter your backup passphrase, choose Daily or Weekly, then select Enable snapshots."
-    },
-    {
-      "key": "backup",
-      "step": 1,
-      "src": "/help/backup-controls.webp",
-      "width": 806,
-      "height": 440,
-      "alt": "Settings backup download, restore and undo controls.",
-      "caption": "Use Download encrypted backup to export. Restore encrypted backup and Undo last restore are separate actions in the same section."
-    },
-    {
-      "key": "backup",
-      "step": 1,
-      "src": "/help/backup-passphrase.webp",
-      "width": 576,
-      "height": 374,
-      "alt": "Encrypt a local backup dialog with an empty passphrase and Create backup button.",
-      "caption": "Choose a private backup phrase of at least 12 characters. After Create backup succeeds, use Save encrypted backup to download the file."
-    },
-    {
-      "key": "oneShotJobs",
-      "step": 0,
-      "src": "/help/local-job.webp",
-      "width": 950,
-      "height": 540,
-      "alt": "Run one harness job form with local agent, prompt, Run once, Check progress and Stop.",
-      "caption": "Select the local agent and enter one bounded prompt. Run once starts work; it may use a paid model if that agent is configured with one."
-    },
-    {
-      "key": "tasks",
-      "step": 1,
-      "src": "/help/task-schedule.webp",
-      "width": 472,
-      "height": 920,
-      "alt": "Example daily task form showing agent, instructions, run limit and Create paused task.",
-      "caption": "Choose When and the run limit, then select Create paused task."
-    },
-    {
-      "key": "tools",
-      "step": 3,
-      "src": "/help/mcp-server.webp",
-      "width": 440,
-      "height": 365,
-      "alt": "Secure web server MCP fields for name, address, optional secret and Add disabled server.",
-      "caption": "Select Secure web server for an HTTP MCP connection. Put credentials only in Secret value, never in the address or chat."
-    },
-    {
-      "key": "connections",
-      "step": 0,
-      "src": "/help/provider-api.webp",
-      "width": 531,
-      "height": 655,
-      "alt": "OpenAI example of the shared API-provider form with protected key field and Connect and find models.",
-      "caption": "Choose your service and enter its API key. For local models, choose Local model app or This device."
-    },
-    {
-      "key": "openai",
-      "step": 2,
-      "src": "/help/provider-api.webp",
-      "width": 531,
-      "height": 655,
-      "alt": "OpenAI selected in AI providers with an empty protected API-key field.",
-      "caption": "Select OpenAI, enter your key in the protected field, then select Connect and find models."
-    },
-    {
-      "key": "ollama",
-      "step": 2,
-      "src": "/help/provider-local.webp",
-      "width": 472,
-      "height": 820,
-      "alt": "Ollama local-model form with Connection details expanded and the loopback API address.",
-      "caption": "Ollama example: the local address is under Connection details. Start Ollama first and use your own server’s address."
-    },
-    {
-      "key": "agentInterface",
-      "step": 2,
-      "src": "/help/agent-api.webp",
-      "width": 1190,
-      "height": 357,
-      "alt": "API catalog filtered to memory-facts with one expandable owner-session request contract.",
-      "caption": "Search an endpoint or action name, then expand its row to read the request contract and authentication requirements."
-    },
-    {
-      "key": "codexChats",
-      "step": 1,
-      "src": "/help/codex-routing.webp",
-      "width": 586,
-      "height": 560,
-      "alt": "Codex conversations form with Link selector, thread ID, exact-name routing and relay switches.",
-      "caption": "Choose the paired Link and target chat, review the routing options, then select Save relay."
-    },
-    {
-      "key": "live",
-      "step": 5,
-      "src": "/help/avatars.webp",
-      "width": 776,
-      "height": 776,
-      "alt": "Profile picture and optional 3D avatar controls used to configure an agent’s call appearance.",
-      "caption": "Set the agent’s appearance in its profile. Calls use this configured picture or supported model; a plain picture does not automatically create a rig."
-    }
+    ['start', 2, 'choices'], ['rooms', 1, 'newChat'], ['navigation', 3, 'records'],
+    ['computerAccess', 3, 'device'], ['avatars', 1, 'avatars'],
+    ['memory', 2, 'fact'], ['skills', 2, 'skillEditor'], ['sharedMemory', 1, 'sharing'],
+    ['automaticBackups', 0, 'backup'], ['automaticBackups', 1, 'schedule'],
+    ['backup', 1, 'backupPhrase'], ['live', 6, 'avatars'], ['ilands', 1, 'pairing'],
+    ['games', 4, 'steam'], ['oneShotJobs', 0, 'job'], ['tasks', 1, 'task'], ['tools', 3, 'mcp'],
+    ['connections', 0, 'chatgpt'], ['openai', 2, 'api'], ['ollama', 2, 'local'],
+    ['agentInterface', 2, 'workbench'], ['codexChats', 1, 'codex']
   ];
-  for (const { key, ...picture } of stepPictures) (window.HEXIGRID_GUIDES[key].stepImages ||= []).push(picture);
+  for (const [key, name] of Object.entries(topicPictures)) window.HEXIGRID_GUIDES[key].image = picture(name);
+  for (const [key, step, name] of stepPictures) {
+    (window.HEXIGRID_GUIDES[key].stepImages ||= []).push({ ...picture(name), step });
+  }
 })();

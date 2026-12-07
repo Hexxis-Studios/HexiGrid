@@ -3,9 +3,170 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { DATED_MEMORY_FORMAT, DATED_MEMORY_VERSION, DatedMemoryStore, validateDatedMemoryBytes, validateMemoryProposal } from '../lib/dated-memory.mjs';
+import { collectPortableFiles, restorePortableFiles } from '../lib/portable-files.mjs';
+import { datedMemoryBackupHistory, readDatedMemoryBackup, reviseDatedMemoryBackup } from '../public/dated-memory-history.mjs';
+import { localFactRequest, localRoomFactContext } from '../public/local-memory-facts.mjs';
+import { mergeGoogleWorkspaceRecords, openGoogleWorkspaceRecords, sealGoogleWorkspaceRecords } from '../public/google-workspace-backup.mjs';
 
 const lineageId = 'lineage-11111111-1111-4111-8111-111111111111';
+
+test('encrypted dated memory sync advances the exact history and preserves divergent edits and erasures', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-dated-account-sync-'));
+  try {
+    const store = new DatedMemoryStore({ root });
+    const id = 'memory-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    await store.append({ lineageId, id, agentId: 'agent-qa', text: 'The telescope uses a brass ring.', createdAt: '2026-11-01T00:00:00.000Z' });
+    const before = await store.readSyncHistory(lineageId);
+    const { files } = await collectPortableFiles({ 'dated-memory': root });
+    const revise = text => reviseDatedMemoryBackup(files, { lineageId, id, agentId: 'agent-qa', operation: 'revise', expectedRevision: 0,
+      changes: { text }, why: 'Checked the assembly notes.' });
+    const { file } = await revise('The telescope uses a steel ring.');
+    const { file: otherFile } = await revise('The telescope uses an aluminum ring.');
+    const after = await datedMemoryBackupHistory([...files, file], lineageId);
+    const other = await datedMemoryBackupHistory([...files, otherFile], lineageId);
+    const key = `dated-memory:${lineageId}`;
+    const records = { [key]: after };
+    const merged = mergeGoogleWorkspaceRecords({ base: { [key]: before }, local: { [key]: before }, remote: records });
+    assert.deepEqual(merged, { records, conflicts: [] });
+    assert.equal(mergeGoogleWorkspaceRecords({ base: { [key]: before }, local: { [key]: other }, remote: records }).conflicts.length, 1);
+    assert.equal(mergeGoogleWorkspaceRecords({ base: { [key]: before }, local: {}, remote: records }).conflicts.length, 1);
+
+    await import('../public/browser-crypto.js');
+    const subject = crypto.randomUUID(), baseFileId = crypto.randomUUID(), passphrase = crypto.randomUUID();
+    const envelope = await sealGoogleWorkspaceRecords({ subject, baseFileId, records: merged.records }, passphrase);
+    assert.equal(envelope.purpose, 'google-workspace-records-v9');
+    const restored = await openGoogleWorkspaceRecords({ subject, envelope }, passphrase);
+    const importHistory = { lineageId, before, history: restored.records[key] };
+    let checks = 0;
+    await assert.rejects(store.applySyncHistory({ ...importHistory, assertAuthorized: () => {
+      if (++checks === 5) throw new Error('Workspace closed.');
+    } }), /Workspace closed/);
+    assert.deepEqual(await store.readSyncHistory(lineageId), before);
+    await store.applySyncHistory({ ...importHistory, assertAuthorized: () => {} });
+    await store.applySyncHistory({ ...importHistory, assertAuthorized: () => {} });
+    assert.deepEqual(await store.readSyncHistory(lineageId), after);
+    await assert.rejects(store.applySyncHistory({ ...importHistory, history: other, assertAuthorized: () => {} }), { status: 409 });
+    assert.equal(await store.hardDelete({ lineageId, id }), true);
+    await assert.rejects(store.applySyncHistory({ ...importHistory, assertAuthorized: () => {} }), { status: 409 });
+    assert.equal(await store.getById({ lineageId, id }), null);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Android opens Windows backup facts offline with the original audit and recall boundaries', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-windows-memory-restore-'));
+  try {
+    const id = 'memory-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const agentId = 'agent-qa';
+    const agent = { id: agentId, continuityLineage: { id: lineageId, activityState: 'active', activeAgentId: agentId } };
+    const store = new DatedMemoryStore({ root });
+    await store.append({ id, lineageId, agentId, originKind: 'owner-entry', createdAt: '2026-09-21T10:00:00.000Z',
+      text: 'The telescope used brass bolts.', evidence_excerpt: 'Verified source fixture.', contextScope: { projectId: 'telescope' } });
+    const verification = await store.appendVerification({ lineageId, id, expectedRevision: 0, by: 'owner:qa',
+      createdAt: '2026-09-22T10:00:00.000Z', why: 'Read the source.' });
+    const bundle = await collectPortableFiles({ 'dated-memory': root });
+    let state = { agents: [agent], settings: { workMode: 'converse' }, memoryFacts: [], privateFiles: bundle };
+    const desktopFacts = await readDatedMemoryBackup(bundle.files);
+    const request = async (path, method = 'GET', body = {}) => localFactRequest({
+      desktopFacts: await readDatedMemoryBackup(state.privateFiles.files), state, method,
+      url: new URL(path, 'http://localhost'), options: { body: JSON.stringify(body) },
+      writeMemory: (project, authorize) => { authorize(state); state = project(state); },
+    });
+    const base = '/api/agents/agent-qa/memory-facts';
+    const page = await request(`${base}?depth=0`);
+    assert.equal(page.facts[0].fromDesktopBackup, true);
+    assert.equal(page.facts[0].verification, 'owner-confirmed');
+    assert.equal(page.facts[0].evidence_excerpt, undefined);
+    const detailed = (await request(`${base}/${id}?depth=2`)).memory;
+    assert.equal(detailed.revisions[0].id, verification.revisionId);
+    assert.equal(detailed.revisions[0].audit.sequence, 2);
+    assert.equal(detailed.evidence_excerpt, 'Verified source fixture.');
+    assert.match(localRoomFactContext(state, agent, { memoryProjectId: 'telescope' }, 'bolts', desktopFacts), /brass bolts/);
+    assert.equal(localRoomFactContext(state, agent, { memoryProjectId: 'other' }, 'bolts', desktopFacts), '');
+    assert.equal(localRoomFactContext(state, { ...agent, useMemories: false }, { memoryProjectId: 'telescope' }, 'bolts', desktopFacts), '');
+    assert.equal((await request('/api/agents/agent-qa/memory-facts?scope=__unscoped__')).total, 0);
+    await assert.rejects(request('/api/agents/agent-qa/memory-commit', 'POST', { id, operation: 'revise', approved: true }), { status: 409 });
+    const edit = { id, operation: 'revise', expectedRevision: 1, why: 'Read the updated notes.', changes: { text: 'The telescope used steel bolts.' } };
+    const commitPath = '/api/agents/agent-qa/memory-commit';
+    await assert.rejects(request(commitPath, 'POST', edit), { status: 409 });
+    await request(commitPath, 'POST', { ...edit, approved: true });
+    await assert.rejects(request(commitPath, 'POST', { ...edit, approved: true }), { status: 409 });
+    const updated = (await request(`${base}/${id}?depth=2`)).memory;
+    assert.equal(updated.text, 'The telescope used steel bolts.');
+    assert.equal(updated.verification, 'unverified');
+    assert.equal(updated.revisions[0].id, verification.revisionId);
+    assert.equal(updated.revisions[0].audit.sequence, 2);
+    assert.equal(updated.revisions[1].audit.sequence, 3);
+    await request(commitPath, 'POST', { id, operation: 'confirm', expectedRevision: 2, why: 'Verified the updated notes.', approved: true });
+    assert.deepEqual(state.memoryFacts, []);
+    await restorePortableFiles(state.privateFiles, { 'dated-memory': root });
+    const materialized = await store.getById({ lineageId, id, depth: 2 });
+    assert.equal(materialized.revision, 3);
+    assert.equal(materialized.verification, 'owner-confirmed');
+    assert.equal(materialized.text, updated.text);
+
+    const file = bundle.files[0];
+    const modified = JSON.parse(Buffer.from(file.data, 'base64'));
+    modified.entries[0].text = 'Changed after the audit was recorded.';
+    const bytes = Buffer.from(JSON.stringify(modified));
+    const rewritten = { ...file, size: bytes.length, data: bytes.toString('base64') };
+    await assert.rejects(readDatedMemoryBackup([rewritten, ...bundle.files.slice(1)]), /integrity check/);
+    rewritten.sha256 = createHash('sha256').update(bytes).digest('hex');
+    await assert.rejects(readDatedMemoryBackup([rewritten, ...bundle.files.slice(1)]), /audit chain is broken/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a Google workspace restore opens Android dated facts as native Windows history', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-android-memory-restore-'));
+  try {
+    const id = 'memory-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const agent = { id: 'agent-qa', continuityLineage: { id: lineageId, activityState: 'active', activeAgentId: 'agent-qa' } };
+    const state = { agents: [agent], settings: { workMode: 'converse' }, memoryFacts: [] };
+    const commit = body => localFactRequest({
+      url: new URL('http://localhost/api/agents/agent-qa/memory-commit'), method: 'POST', state,
+      options: { body: JSON.stringify({ id, approved: true, ...body }) },
+      writeMemory: async (mutate, authorize) => { authorize(state); mutate(state); },
+    });
+    await commit({ operation: 'create', text: 'The telescope used brass bolts.', contextScope: { projectId: 'telescope' } });
+    await commit({ operation: 'confirm', expectedRevision: 0, why: 'Checked the fixture source.' });
+    await commit({ operation: 'revise', expectedRevision: 1, changes: { contextScope: { projectId: 'test-bench' } },
+      why: 'The fact belongs to the test bench.' });
+    const store = new DatedMemoryStore({ root: path.join(root, 'live') });
+    const roots = { 'dated-memory': path.join(root, 'live') };
+    const original = { areas: [], files: [] };
+    const prepared = await store.prepareStandaloneFactsForRestore(original, state.memoryFacts);
+    assert.deepEqual(original, { areas: [], files: [] });
+    await restorePortableFiles(prepared, roots);
+    const opened = await store.getById({ lineageId, id, depth: 2 });
+    assert.equal(opened.text, state.memoryFacts[0].text);
+    assert.equal(opened.createdAt, state.memoryFacts[0].createdAt);
+    assert.equal(opened.revision, 2);
+    assert.equal(opened.revisions[0].id, state.memoryFacts[0].revisions[0].id);
+    assert.deepEqual(opened.revisions[0].changes, { verification: 'owner-confirmed' });
+    assert.deepEqual(opened.revisions[1].previous.contextScope, { projectId: 'telescope' });
+    assert.equal(opened.verification, 'unverified');
+    assert.deepEqual(opened.contextScope, { projectId: 'test-bench' });
+    const repeated = await store.prepareStandaloneFactsForRestore(prepared, state.memoryFacts);
+    assert.deepEqual(repeated, prepared);
+
+    const olderFacts = structuredClone(state.memoryFacts);
+    await commit({ operation: 'revise', expectedRevision: 2, changes: { text: 'The telescope used steel bolts.' }, why: 'Measured again.' });
+    const updated = await store.prepareStandaloneFactsForRestore(prepared, state.memoryFacts);
+    assert.deepEqual(await store.prepareStandaloneFactsForRestore(updated, olderFacts), updated);
+    await restorePortableFiles(updated, roots);
+    assert.equal((await store.getById({ lineageId, id, depth: 2 })).text, 'The telescope used steel bolts.');
+    const conflicting = structuredClone(state.memoryFacts);
+    conflicting[0].revisions[2].why = 'A different edit on another device.';
+    await assert.rejects(store.prepareStandaloneFactsForRestore(updated, conflicting), { status: 409 });
+    const damaged = structuredClone(state.memoryFacts);
+    damaged[0].revisions[2].changes.text = 'The history differs from the saved fact.';
+    await assert.rejects(store.prepareStandaloneFactsForRestore(original, damaged), /history do not match/);
+    const corrupted = await collectPortableFiles(roots);
+    corrupted.files[0].sha256 = '0'.repeat(64);
+    await assert.rejects(store.prepareStandaloneFactsForRestore(corrupted, state.memoryFacts), /integrity/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 test('committed memory mutations notify without content and notification failure does not undo persistence', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-memory-notify-'));
@@ -32,9 +193,9 @@ test('dated memory audit links detect altered and missing mutations across dates
   const secondId = 'memory-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const file = (date) => path.join(root, lineageId, `${date}.json`);
   try {
-    await store.append({ id: firstId, lineageId, agentId: 'agent-exampleagent',
+    await store.append({ id: firstId, lineageId, agentId: 'agent-serenity',
       createdAt: '2026-09-21T10:00:00.000Z', text: 'First exact fact.' });
-    await store.append({ id: secondId, lineageId, agentId: 'agent-exampleagent',
+    await store.append({ id: secondId, lineageId, agentId: 'agent-serenity',
       createdAt: '2026-09-20T10:00:00.000Z', text: 'Late approval of an earlier fact.' });
     await store.appendRevision({ lineageId, id: firstId, expectedRevision: 0,
       createdAt: '2026-09-22T10:00:00.000Z', by: 'owner:qa', why: 'Corrected',
@@ -69,7 +230,7 @@ test('dated memory append is canonical, idempotent, and preserves exact source t
   const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-memory-'));
   const store = new DatedMemoryStore({ root });
   const input = {
-    id: 'memory-22222222-2222-4222-8222-222222222222', lineageId, agentId: 'agent-exampleagent',
+    id: 'memory-22222222-2222-4222-8222-222222222222', lineageId, agentId: 'agent-serenity',
     createdAt: '2026-09-21T10:00:00.000Z', text: 'Exact memory text\nwith a second line.', metadata: { importance: 5, tags: ['bridge', 'continuity'] }
   };
   try {
@@ -92,7 +253,7 @@ test('dated memory append is canonical, idempotent, and preserves exact source t
 test('dated memory rejects secrets, unsafe identities, mismatched dates, and conflicting IDs without echoing values', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-memory-'));
   const store = new DatedMemoryStore({ root });
-  const base = { id: 'memory-33333333-3333-4333-8333-333333333333', lineageId, agentId: 'agent-exampleagent', createdAt: '2026-09-21T10:00:00.000Z', text: 'Safe memory.' };
+  const base = { id: 'memory-33333333-3333-4333-8333-333333333333', lineageId, agentId: 'agent-serenity', createdAt: '2026-09-21T10:00:00.000Z', text: 'Safe memory.' };
   try {
     await assert.rejects(store.append({ ...base, text: ['api_key', 'sk', 'private-value-not-for-output'].join('=') }), (error) => {
       assert.equal(error.code, 'CONTINUITY_SECRET');
@@ -117,7 +278,7 @@ test('dated memory refuses symlinked lineage storage', async (t) => {
       try { await symlink(outside, path.join(root, lineageId), 'junction'); }
       catch (error) { t.skip(`Junction creation unavailable: ${error.code || error.message}`); return; }
       const store = new DatedMemoryStore({ root });
-      await assert.rejects(store.append({ lineageId, agentId: 'agent-exampleagent', createdAt: '2026-09-21T10:00:00.000Z', text: 'Safe memory.' }), /symbolic links/);
+      await assert.rejects(store.append({ lineageId, agentId: 'agent-serenity', createdAt: '2026-09-21T10:00:00.000Z', text: 'Safe memory.' }), /symbolic links/);
     } finally {
       await rm(root, { recursive: true, force: true });
       await rm(outside, { recursive: true, force: true });

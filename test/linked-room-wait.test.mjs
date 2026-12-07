@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {createLinkedRoomWaiters} from '../lib/linked-room-wait.mjs';
 
 function fixture() {
-  const pending = {id:'pending',agentId:'exampleagent',linkedTurn:{eventId:'event',requestId:'request',status:'queued',expiresAt:new Date(Date.now()+30000).toISOString()}};
-  const room = {id:'room',agentIds:['exampleagent','local'],messages:[pending]};
+  const pending = {id:'pending',agentId:'serenity',linkedTurn:{eventId:'event',requestId:'request',status:'queued',expiresAt:new Date(Date.now()+30000).toISOString()}};
+  const room = {id:'room',agentIds:['serenity','local'],messages:[pending]};
   return {room,pending};
 }
 function reply(room,pending) {pending.linkedTurn.status='completed';room.messages.push({id:'reply',inReplyTo:pending.id,delivery:'signed-link',content:'Actual external context'});}

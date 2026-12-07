@@ -272,14 +272,20 @@ test("workspace paths cannot escape the private root", async () => {
   assert.match((await response.json()).error, /outside the HexiGrid workspace/);
 });
 
-test("Converse mode denies workspace writes", async () => {
+test("Workspace file writes outside Chat honor Ask", async () => {
+  const prior = await (await fetch(`http://127.0.0.1:${port}/api/bootstrap`)).json();
+  const setApproval = (approvalPolicy) => fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ approvalPolicy })
+  });
+  assert.equal((await setApproval('ask')).status, 200);
   const response = await fetch(`http://127.0.0.1:${port}/api/workspace/file`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ path: "/blocked.txt", content: "no" })
   });
-  assert.equal(response.status, 403);
-  assert.equal((await response.json()).denied, true);
+  await setApproval(prior.settings.approvalPolicy);
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).approvalRequired, true);
 });
 
 test("oversized request bodies are rejected", async () => {
@@ -307,6 +313,82 @@ test('provider registration discovers current models when the user supplies only
     assert.doesNotMatch(JSON.stringify(body), /discovery-key/);
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/providers/${body.provider.id}`, { method: 'DELETE' })).status, 200);
   } finally { await new Promise(resolve => modelServer.close(resolve)); }
+});
+
+test('desktop phonebook persists a hidden local profile and accepts restoration', async (t) => {
+  t.diagnostic(`Isolated engine PID ${processUnderTest.pid}, port ${port}.`);
+  const request = async (url, method = 'GET', body) => {
+    const response = await fetch(`http://127.0.0.1:${port}${url}`, {
+      method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+    });
+    return { status: response.status, ...await response.json() };
+  };
+  const profile = await request('/api/agents', 'POST', { name: 'QA phonebook by Codex', transport: 'local-opencode' });
+  assert.equal(profile.status, 201);
+  const hide = ids => request('/api/settings', 'PATCH', { hiddenCallContacts: ids });
+  assert.equal((await hide(['missing-profile'])).status, 400);
+  assert.equal((await hide([profile.agent.id])).status, 200);
+  assert.deepEqual((await request('/api/bootstrap')).settings.hiddenCallContacts, [profile.agent.id]);
+  assert.equal((await hide([])).status, 200);
+  assert.deepEqual((await request('/api/bootstrap')).settings.hiddenCallContacts, []);
+  await removeTestAgent(profile.agent.id);
+});
+
+test('provider catalog refresh changes only the selected account and retains agent assignments', async (t) => {
+  const urls = [];
+  let catalog = { data: [{ id: 'shared-model' }] };
+  const providerServer = http.createServer((req, res) => {
+    urls.push(req.url);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(catalog));
+  });
+  await new Promise(resolve => providerServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => providerServer.close(resolve)));
+  const catalogPort = providerServer.address().port;
+  t.diagnostic(`Isolated engine PID ${processUnderTest.pid}, port ${port}; catalog port ${catalogPort}.`);
+  const request = async (url, method = 'GET', body) => {
+    const response = await fetch(`http://127.0.0.1:${port}${url}`, {
+      method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+    });
+    return { status: response.status, ...await response.json() };
+  };
+  const addProvider = name => request('/api/providers', 'POST', {
+    name, baseUrl: `http://127.0.0.1:${catalogPort}/${name.toLowerCase()}`, models: 'shared-model'
+  });
+  const { provider: personal } = await addProvider('Personal');
+  const { provider: business } = await addProvider('Business');
+  const personalModel = `provider:${personal.id}:shared-model`;
+  const businessModel = `provider:${business.id}:shared-model`;
+  const addAgent = name => request('/api/agents', 'POST', { name, transport: 'local-opencode', model: businessModel });
+  const { agent: first } = await addAgent('QA first');
+  const { agent: second } = await addAgent('QA second');
+  assert.equal(first.model, businessModel);
+  assert.equal(second.model, businessModel);
+
+  const checkBusiness = () => request(`/api/providers/${business.id}/test`, 'POST');
+  catalog = { unexpected: [] };
+  let checked = await checkBusiness();
+  assert.equal(checked.status, 200);
+  assert.deepEqual(checked.provider.modelIds, ['shared-model']);
+
+  catalog = { data: [] };
+  checked = await checkBusiness();
+  assert.equal(checked.status, 200);
+  assert.deepEqual(checked.provider.modelIds, []);
+  assert.equal((await addAgent('QA unavailable')).status, 400);
+  const bootstrap = await request('/api/bootstrap');
+  assert.deepEqual(bootstrap.providers.find(row => row.id === personal.id).modelIds, ['shared-model']);
+  assert.equal(bootstrap.agents.find(row => row.id === first.id).model, businessModel);
+  const reassigned = await request(`/api/agents/${first.id}`, 'PATCH', { model: personalModel });
+  assert.equal(reassigned.status, 200);
+  assert.equal(reassigned.agent.model, personalModel);
+  assert.deepEqual(urls, ['/business/models', '/business/models']);
+
+  assert.equal((await request(`/api/providers/${business.id}`, 'DELETE')).status, 200);
+  const disconnected = await request('/api/bootstrap');
+  assert.ok(disconnected.providers.some(row => row.id === personal.id));
+  assert.ok(!disconnected.providers.some(row => row.id === business.id));
+  assert.equal(disconnected.agents.find(row => row.id === second.id).model, businessModel);
 });
 
 test('provider registration routes a room reply and records exact metering',async()=>{
@@ -345,9 +427,6 @@ test('provider registration routes a room reply and records exact metering',asyn
     assert.equal((await request('/api/settings','PATCH',{model})).status,200);
     const selectedDefault=await (await fetch(`http://127.0.0.1:${port}/api/bootstrap`)).json();
     assert.equal(selectedDefault.settings.model,model, 'the removed provider is the active workspace default');
-    assert.equal((await request('/api/settings','PATCH',{workMode:'plan'})).status,200);
-    assert.equal((await request(`/api/providers/${provider.id}`,'DELETE')).status,403, 'planning mode must not disconnect providers');
-    assert.equal((await request('/api/settings','PATCH',{workMode:'build'})).status,200);
     assert.equal((await request(`/api/providers/${provider.id}`,'DELETE')).status,200);
     const afterRemoval=await (await fetch(`http://127.0.0.1:${port}/api/bootstrap`)).json();
     assert.notEqual(afterRemoval.settings.model,model, 'the workspace default cannot point at a removed provider');
@@ -726,7 +805,7 @@ test('browser inference connections route local replies without a server credent
   assert.equal(failed.status, 200);
   const failedBody = await failed.json();
   assert.equal(failedBody.message.role, 'system');
-  assert.equal(failedBody.message.delivery, 'local-only');
+  assert.equal(failedBody.message.delivery, 'failed');
   assert.equal(failedBody.message.transport, 'browser-webllm');
   assert.match(failedBody.message.content, /^On-device model unavailable: The browser could not prepare the local model/);
   assert.equal(failedBody.receipt.status, 'failed');
@@ -791,8 +870,12 @@ test('phone app model replies return to the room with an honest external-app rec
   }
 });
 
-test('autonomous tasks are real persisted work items and respect the active mode', async () => {
-  await fetch(`http://127.0.0.1:${port}/api/settings`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workMode: 'converse', approvalPolicy: 'review' }) });
+test('autonomous tasks persist and require approval or a ready connection to start', async () => {
+  const prior = await (await fetch(`http://127.0.0.1:${port}/api/bootstrap`)).json();
+  const setApproval = (approvalPolicy) => fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ approvalPolicy })
+  });
+  await setApproval('ask');
   const createAgent = await fetch(`http://127.0.0.1:${port}/api/agents`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Task agent', transport: 'local-opencode' }) });
   const agent = (await createAgent.json()).agent;
   const createTask = await fetch(`http://127.0.0.1:${port}/api/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Bounded test', agentId: agent.id, prompt: 'Return one short status line.', maxRuns: 1 }) });
@@ -800,15 +883,17 @@ test('autonomous tasks are real persisted work items and respect the active mode
   const task = (await createTask.json()).task;
   assert.equal(task.status, 'paused');
   const start = await fetch(`http://127.0.0.1:${port}/api/tasks/${task.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'running' }) });
-  assert.equal(start.status, 403);
+  assert.equal(start.status, 409);
   const deniedStart = await start.json();
-  assert.equal(deniedStart.denied, true);
-  assert.match(deniedStart.error, /Converse mode does not permit spawn_subagents/i);
+  assert.ok(deniedStart.approvalRequired || deniedStart.connectionRequired);
   const deniedRun = await fetch(`http://127.0.0.1:${port}/api/tasks/${task.id}/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-  assert.equal(deniedRun.status, 403);
+  assert.equal(deniedRun.status, 409);
   const deniedRunBody = await deniedRun.json();
-  assert.equal(deniedRunBody.denied, true);
-  assert.match(deniedRunBody.error, /Converse mode does not permit spawn_subagents/i);
+  assert.ok(deniedRunBody.policy?.decision === 'ask' || deniedRunBody.connectionRequired);
+  await setApproval(prior.settings.approvalPolicy);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/tasks/${task.id}/cancel`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
+  })).status, 200);
   await removeTestAgent(agent.id);
 });
 
@@ -943,6 +1028,74 @@ test('agent removal preserves saved memories until the owner handles them', asyn
   await fetch(`http://127.0.0.1:${port}/api/settings`, { method: 'PATCH', headers: { 'content-type': 'application/json', cookie: ownerSessionCookie }, body: JSON.stringify({ workMode: 'converse' }) });
 });
 
+test('signed-in owner actions work in every agent mode with the normal approval policy', async t => {
+  t.diagnostic(`Isolated HexiGrid PID ${processUnderTest.pid} on loopback port ${port}`);
+  const base = `http://127.0.0.1:${port}`;
+  const headers = { 'content-type': 'application/json', cookie: ownerSessionCookie };
+  const send = (pathname, method, body, requestHeaders = headers) =>
+    fetch(base + pathname, { method, headers: requestHeaders, body: JSON.stringify(body) });
+  const path = '/qa-owner-mode.txt';
+  const { settings: before, policyCatalog } = await (await fetch(base + '/api/bootstrap', { headers })).json();
+  const { room } = await (await send('/api/rooms', 'POST', { name: 'QA independent workspace file actions' })).json();
+  let previousMode = 'converse';
+  let expectedSha256;
+  try {
+    assert.equal((await send('/api/settings', 'PATCH', { approvalPolicy: 'ask' })).status, 200);
+    for (const { id: workMode } of policyCatalog.workModes) {
+      assert.equal((await send(`/api/rooms/${room.id}/work-mode`, 'PATCH', { mode: workMode, expectedMode: previousMode })).status, 200);
+      previousMode = workMode;
+      const write = { path, content: workMode, ...(expectedSha256 ? { expectedSha256 } : { createOnly: true }) };
+      const blocked = await send('/api/workspace/file', 'PUT', write);
+      assert.equal(blocked.status, 409, workMode);
+      assert.equal((await blocked.json()).approvalRequired, true);
+      const saved = await send('/api/workspace/file', 'PUT', { ...write, approved: true });
+      assert.equal(saved.status, 200, workMode);
+      expectedSha256 = (await saved.json()).sha256;
+      const displayed = await (await fetch(base + '/api/workspace/file?path=' + path, { headers })).json();
+      assert.equal(displayed.content, workMode);
+    }
+    const noSession = await send('/api/workspace/file', 'PUT', { path, content: 'unexpected', approved: true, ownerAction: true }, { 'content-type': 'application/json' });
+    assert.equal(noSession.status, 401);
+  } finally {
+    await send('/api/settings', 'PATCH', { approvalPolicy: before.approvalPolicy });
+  }
+});
+
+test('chat approval changes affect one chat and agent removal protects open tasks', async t => {
+  t.diagnostic(`Isolated HexiGrid PID ${processUnderTest.pid} on loopback port ${port}`);
+  const base = `http://127.0.0.1:${port}`;
+  const headers = { 'content-type': 'application/json', cookie: ownerSessionCookie };
+  const send = async (pathname, method = 'GET', body, expected = 200) => {
+    const response = await fetch(base + pathname, { method, headers, body: JSON.stringify(body) });
+    const result = await response.json();
+    assert.equal(response.status, expected, result.error || pathname);
+    return result;
+  };
+  const { settings: previous } = await send('/api/bootstrap');
+  try {
+    await send('/api/settings', 'PATCH', { workMode: 'research', approvalPolicy: 'full' });
+    const { room: one } = await send('/api/rooms', 'POST', { name: 'QA local approval', agentIds: [] }, 201);
+    const { room: two } = await send('/api/rooms', 'POST', { name: 'QA untouched approval', agentIds: [] }, 201);
+    const route = `/api/rooms/${one.id}/approval-policy`;
+    assert.equal((await send(route, 'PATCH', { approvalPolicy: 'ask', expectedApprovalPolicy: 'full' })).approvalPolicy, 'ask');
+    await send(route, 'PATCH', { approvalPolicy: 'review', expectedApprovalPolicy: 'full' }, 409);
+    const current = await send('/api/bootstrap');
+    assert.equal(current.settings.approvalPolicy, 'full');
+    assert.equal(current.rooms.find(room => room.id === one.id).approvalPolicy, 'ask');
+    assert.equal(current.rooms.find(room => room.id === two.id).approvalPolicy, undefined);
+    assert.match(current.memoryLearning.policyBlock, /Research/);
+    const { agent } = await send('/api/agents', 'POST', { name: 'QA assigned profile', transport: 'local-opencode' }, 201);
+    const { task } = await send('/api/tasks', 'POST', { name: 'QA open work', agentId: agent.id, prompt: 'Kept paused for this test.', intervalSeconds: 900 }, 201);
+    const protectedWork = await send(`/api/agents/${agent.id}`, 'DELETE', { approved: true }, 409);
+    assert.equal(protectedWork.code, 'AGENT_HAS_OPEN_TASKS');
+    assert.equal(protectedWork.taskId, task.id);
+    await send(`/api/tasks/${task.id}/cancel`, 'POST', {});
+    await send(`/api/agents/${agent.id}`, 'DELETE', { approved: true });
+  } finally {
+    await send('/api/settings', 'PATCH', { workMode: previous.workMode, approvalPolicy: previous.approvalPolicy });
+  }
+});
+
 test('owner memory API commits revisions and exposes bounded recall depths', async () => {
   const request = async (pathname, method, body) => {
     const response = await fetch(`http://127.0.0.1:${port}${pathname}`, {
@@ -953,7 +1106,8 @@ test('owner memory API commits revisions and exposes bounded recall depths', asy
     return { status: response.status, ...await response.json() };
   };
   const { agent } = await request('/api/agents', 'POST', { name: 'Memory revision probe', transport: 'local-opencode' });
-  assert.equal((await request('/api/settings', 'PATCH', { workMode: 'plan' })).settings.workMode, 'plan');
+  const { room } = await request('/api/rooms', 'POST', { name:'Owner memory in Plan', agentIds:[agent.id] });
+  assert.equal((await request(`/api/rooms/${room.id}/work-mode`, 'PATCH', { mode:'plan', expectedMode:'converse' })).status, 200);
   const added = await request(`/api/agents/${agent.id}/memories`, 'POST', { content: 'Test mode', valid_while: 'registration is pending', verify_by: '2020-01-01', evidence_excerpt: 'Owner note', verification: 'owner-confirmed' });
   assert.equal(added.status, 201);
   assert.match(added.memory.id, /^memory-[0-9a-f-]{36}$/);
@@ -1041,8 +1195,7 @@ test('owner memory API commits revisions and exposes bounded recall depths', asy
   assert.equal((await request(`/api/agents/${agent.id}/memories?manage=1`, 'GET')).memories[0].id, added.memory.id);
   assert.equal((await request(`/api/memories/${added.memory.id}`, 'DELETE')).status, 409, 'retirement requires the current revision');
   assert.equal((await request(`/api/agents/${agent.id}/memories?manage=1`, 'GET')).memories[0].status, 'historical');
-  assert.equal((await request(`/api/agents/${agent.id}`, 'DELETE', { approved: true })).status, 403, 'Plan mode also blocks profile deletion');
-  await removeTestAgent(agent.id);
+  assert.equal((await request(`/api/agents/${agent.id}`, 'DELETE', { approved: true })).status, 200, 'the owner can remove the profile after its saved memory is retired');
   await fetch(`http://127.0.0.1:${port}/api/settings`, { method: 'PATCH', headers: { 'content-type': 'application/json', cookie: ownerSessionCookie }, body: JSON.stringify({ workMode: 'converse' }) });
 });
 
@@ -1291,7 +1444,8 @@ test('owner entity registry route requires explicit owner approval and keeps lab
     const create = { operation: 'create', label: 'North Harbor', entityType: 'project', projectId: 'entity-qa', why: 'Owner verified this project name.', approved: true };
     assert.equal((await request(pathname, 'POST', create, '')).status, 401);
     assert.equal((await request(pathname, 'POST', { ...create, approved: false })).status, 409);
-    assert.equal((await request('/api/settings', 'PATCH', { workMode: 'plan' })).settings.workMode, 'plan');
+    const { room } = await request('/api/rooms', 'POST', { name:'Owner registry in Plan', agentIds:[createdAgent.agent.id] });
+    assert.equal((await request(`/api/rooms/${room.id}/work-mode`, 'PATCH', { mode:'plan', expectedMode:'converse' })).status, 200);
     const committed = await request(pathname, 'POST', create);
     assert.equal(committed.status, 201, JSON.stringify(committed));
     assert.equal(committed.entity.label, 'North Harbor');

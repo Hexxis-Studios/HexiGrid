@@ -21,14 +21,6 @@
     const rank = (item) => paired.has(item.id) ? 0 : item.status === 'local_ready' ? 1 : 2;
     return [...agents].sort((a, b) => rank(a) - rank(b));
   }
-  function agentSelectionStanding(item, links = []) {
-    const link = links.filter(candidate => candidate.agentId === item.id && candidate.authorizationStatus === 'connected')
-      .sort((a, b) => (Date.parse(b.connectedAt || 0) || 0) - (Date.parse(a.connectedAt || 0) || 0))[0];
-    if (link) return linkPresence(link).label;
-    if (['agent-link', 'ilands-link'].includes(item.transport)) return 'No active link';
-    if (item.transport === 'local-opencode' && item.codexPoolAccountId) return poolAgentStanding(item).label;
-    return item.status === 'local_ready' ? 'Local ready' : String(item.status || 'Status unknown').replaceAll('_', ' ');
-  }
   function poolAgentStanding(item) {
     const status = window.HexiGridPoolStatus?.(item.codexPoolAccountId);
     return ({ active: { label:'Pool · active', health:'ready' }, reauth_required: { label:'Pool · sign-in needed', health:'attention' },
@@ -36,7 +28,7 @@
       paused: { label:'Pool · paused', health:'attention' }, deactivated: { label:'Pool · unavailable', health:'attention' } })[status]
       || { label:'Pool account assigned', health:'waiting' };
   }
-  function renderOverview({ state, $, escapeHtml, timeAgo, workMode, approvalProfile, renderAgentCard, avatarMarkup }) {
+  function renderOverview({ state, $, escapeHtml, timeAgo, workMode, approvalProfile, renderAgentCard, avatarMarkup, agentRosterConnectionState }) {
     const agents = orderAgents(state.data.agents, state.data.agentLinks);
     const rooms = Array.isArray(state.data.rooms) ? state.data.rooms : [];
     const isCallRoom = (room) => Boolean(room.callId) || /call transcript/i.test(`${room.name || ''} ${room.description || ''}`);
@@ -44,8 +36,7 @@
     const openCallTranscripts = rooms.filter((room) => !room.archived && isCallRoom(room)).length;
     const settings = state.data.settings;
     const goal = settings.activeGoal;
-    const localReadyAgents = agents.filter((item) => item.status === 'local_ready' &&
-      (!item.codexPoolAccountId || window.HexiGridPoolStatus?.(item.codexPoolAccountId) === 'active'));
+    const localReadyAgents = agents.filter(item => item.status === 'local_ready' && agentRosterConnectionState(item).health === 'ready');
     const localReady = localReadyAgents.length;
     const configuredAgentSummary = agents.length
       ? `${agents.length} configured · ${localReady} local ready`
@@ -173,7 +164,6 @@
     const goalTaskButton = $("#overviewGoalTask");
     if (goalSetupButton) { goalSetupButton.hidden = hasActiveGoal; goalSetupButton.textContent = goalStatus === 'complete' ? 'Manage goals' : goalStatus === 'paused' ? 'Resume goal' : 'Set a goal'; }
     if (goalTaskButton) goalTaskButton.hidden = !hasActiveGoal;
-    $("#postureMode").textContent = workMode(settings.workMode)?.label || "Converse";
     $("#postureApproval").textContent = approvalProfile(settings.approvalPolicy)?.label || "Approve for me";
     $("#postureSubagents").textContent = settings.subagents.enabled ? `Up to ${settings.subagents.maxConcurrent}` : "Disabled";
     $("#overviewAgents").innerHTML = agents.length ? agents.slice(0, 8).map(renderAgentCard).join("") : `<div class="panel empty-overview"><div class="empty-core"><span>+</span></div><div><strong>Connect your first agent</strong><p>Bring in an account or create a local personality. Nothing appears here until you add it.</p></div><button class="primary-button" data-action="open-connect-agent">Connect or create</button></div>`;
@@ -203,6 +193,7 @@
     });
   }
   function usageMeteringLabel(items) {
+    if (!items.length) return 'No requests recorded';
     if (items.some(item => item.unconfirmed === true)) return 'Includes unconfirmed estimates';
     return items.some(item => item.estimated === true) ? 'Includes estimates' : items.some(item => item.estimated !== false) ? 'Metering source not recorded' : 'Provider-reported tokens';
   }
@@ -214,7 +205,7 @@
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(record);
     }
-    const totals = items => ({ requests: items.length, inputTokens: items.reduce((sum, item) => sum + item.inputTokens, 0), outputTokens: items.reduce((sum, item) => sum + item.outputTokens, 0), unconfirmedRequests: items.filter(item => item.unconfirmed === true).length, metering: items.length ? usageMeteringLabel(items) : 'No requests recorded' });
+    const totals = items => ({ requests: items.length, inputTokens: items.reduce((sum, item) => sum + item.inputTokens, 0), outputTokens: items.reduce((sum, item) => sum + item.outputTokens, 0), unconfirmedRequests: items.filter(item => item.unconfirmed === true).length, metering: usageMeteringLabel(items) });
     return { from: new Date(endAt - days * 86400000).toISOString(), through: new Date(endAt).toISOString(), days, ...totals(records), agents: [...groups].map(([agentId, items]) => ({ agentId, name: (snapshot.agents || []).find(item => item.id === agentId)?.name || (agentId === 'assistant' ? 'HexiGrid assistant' : 'Removed agent'), ...totals(items) })) };
   }
   function renderUsage({ state, $, $$, escapeHtml, timeAgo, agent, avatarMarkup, levelClass }) {
@@ -230,6 +221,7 @@
     const totalInput = usage.reduce((sum, item) => sum + item.inputTokens, 0);
     const totalOutput = usage.reduce((sum, item) => sum + item.outputTokens, 0);
     $("#usageTotal").textContent = (totalInput + totalOutput).toLocaleString();
+    $("#usageTotalMetering").textContent = meteringLabel(usage);
     const budget = state.data.usageBudget;
     const browserOnly = state.data.bridge?.standaloneBrowser === true;
     const budgetForm = $('#usageBudgetForm'), budgetNotice = $('#usageBudgetPlatformNotice');
@@ -250,28 +242,35 @@
       button.classList.toggle("active", selected);
       button.setAttribute('aria-pressed', String(selected));
     });
-    const buckets = [];
     const count = days === 1 ? 12 : days;
     const interval = days === 1 ? 2 * 3600000 : 86400000;
-    for (let index = count - 1; index >= 0; index -= 1) {
-      const start = endAt - (index + 1) * interval;
+    const chartStart = endAt - count * interval;
+    const buckets = Array.from({ length: count }, (_, index) => {
+      const start = chartStart + index * interval;
       const end = start + interval;
-      const items = usage.filter((item) => { const time = new Date(item.createdAt).getTime(); return time >= start && (index === 0 ? time <= end : time < end); });
-      const value = items.reduce((sum, item) => sum + item.inputTokens + item.outputTokens, 0);
       const date = new Date(end);
-      buckets.push({ value, start, end, label: days === 1 ? date.toLocaleTimeString([], { hour: "numeric" }) : date.toLocaleDateString([], { month: "short", day: "numeric" }) });
+      const label = days === 1 ? date.toLocaleTimeString([], { hour: "numeric" }) : date.toLocaleDateString([], { month: "short", day: "numeric" });
+      return { value: 0, start, end, label, items: [] };
+    });
+    for (const item of usage) {
+      const offset = new Date(item.createdAt).getTime() - chartStart;
+      const bucket = buckets[Math.min(count - 1, Math.floor(offset / interval))];
+      bucket.value += item.inputTokens + item.outputTokens;
+      bucket.items.push(item);
     }
     const max = Math.max(1, ...buckets.map((bucket) => bucket.value));
     const chart = $("#usageChart");
     chart.dataset.columns = String(count);
     chart.dataset.empty = String(usage.length === 0);
     const localDateTime = timestamp => new Date(timestamp).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
     chart.innerHTML = buckets.map((bucket) => {
-      const detail = `${bucket.label} · ${bucket.value.toLocaleString()} tokens · Local interval: ${localDateTime(bucket.start)} → ${localDateTime(bucket.end)}`;
+      const detail = `${bucket.label} · ${bucket.value.toLocaleString()} tokens · Local interval: ${localDateTime(bucket.start)} → ${localDateTime(bucket.end)} · ${meteringLabel(bucket.items)}`;
       const safeDetail = escapeHtml(detail);
-      return `<button type="button" class="usage-bar-wrap" title="${safeDetail}" aria-label="${safeDetail}" data-usage-detail="${safeDetail}"><span class="usage-bar-value">${bucket.value.toLocaleString()}</span><i class="${levelClass(bucket.value, max)}"></i><small>${escapeHtml(bucket.label)}</small></button>`;
+      const valueLabel = bucket.value >= 10000 ? compact.format(bucket.value) : bucket.value.toLocaleString();
+      return `<button type="button" class="usage-bar-wrap" title="${safeDetail}" aria-label="${safeDetail}" data-usage-detail="${safeDetail}"><i class="${levelClass(bucket.value, max)}"${bucket.value === 0 ? ' hidden' : ''} aria-hidden="true"></i><span class="usage-bar-value">${escapeHtml(valueLabel)}</span><small>${escapeHtml(bucket.label)}</small></button>`;
     }).join("");
-    $("#usageChartDetail").textContent = "Scroll horizontally across longer ranges. Tap or focus a bar to see its exact token count and local interval.";
+    $("#usageChartDetail").textContent = 'Select a bar for its count and time range.';
     const groups = new Map();
     for (const item of usage) {
       const key = item.agentId || "assistant";
@@ -281,15 +280,17 @@
       groups.set(key, group);
     }
     $("#usageAgentBreakdown").innerHTML = [...groups.entries()].sort((a,b) => b[1].value-a[1].value).map(([key, group]) => { const { value, items } = group; const item = agent(key); const name = item ? agentListLabel(item) : key === 'assistant' ? 'HexiGrid assistant' : `Removed agent · ${key}`; const identity = item ? window.HexiGridAgentProfileAvatar?.(item, 'agent-avatar compact-avatar') || avatarMarkup(item, 'agent-avatar compact-avatar') : `<div class="agent-avatar compact-avatar" data-icon="assistant"></div>`; return `<div class="usage-agent-row">${identity}<div><strong>${escapeHtml(name)}</strong><small>${value.toLocaleString()} tokens · ${meteringLabel(items)}</small></div><div class="usage-meter"><i class="${levelClass(value, Math.max(1,totalInput+totalOutput))}"></i></div><b>${Math.round(value / Math.max(1,totalInput+totalOutput) * 100)}%</b></div>`; }).join("") || `<div class="empty-state">No requests recorded for this agent and time period.</div>`;
-    $("#usageLegend").innerHTML = `<span><i></i>${usage.length ? meteringLabel(usage) : 'No requests recorded'}</span>`;
   }
 
   function renderModels({ state, $, escapeHtml, availableModels, modelOptions, modelAllowedByPreference, avatarMarkup, selectionPending = null }) {
     const busy = Boolean(selectionPending);
     const selected = selectionPending && !selectionPending.agentId ? selectionPending.model : (state.data.settings.assistantModel ?? state.data.settings.model);
     const choices = [...new Map(availableModels().filter(model => !model.androidApp && modelAllowedByPreference(model)).map(model => [model.id, model])).values()];
-    const placeholder = choices.length && !choices.some(model => model.id === selected) ? '<option value="" disabled selected>Choose assistant model</option>' : '';
-    const options = placeholder + modelOptions(selected, choices);
+    const needsChoice = !choices.some(model => model.id === selected);
+    const selectionLabel = state.data.settings.assistantModel ? 'Saved model unavailable' : 'Choose assistant model';
+    const placeholder = needsChoice && (choices.length || state.data.settings.assistantModel)
+      ? `<option value="" disabled selected>${selectionLabel}</option>` : '';
+    const options = choices.length || !placeholder ? placeholder + modelOptions(selected, choices) : placeholder;
     $("#globalModelSelect").innerHTML = options;
     $("#defaultModelSelect").innerHTML = options;
     for (const selector of ['#globalModelSelect', '#defaultModelSelect']) {
@@ -322,10 +323,9 @@
     const policy = document.querySelector('#view-setup .model-policy'); if(policy) policy.innerHTML = `<span class="policy-check">✓</span><div><strong>${state.data.settings.modelPolicy === 'free-only' ? 'No-cost guard is on' : 'All connected models are allowed'}</strong><p>${state.data.settings.modelPolicy === 'free-only' ? 'Metered OpenCode and cloud models cannot be selected.' : 'HexiGrid will use a paid model only when you select it.'}</p></div>`;
   }
 
-  function renderAccess({ state, $, escapeHtml, workMode, approvalProfile }) {
+  function renderAccess({ state, $, escapeHtml, approvalProfile }) {
     const settings = state.data.settings;
     const catalog = state.data.policyCatalog;
-    $("#modeCards").innerHTML = catalog.workModes.map((mode) => `<button class="mode-card ${mode.id === settings.workMode ? "active" : ""}" data-action="choose-mode" data-mode="${mode.id}"><span class="mode-symbol" data-icon="${({ converse: 'converse', setup: 'settings', plan: 'plan', goal: 'goal', sketch: 'sketch', research: 'research', build: 'build', watch: 'watch' })[mode.id] || 'models'}"></span><strong>${escapeHtml(mode.label)}</strong><small>${escapeHtml(mode.description)}</small><span class="capability-count">${mode.capabilities.length} allowed actions</span></button>`).join("");
     $("#approvalCards").innerHTML = catalog.approvalProfiles.map((profile) => `<button class="approval-card ${profile.id === settings.approvalPolicy ? "active" : ""}" data-action="choose-approval" data-approval="${profile.id}"><span class="approval-radio"></span><span><strong>${escapeHtml(profile.label)}</strong><small>${escapeHtml(profile.description)}</small></span></button>`).join("");
     const goal = settings.activeGoal || {};
     const hasGoal = Boolean(String(goal.title || '').trim());
@@ -378,7 +378,7 @@
     }).join('') : '<p class="panel-copy">No completed or archived goals yet.</p>';
     $("#subagentsEnabled").checked = settings.subagents.enabled;
     $("#subagentLimit").value = settings.subagents.maxConcurrent;
-    $("#terminalMode").textContent = `${workMode(settings.workMode)?.label || "Converse"} · ${approvalProfile(settings.approvalPolicy)?.label || "Review"}`;
+    $("#terminalMode").textContent = `Owner controls · ${approvalProfile(settings.approvalPolicy)?.label || "Review"}`;
   }
 
   function receiptStanding(status) {
@@ -495,7 +495,7 @@
     if (!$("#chatOwnerEditor")?.open && document.activeElement !== $("#ownerName")) $("#ownerName").value = owner.displayName || "Owner";
     const ownerAvatar = $("#ownerAvatar");
     ownerAvatar.innerHTML = owner.avatarImage ? `<img src="${escapeHtml(owner.avatarImage)}" alt="Owner profile picture" />` : escapeHtml(initials(owner.displayName || "Owner"));
-    const theme = window.HexiGridPreferences.getItem("hexigrid-theme") || "aurora-dark";
+    const theme = document.documentElement.dataset.theme || 'aurora-dark';
     $$('[data-theme-choice]').forEach((card) => {
       const active = card.dataset.themeChoice === theme;
       card.classList.toggle('active', active);
@@ -1161,16 +1161,23 @@
           ? `${escape(note.status || 'historical')} · revision ${escape(note.inactiveIndex ? note.revision_count ?? 0 : note.revision ?? 0)}`
           : `${escape(note.status || 'active')} · ${note.verification === 'owner-confirmed' ? 'Owner-confirmed' : 'Unverified'}`;
         const recordId = mistake?.id || note.id;
+        const mayEditFact = ask && isFacts();
+        const mayManageFactLinks = mayEditFact && !note.fromDesktopBackup;
         const evidenceExcerpt = depth >= 2 ? note.evidence_excerpt || mistake?.evidence?.excerpt || '' : '';
         const canReconfirmOwnerNote = !isFacts() && !isSkills() && ask && note.verification === 'owner-confirmed' &&
           note.stale === true && ['active', 'conditional'].includes(note.status);
+        const linked = isFacts() ? note.metadata?.linkedProfile : null;
+        const attachment = typeof linked?.file === 'string' && !note.fromDesktopBackup
+          ? `<a class="text-button" href="/api/workspace/file?download=1&amp;path=${encodeURIComponent(linked.file)}" download>Download ${escape(linked.file.split('/').at(-1))}</a>` : '';
         return `<article class="memory-recall-card" data-memory-record-id="${escape(recordId)}" tabindex="-1">
-        <header><strong>${mistake ? 'Past mistake' : escape(note.category || 'Context')}</strong><span class="memory-standing" data-standing="${escape(note.status || 'unknown')}">${headerStatus}</span></header>
+        <header><strong>${mistake ? 'Past mistake' : escape(linked?.title || note.category || 'Context')}</strong><span class="memory-standing" data-standing="${escape(note.status || 'unknown')}">${headerStatus}</span></header>
         ${body}
+        ${attachment}
+        ${note.fromDesktopBackup ? '<p class="memory-condition">Restored from Windows. Changes are saved on this device.</p>' : ''}
         ${isFacts() ? `<p class="memory-condition"><strong>Scope</strong> ${escape(factScopeLabel(note))}${mistake ? '' : ` · <strong>Origin</strong> ${escape(factOriginLabel(note))}`}</p>` : ''}
         ${note.valid_while ? `<p class="memory-condition"><strong>Valid while</strong> ${escape(note.valid_while)}</p>` : ''}
         ${note.conflictCount ? `<p class="memory-condition memory-stale"><strong>Conflicts recorded:</strong> ${escape(note.conflictCount)}. Choose Facts + history + evidence to review the links below before relying on this fact.</p>` : ''}
-        ${isFacts() && depth >= 1 && note.conflicts?.length ? `<details class="memory-recall-evidence"><summary>Conflict history (${escape(note.conflictCount || 0)} active · ${escape(note.conflicts.length)} recorded)</summary>${note.conflicts.slice(0, 20).map(link => `<div class="memory-condition"><p><strong>${escape(link.relation)}</strong> · ${link.active === false ? `retracted ${escape(formatTime(link.retractedAt))}` : 'active'} · linked fact <code>${escape(link.otherId)}</code></p><p>Reason: ${escape(link.why || 'No reason retained.')}</p>${depth >= 2 ? `<blockquote>${escape(link.evidence?.text || 'No conflict evidence excerpt retained.')}</blockquote>` : '<p>Choose Facts + history + evidence for the source excerpt.'}</p>${link.active === false ? `<p>Retraction reason: ${escape(link.retractionWhy || 'No reason retained.')}</p>${depth >= 2 && link.retractionEvidence?.text ? `<blockquote>${escape(link.retractionEvidence.text)}</blockquote>` : ''}` : ''}${ask && link.active !== false && link.relation === 'contradicts' ? `<button class="text-button" type="button" data-fact-retract-conflict="${escape(note.id)}" data-conflict-id="${escape(link.id)}" ${factActionBusy ? 'disabled' : ''}>Retract this link</button>` : ''}</div>`).join('')}${note.conflicts.length > 20 ? `<p>${escape(note.conflicts.length - 20)} more links. Read this exact fact at depth 2 through the memory API for the complete link history.</p>` : ''}</details>` : ''}
+        ${isFacts() && depth >= 1 && note.conflicts?.length ? `<details class="memory-recall-evidence"><summary>Conflict history (${escape(note.conflictCount || 0)} active · ${escape(note.conflicts.length)} recorded)</summary>${note.conflicts.slice(0, 20).map(link => `<div class="memory-condition"><p><strong>${escape(link.relation)}</strong> · ${link.active === false ? `retracted ${escape(formatTime(link.retractedAt))}` : 'active'} · linked fact <code>${escape(link.otherId)}</code></p><p>Reason: ${escape(link.why || 'No reason retained.')}</p>${depth >= 2 ? `<blockquote>${escape(link.evidence?.text || 'No conflict evidence excerpt retained.')}</blockquote>` : '<p>Choose Facts + history + evidence for the source excerpt.'}</p>${link.active === false ? `<p>Retraction reason: ${escape(link.retractionWhy || 'No reason retained.')}</p>${depth >= 2 && link.retractionEvidence?.text ? `<blockquote>${escape(link.retractionEvidence.text)}</blockquote>` : ''}` : ''}${mayManageFactLinks && link.active !== false && link.relation === 'contradicts' ? `<button class="text-button" type="button" data-fact-retract-conflict="${escape(note.id)}" data-conflict-id="${escape(link.id)}" ${factActionBusy ? 'disabled' : ''}>Retract this link</button>` : ''}</div>`).join('')}${note.conflicts.length > 20 ? `<p>${escape(note.conflicts.length - 20)} more links. Read this exact fact at depth 2 through the memory API for the complete link history.</p>` : ''}</details>` : ''}
         ${note.verify_by ? `<p class="memory-condition ${note.stale ? 'memory-stale' : ''}"><strong>Recheck by</strong> ${escape(note.verify_by)}${note.stale ? ' · Re-verify before acting' : ''}</p>` : ''}
         ${note.stale && !note.verify_by ? '<p class="memory-condition memory-stale"><strong>Recheck needed</strong> · Category lifetime passed. Verify this memory before relying on it.</p>' : ''}
         <footer><span>${escape(formatTime(note.updatedAt || note.createdAt || mistake?.createdAt))}</span><code>${escape(recordId)}</code></footer>
@@ -1178,7 +1185,7 @@
         ${depth >= 2 && (isFacts() || note.evidence_excerpt) ? `<details class="memory-recall-evidence"><summary>Source evidence</summary>${evidenceExcerpt ? `<blockquote>${escape(evidenceExcerpt)}</blockquote>` : '<p>No evidence excerpt recorded.</p>'}</details>` : ''}
         ${canReconfirmOwnerNote ? `<div class="memory-recall-actions"><button class="secondary-button" type="button" data-owner-memory-reconfirm="${escape(note.id)}" ${ownerMemoryReconfirmBusy ? 'disabled' : ''}>Recheck &amp; confirm</button></div>` : ''}
         ${ask && !isFacts() && !isSkills() && ['active', 'conditional'].includes(note.status) ? `<div class="memory-recall-actions"><button class="text-button" type="button" data-owner-memory-retire="${escape(note.id)}" ${ownerMemoryRetireBusy ? 'disabled' : ''}>Retire note</button></div>` : ''}
-        ${ask && isFacts() ? `<div class="memory-recall-actions">${mistake ? '' : `<button class="secondary-button" type="button" data-fact-edit="${escape(note.id)}" ${factActionBusy ? 'disabled' : ''}>Edit fact</button>`}${!mistake && (note.status === 'disputed' || note.conflictCount) ? `<button class="secondary-button" type="button" data-fact-review="${escape(note.id)}" ${factActionBusy ? 'disabled' : ''}>Review standing</button>` : ''}${!mistake && note.conflictCount && ['active', 'conditional'].includes(note.status) ? `<button class="secondary-button" type="button" data-fact-supersede="${escape(note.id)}" ${factActionBusy ? 'disabled' : ''}>Replace older fact</button>` : ''}${note.status === 'rejected' ? '' : `<button class="text-button" type="button" data-fact-reject="${escape(note.id)}" ${factActionBusy ? 'disabled' : ''}>${mistake ? 'Reject record' : 'Reject from recall'}</button>`}</div><p role="status" data-fact-action-status="${escape(note.id)}"></p>` : ''}
+        ${mayEditFact ? `<div class="memory-recall-actions">${mistake ? '' : `<button class="secondary-button" type="button" data-fact-edit="${escape(note.id)}" ${factActionBusy ? 'disabled' : ''}>Edit fact</button>`}${mayManageFactLinks && !mistake && (note.status === 'disputed' || note.conflictCount) ? `<button class="secondary-button" type="button" data-fact-review="${escape(note.id)}" ${factActionBusy ? 'disabled' : ''}>Review standing</button>` : ''}${mayManageFactLinks && !mistake && note.conflictCount && ['active', 'conditional'].includes(note.status) ? `<button class="secondary-button" type="button" data-fact-supersede="${escape(note.id)}" ${factActionBusy ? 'disabled' : ''}>Replace older fact</button>` : ''}${note.status === 'rejected' ? '' : `<button class="text-button" type="button" data-fact-reject="${escape(note.id)}" ${factActionBusy ? 'disabled' : ''}>${mistake ? 'Reject record' : 'Reject from recall'}</button>`}</div><p role="status" data-fact-action-status="${escape(note.id)}"></p>` : ''}
       </article>`;
       }).join('') || `<div class="empty-state"><strong>${emptyState[0]}</strong><p>${emptyState[1]}</p></div>`;
       find('#memoryRecallMore').classList.toggle('hidden', matches.length <= visible && !nextCursor);
@@ -1255,7 +1262,8 @@
         if (more) visible = notes.length;
         loading = false;
         render();
-        if (keepLastView && previousStatus) status.textContent = previousStatus;
+        if (isFacts() && response.archiveWarning) status.textContent += ' ' + response.archiveWarning;
+        else if (keepLastView && previousStatus) status.textContent = previousStatus;
         return true;
       } catch (error) {
         if (ownGeneration !== generation) return;
@@ -2240,11 +2248,12 @@
     return { refresh };
   }
 
-  function currentAgentLinks(state) {
+  function currentAgentLinks(state, { includeProfileReturn = false } = {}) {
     const agents = new Set((state.agents || []).map(agent => agent.id));
-    return (state.agentLinks || []).filter(link => agents.has(link.agentId) && (link.authorizationStatus || link.status) === 'connected');
+    return (state.agentLinks || []).filter(link => agents.has(link.agentId) && (link.authorizationStatus || link.status) === 'connected' &&
+      (includeProfileReturn || link.purpose !== 'profile-return'));
   }
-  window.HexiGridViewRenderers = { renderOverview, renderUsage, renderModels, renderSetup, renderAccess, renderActivity, renderSettings, renderNetwork, agentCatalogEntries, matchingAgentTools, agentWorkRecords, taskHistoryHtml, agentUsageReport, createMemoryReview, createMemoryRecall, memoryRiskReasonLabel, linkPresence, orderAgents, agentSelectionStanding, poolAgentStanding, currentAgentLinks };
+  window.HexiGridViewRenderers = { renderOverview, renderUsage, renderModels, renderSetup, renderAccess, renderActivity, renderSettings, renderNetwork, agentCatalogEntries, matchingAgentTools, agentWorkRecords, taskHistoryHtml, agentUsageReport, createMemoryReview, createMemoryRecall, memoryRiskReasonLabel, linkPresence, orderAgents, poolAgentStanding, currentAgentLinks };
 })();
 
 (() => {
@@ -2341,7 +2350,7 @@
     const modalRoot = document.createElement('div');
     modalRoot.id = 'hexigridModal';
     modalRoot.className = 'hexigrid-modal hidden';
-    modalRoot.innerHTML = '<div class="modal-surface" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle"><div class="modal-signal"></div><div class="eyebrow" id="confirmModalKicker">CONFIRM</div><h2 id="confirmModalTitle"></h2><p id="confirmModalMessage"></p><div id="confirmModalFields" class="modal-fields"></div><div class="modal-actions"><button class="ghost-button" id="confirmModalCancel" type="button">Cancel</button><button class="primary-button" id="confirmModalAccept" type="button">Continue</button></div></div>';
+    modalRoot.innerHTML = '<div class="modal-surface" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle" aria-describedby="confirmModalMessage"><div class="modal-signal"></div><div class="eyebrow" id="confirmModalKicker">CONFIRM</div><h2 id="confirmModalTitle"></h2><p id="confirmModalMessage"></p><div id="confirmModalFields" class="modal-fields"></div><div class="modal-actions"><button class="ghost-button" id="confirmModalCancel" type="button">Cancel</button><button class="primary-button" id="confirmModalAccept" type="button">Continue</button></div></div>';
     document.body.append(modalRoot);
     const backgroundInert = new Map();
 
@@ -2380,13 +2389,20 @@
         const fieldRoot = document.querySelector('#confirmModalFields');
         fieldRoot.innerHTML = fields.map((field, index) => {
           const help = field.description ? `<small>${escapeHtml(field.description)}</small>` : '';
-          if (Array.isArray(field.options)) return `<label>${escapeHtml(field.label)}<select data-modal-field="${index}">${field.options.map((option) => `<option value="${escapeHtml(option)}">${escapeHtml(option)}</option>`).join('')}</select>${help}</label>`;
+          if (Array.isArray(field.options)) {
+            const options = field.options.map(option => {
+              const { value, label } = typeof option === 'string' ? { value: option, label: option } : option;
+              return `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`;
+            }).join('');
+            return `<label>${escapeHtml(field.label)}<select data-modal-field="${index}" ${field.required ? 'required' : ''}>${field.placeholder ? `<option value="" disabled>${escapeHtml(field.placeholder)}</option>` : ''}${options}</select>${help}</label>`;
+          }
           if (field.type === 'checkbox') return `<label class="checkbox-control"><input data-modal-field="${index}" type="checkbox" ${field.required ? 'required' : ''}><span>${escapeHtml(field.label)}${help}</span></label>`;
           return `<label>${escapeHtml(field.label)}<${field.multiline ? 'textarea' : 'input'} aria-label="${escapeHtml(field.label)}" data-modal-field="${index}" ${field.multiline ? `rows="${Math.max(3, Math.min(16, Number(field.rows) || 5))}"` : `type="${field.type || 'text'}"`} placeholder="${escapeHtml(field.placeholder || '')}" ${Number.isSafeInteger(field.minLength) && field.minLength > 0 ? `minlength="${field.minLength}"` : ''} ${field.required ? 'required' : ''} ${field.readonly ? 'readonly' : ''}>${field.multiline ? escapeHtml(field.value || '') : ''}</${field.multiline ? 'textarea' : 'input'}>${help}</label>`;
         }).join('');
         fields.forEach((field, index) => { const input = fieldRoot.querySelector(`[data-modal-field="${index}"]`); if (field.type === 'checkbox') input.checked = field.value === true; else if (!field.multiline) input.value = field.value ?? ''; if (!Array.isArray(field.options) && Number.isSafeInteger(field.maxLength) && field.maxLength > 0) input.maxLength = field.maxLength; });
         const acceptButton = document.querySelector('#confirmModalAccept'); acceptButton.textContent = accept; acceptButton.classList.toggle('danger-button', danger);
         const opener = document.activeElement;
+        const overlayWasOpen = document.body.classList.contains?.('overlay-open') === true;
         root.classList.remove('hidden'); document.body.classList.add('overlay-open'); setBackgroundInert(true);
         // The auth scope was applied before this dynamically opened dialog existed,
         // so it may have marked the dialog itself inert. The modal scope now owns
@@ -2410,14 +2426,21 @@
           }
         };
         const close = (value) => {
-          root.classList.add('hidden'); document.body.classList.remove('overlay-open'); setBackgroundInert(false);
+          globalThis.window?.removeEventListener?.('hexigrid:android-close-modal', onAndroidBack);
+          setNativeModalOpen(false);
+          root.classList.add('hidden'); document.body.classList.toggle('overlay-open', overlayWasOpen); setBackgroundInert(false);
           restoreAuthGateInertness();
           document.removeEventListener('keydown', onKeyDown, true);
           acceptButton.onclick = null; document.querySelector('#confirmModalCancel').onclick = null;
+          fieldRoot.textContent = '';
           const visibleOpener = opener?.closest?.('details:not([open])')?.querySelector('summary') || opener;
           visibleOpener?.focus?.({ preventScroll: true });
           resolve(value);
         };
+        const onAndroidBack = () => close(null);
+        const setNativeModalOpen = open => globalThis.window?.Capacitor?.Plugins?.HexiNavigation?.setModalOpen?.({ open })?.catch(() => {});
+        globalThis.window?.addEventListener?.('hexigrid:android-close-modal', onAndroidBack);
+        setNativeModalOpen(true);
         document.addEventListener('keydown', onKeyDown, true);
         document.querySelector('#confirmModalCancel').onclick = () => close(null);
         acceptButton.onclick = () => {

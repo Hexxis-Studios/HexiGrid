@@ -64,6 +64,49 @@ test('the unlock screen offers recovery only when the hosting workspace supports
   assert.equal(button.hidden, true);
 });
 
+test('Android sign-out still offers a local workspace before any local vault exists', async () => {
+  const controls = new Map(), listeners = new Map();
+  const element = selector => {
+    if (!controls.has(selector)) {
+      const classes = new Set();
+      controls.set(selector, { value: '', classList: {
+        add: value => classes.add(value), remove: value => classes.delete(value), contains: value => classes.has(value),
+        toggle(value, enabled) { if (enabled) classes.add(value); else classes.delete(value); },
+      }, addEventListener(type, listener) { listeners.set(`${selector}:${type}`, listener); } });
+    }
+    return controls.get(selector);
+  };
+  let requests = [];
+  let localWorkspaceAvailable = false;
+  const context = vm.createContext({
+    document: { querySelector: element, body: element('body') }, isStandaloneBrowser: () => true,
+    window: { HexiGridGoogle: { native: true, available: () => true }, HexiGridPreferences: { getItem: () => 'yes' } },
+    api: async (path, options) => {
+      requests.push([path, options]);
+      if (path === '/api/auth/status') return { googleWorkspace: true, configured: true, authenticated: false, localWorkspaceAvailable };
+      assert.equal(path, '/api/auth/workspace');
+      assert.equal(options.method, 'POST');
+      assert.deepEqual(JSON.parse(options.body), { local: true });
+      return { googleWorkspace: false, configured: false, authenticated: false };
+    },
+  });
+  vm.runInContext(await readFile(new URL('../public/auth-ui.js', import.meta.url), 'utf8'), context);
+  await context.window.checkWorkspaceAuth();
+  const switchMode = element('#authSwitch');
+  assert.equal(switchMode.classList.contains('hidden'), false);
+  assert.equal(switchMode.textContent, 'Create a local workspace');
+  await listeners.get('#authSwitch:click')();
+  assert.equal(element('#authForm').classList.contains('hidden'), false);
+  assert.equal(element('#authTitle').textContent, 'Create your local passcode');
+  assert.deepEqual(requests.map(([path]) => path), ['/api/auth/status', '/api/auth/workspace']);
+
+  localWorkspaceAvailable = true;
+  requests = [];
+  await context.window.checkWorkspaceAuth();
+  assert.equal(switchMode.textContent, 'Open local workspace');
+  assert.equal(requests.length, 1);
+});
+
 test('Google-only sign-in feedback remains outside the hidden passcode form', async () => {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   const formStart = html.indexOf('<form id="authForm">');
@@ -93,6 +136,7 @@ test('workspace boot and reconnect wait for Google restoration before prompting 
   const restoring = new Promise(resolve => { startedRestoring = resolve; });
   const restoration = new Promise(resolve => { completeRestoration = resolve; });
   const state = { data: null };
+  const root = { dataset: { theme: 'aurora-dark' } };
   const connectivity = {
     status: 'online',
     markOnline() { this.status = 'online'; },
@@ -100,23 +144,30 @@ test('workspace boot and reconnect wait for Google restoration before prompting 
     markVerifying() { this.status = 'verifying'; }
   };
   const context = vm.createContext({
-    state, document: { querySelector: element, body: element('body') }, $: element,
+    state, document: { querySelector: element, body: element('body'), documentElement: root }, $: element,
+    $$: () => [], syncNeuralMapTheme() {},
     memoryLearningResumePending: true, isStandaloneBrowser: () => false,
     api: async path => {
       if (!online) throw new Error('Host unavailable');
       if (path === '/api/auth/status') return { configured: true, googleLinked: true, localPasscode: false, authenticated };
       bootstrapReads++;
       if (!authenticated) throw Object.assign(new Error('Sign in'), { status: 401, body: { authRequired: true } });
-      return { rooms: [], settings: { setupAcknowledged: true } };
+      return { rooms: [], settings: { setupAcknowledged: true, auth: { googleLinked: true }, workspaceTheme: 'parchment' } };
     },
     activeRoom: () => true, renderAll() { rendered++; }, viewFromHash() {}, showView() {}, notify() {},
     startIncomingVoiceCallMonitor() {}, loadNetwork() {}, startRoomEvents() {}, connectDesktopWorkbench() {},
-    window: { location: {}, HexiGridConnectivity: connectivity, HexiGridGoogle: {}, restoreHexiGridGoogle() {
+    window: { location: {}, HexiGridConnectivity: connectivity, HexiGridGoogle: {}, HexiGridPreferences: {
+      getItem: () => 'cached-device-theme', resolveTheme: value => value || 'aurora-dark',
+      setItem: () => assert.fail('Google workspace theme must stay account scoped'),
+    }, restoreHexiGridGoogle() {
       startedRestoring();
       return restoration;
     } }
   });
-  vm.runInContext(auth + '\n' + app.slice(app.indexOf('async function refreshWorkspace()'), app.indexOf('document.addEventListener("click", async')), context);
+  const theme = app.slice(app.indexOf('function workspaceUsesGoogleAccount()'), app.indexOf('async function chooseWorkspaceTheme('));
+  context.getComputedStyle = () => ({ getPropertyValue: () => '' });
+  context.document.querySelector = selector => selector.startsWith('meta') ? null : element(selector);
+  vm.runInContext(auth + '\n' + theme + '\n' + app.slice(app.indexOf('async function refreshWorkspace()'), app.indexOf('document.addEventListener("click", async')), context);
   assert.equal(await context.refreshWorkspace(), false);
   assert.equal(connectivity.status, 'offline');
 
@@ -126,11 +177,13 @@ test('workspace boot and reconnect wait for Google restoration before prompting 
   assert.equal(connectivity.status, 'verifying');
   assert.equal(element('#authGate').classList.contains('hidden'), true);
   assert.equal(bootstrapReads, 0);
+  assert.equal(root.dataset.theme, 'aurora-dark');
   authenticated = true;
   completeRestoration({ email: 'owner@example.test' });
   assert.equal(await reconnect, true);
   assert.equal(connectivity.status, 'online');
   assert.equal(rendered, 1);
+  assert.equal(root.dataset.theme, 'parchment');
 
   authenticated = false;
   context.window.restoreHexiGridGoogle = async () => null;
@@ -139,6 +192,7 @@ test('workspace boot and reconnect wait for Google restoration before prompting 
   assert.equal(element('#authGate').classList.contains('hidden'), false);
   assert.equal(element('#authForm').classList.contains('hidden'), true);
   assert.equal(rendered, 1);
+  assert.equal(root.dataset.theme, 'aurora-dark');
 });
 
 test('auth gate owns focus and composes an inert scope until it is dismissed', async () => {

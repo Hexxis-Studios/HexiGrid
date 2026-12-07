@@ -73,7 +73,7 @@ test('a toast-accepted call exposes the persistent dock and audio recovery actio
   window.HexiGridIncomingVoiceCall.update({
     request: async () => ({}),
     bridge: { enabled: true, linkId: 'link-qa' },
-    voiceCall: { id: 'call-qa', linkId: 'link-qa', direction: 'agent-to-owner', status: 'active', acceptedVia: 'windows-toast', callerName: 'ExampleAgent QA', answeredAt: new Date().toISOString() },
+    voiceCall: { id: 'call-qa', linkId: 'link-qa', direction: 'agent-to-owner', status: 'active', acceptedVia: 'windows-toast', callerName: 'Serenity QA', answeredAt: new Date().toISOString() },
     media: media.state()
   });
   await new Promise((resolve) => setImmediate(resolve));
@@ -82,7 +82,7 @@ test('a toast-accepted call exposes the persistent dock and audio recovery actio
   const dialog = body.querySelector('#incomingVoiceCall');
   assert.ok(dock);
   assert.equal(dock.hidden, false);
-  assert.equal(dock.querySelector('.incoming-call-dock__identity').children[0].textContent, 'ExampleAgent QA');
+  assert.equal(dock.querySelector('.incoming-call-dock__identity').children[0].textContent, 'Serenity QA');
   assert.equal(dock.querySelector('.incoming-call-dock__audio').hidden, false);
   assert.equal(dialog.open, false);
   assert.ok(dock.querySelector('.incoming-call-dock__end'));
@@ -96,14 +96,14 @@ test('an owner-started call shows a calling dock and never opens the incoming-ca
   const navigator = { permissions: { query: async () => ({ state: 'granted' }) } };
   vm.runInNewContext(source, { document, window, navigator, Date, String, Number, Math, console, setTimeout, clearTimeout });
   window.HexiGridIncomingVoiceCall.update({
-    request: async () => ({}), bridge: { enabled: true, linkId: 'exampleagent-link' },
-    voiceCall: { id: 'owner-call', linkId: 'exampleagent-link', direction: 'owner-to-agent', status: 'offered', callerName: 'ExampleAgent', offeredAt: new Date().toISOString() },
+    request: async () => ({}), bridge: { enabled: true, linkId: 'serenity-link' },
+    voiceCall: { id: 'owner-call', linkId: 'serenity-link', direction: 'owner-to-agent', status: 'offered', callerName: 'Serenity', offeredAt: new Date().toISOString() },
     media: media.state()
   });
   const dock = body.querySelector('.incoming-call-dock');
   assert.ok(dock);
   assert.equal(dock.hidden, false);
-  assert.equal(dock.querySelector('.incoming-call-dock__identity').children[0].textContent, 'ExampleAgent');
+  assert.equal(dock.querySelector('.incoming-call-dock__identity').children[0].textContent, 'Serenity');
   assert.match(dock.querySelector('.incoming-call-dock__identity').children[1].textContent, /waiting for your agent to answer/);
   assert.equal(body.querySelector('#incomingVoiceCall').open, false);
   assert.equal(window.HexiGridIncomingVoiceCall.hasLiveCall(), true);
@@ -129,7 +129,7 @@ test('multi-agent call controls show the selected agent and switch to an answere
     HexiGridDesktopMedia: media,
     HexiGridLiveCall: {
       agentForLink: linkId => agents.get(linkId),
-      nameForLink: linkId => ({ 'agent-a': 'ExampleAgent', 'agent-b': 'Luna' })[linkId],
+      nameForLink: linkId => ({ 'agent-a': 'Serenity', 'agent-b': 'Luna' })[linkId],
       setStatus() {}
     },
     setInterval: () => 1, clearInterval() {}, addEventListener() {}
@@ -163,7 +163,7 @@ test('multi-agent call controls show the selected agent and switch to an answere
 
   let panel = body.querySelector('.hexi-call-participants');
   assert.ok(panel);
-  assert.match(panel.children[0].children[1].textContent, /ExampleAgent · Talking/);
+  assert.match(panel.children[0].children[1].textContent, /Serenity · Talking/);
   assert.equal(panel.children[0].children[2].textContent, 'Selected');
   assert.equal(panel.children[0].children[2].disabled, true);
   assert.match(panel.children[1].children[1].textContent, /Luna · On hold/);
@@ -177,7 +177,7 @@ test('multi-agent call controls show the selected agent and switch to an answere
   assert.deepEqual(calls, [{ path: '/api/desktop-bridge/voice-call/select', body: { linkId: 'agent-b', approved: true } }]);
   assert.deepEqual(events, ['microphone:muted', 'speaker:muted', 'request:select', 'audio:prepared', 'audio:active', 'microphone:live', 'speaker:live']);
   panel = body.querySelector('.hexi-call-participants');
-  assert.match(panel.children[0].children[1].textContent, /ExampleAgent · On hold/);
+  assert.match(panel.children[0].children[1].textContent, /Serenity · On hold/);
   assert.equal(panel.children[0].children[2].disabled, false);
   assert.match(panel.children[1].children[1].textContent, /Luna · Talking/);
   assert.equal(panel.children[1].children[2].textContent, 'Selected');
@@ -196,7 +196,7 @@ test('only the selected call participant mounts an animated portrait; held parti
     HexiGridDesktopMedia: { state: () => ({ microphone: true, speaker: true, camera: false }) },
     HexiGridLiveCall: {
       agentForLink: linkId => agents.get(linkId),
-      nameForLink: linkId => ({ 'agent-a': 'ExampleAgent', 'agent-b': 'Luna' })[linkId]
+      nameForLink: linkId => ({ 'agent-a': 'Serenity', 'agent-b': 'Luna' })[linkId]
     },
     HexiGridAvatarMarkup: (agent, className) => `<img class="${className}" src="${agent.avatarImage}">`,
     HexiGridPortraitAvatar: { mount: (container, avatar, options) => {
@@ -220,15 +220,15 @@ test('only the selected call participant mounts an animated portrait; held parti
   let panel = body.querySelector('.hexi-call-participants');
   assert.match(panel.children[0].children[0].innerHTML, /src="data:image\/png;base64,a"/);
   assert.match(panel.children[1].children[0].innerHTML, /src="data:image\/png;base64,b"/);
-  assert.deepEqual(mounted.map(({ avatar, label }) => ({ avatar, label })), [{ avatar: { idle: 'a-idle' }, label: 'ExampleAgent animated portrait' }]);
+  assert.deepEqual(mounted.map(({ avatar, label }) => ({ avatar, label })), [{ avatar: { idle: 'a-idle' }, label: 'Serenity animated portrait' }]);
   assert.match(mounted[0].image, /data:image\/png;base64,a/);
 
   window.HexiGridIncomingVoiceCall.update({ bridge: bridge('agent-b'), voiceCall: call('agent-b', 'agent-a') });
   panel = body.querySelector('.hexi-call-participants');
-  assert.equal(stopped[0], 'ExampleAgent animated portrait');
-  assert.deepEqual(mounted.map(item => item.label), ['ExampleAgent animated portrait', 'Luna animated portrait']);
+  assert.equal(stopped[0], 'Serenity animated portrait');
+  assert.deepEqual(mounted.map(item => item.label), ['Serenity animated portrait', 'Luna animated portrait']);
   assert.match(panel.children[0].children[1].textContent, /Luna · Talking/);
-  assert.match(panel.children[1].children[1].textContent, /ExampleAgent · On hold/);
+  assert.match(panel.children[1].children[1].textContent, /Serenity · On hold/);
 });
 
 test('call avatar uses exact linked profile, permits 2D/3D switching and clears visuals on end', async () => {

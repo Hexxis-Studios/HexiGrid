@@ -4,15 +4,45 @@ This package uses HexiGrid's shared interface with Android-native storage, netwo
 
 ## Build locally
 
-Install Node.js, Android SDK and a compatible JDK. In this directory, run `npm ci`, then `npm run sync`. In `android`, run `gradlew assembleDebug` on Windows (or `./gradlew assembleDebug` elsewhere). The debug APK is generated at `android/app/build/outputs/apk/debug/app-debug.apk`. Android's debug signing is for development, not release distribution.
+Install Node.js, Android SDK and a compatible JDK. Run `npm ci` in the repository root for the shared build tools, then run `npm ci` and `npm run sync` in this directory. In `android`, run `gradlew assembleDebug` on Windows (or `./gradlew assembleDebug` elsewhere). The debug APK is generated at `android/app/build/outputs/apk/debug/app-debug.apk`. Android's debug signing is for development.
 
-For disposable on-device testing without touching the installed app's data, build `:app:assembleQa` instead. The `HexiGrid QA` package has the separate application ID `app.hexigrid.mobile.qa` and its own encrypted workspace. It is a developer fixture and must not be distributed as the user APK.
+The physical QA phone uses `:app:assembleQaIsolated` and application ID `app.hexigrid.mobile.qa.isolated`. Update that same package with `adb install -r` so the encrypted QA workspace is preserved.
 
 The sync script copies tracked files from the shared `public` directory and selects its standalone runtime. App data uses that runtime's encrypted browser vault; Android automatic backup is disabled. Existing desktop workspaces are separate.
 
+### Prepare a signed release APK
+
+The release application ID is `app.hexigrid.mobile`. After the [phone acceptance gates](../docs/ANDROID-ALPHA-CHECKLIST.md#remaining-phone-gates) pass, run `npm run sync` from this directory. For a Google-enabled release, register the release certificate and add the configuration described below first. Then run the following in `android`, setting the next version code, display version and release certificate's 40-character SHA-1 fingerprint.
+
+```powershell
+.\gradlew.bat :app:lintRelease :app:assembleRelease '-PhexigridAndroidVersionCode=2' '-PhexigridAndroidVersionName=1.0.1' "-PhexigridGoogleSigningSha1=$releaseCertificateSha1"
+```
+
+The unsigned APK is under `android/app/build/outputs/apk/release/`. Use Android SDK Build Tools to align it before signing and sign it with the owner’s release keystore. Keep the keystore outside the checkout and enter its password at the signer prompt. Reuse the same signing identity for upgrades and increase the version code. [Android app signing](https://developer.android.com/studio/publish/app-signing) · [Android APK signer](https://developer.android.com/tools/apksigner)
+
+From the `mobile-android` directory, run the audit against the signed APK. Set `$signedApk` to its path and `$releaseCertificateSha256` to the 64-character SHA-256 fingerprint of the trusted release certificate, without separators.
+
+```powershell
+.\verify-release-apk.ps1 -Apk $signedApk -SignerSha256 $releaseCertificateSha256 -VersionCode 2
+```
+
+The audit checks package identity, version, signature, launchability, backup policy, ZIP alignment, and required standalone assets. For packaged 64-bit native libraries it also checks each ELF load segment for 16 KiB alignment. Install the Android NDK or pass `-Objdump` with the path to its `llvm-objdump.exe`. [Android page-size checks](https://developer.android.com/guide/practices/page-sizes) Then verify fresh install and an in-place upgrade with an encrypted workspace on a release test device. Observe the launcher icon, splash screen, and restored workspace.
+
+### Google sign-in in Android builds
+
+The Android build uses Credential Manager for Google identity and requests the Drive app-data scope separately when the user enables sync or uses Drive backup. Register the exact Android application ID and signing certificate SHA-1 with the existing `hexigrid` Firebase project. For the current phone QA install, the package ID is `app.hexigrid.mobile.qa.isolated`. For the release build, use `app.hexigrid.mobile` and the release signing certificate.
+
+Place the project-generated `google-services.json` under `android/app/src/qaIsolated/` for the phone QA install or `android/app/src/release/` for release. Keep the configuration and signing material out of Git. From `android`, check the selected variant with the SHA-1 of the certificate used to sign that package. Use `:app:processReleaseGoogleServices` for release.
+
+```powershell
+.\gradlew.bat :app:processQaIsolatedGoogleServices "-PhexigridGoogleSigningSha1=$signingCertificateSha1"
+```
+
+This checks the selected Firebase project, application ID, web OAuth client, and exact signing certificate. A build without Firebase configuration still opens its local passcode workspace. Google Drive remains separately authorized. [Variant-specific Firebase configuration](https://firebase.google.com/docs/android/google-services-plugin-and-file) · [Firebase Android Google sign-in](https://firebase.google.com/docs/auth/android/google-signin) · [Android Drive authorization](https://developer.android.com/identity/authorization)
+
 Encrypted backup export opens Android's file picker to choose a destination. Restore opens the native file picker, reads only the one selected JSON document (up to 32 MB), checks that it is a HexiGrid encrypted backup, and then uses the existing passphrase and replace confirmations. Provider keys remain excluded from backups. The picker and restore flow still need on-device acceptance, including interrupted writes and cancellation.
 
-The Workspace editor can open a text file selected with Android's file picker and check for outside changes before saving. The selection is temporary and must be made again after the app process restarts. Document providers differ in how they save files; an interrupted write may need recovery using the file provider. This does not grant an agent access to files or expose the rest of the phone's storage. A synthetic file was opened, edited, saved, and visually inspected in the Android emulator. Real-device and interrupted-write acceptance remain outstanding. Capacitor request logging is disabled in all builds because plugin calls can contain file contents and credentials.
+Use **Workspace → Editor → Choose a file** to open a UTF-8 text file of up to 2 MB. HexiGrid keeps the current draft if you cancel the picker or select an unreadable file. It checks for changes before writing and verifies the stored bytes afterward. If a file changed or Android cannot verify a write, use **Save a copy** to keep the draft in a new document before reloading the original. The picker grants access to the selected document for the current app session. On-device acceptance of conflict recovery and interrupted writes remains open. [Android document picker](https://developer.android.com/training/data-storage/shared/documents-files)
 
 For model discovery, text replies, and provider-generated speech, Android uses a bounded native connection to the provider selected by the user, because many providers do not permit browser-origin requests. External addresses require HTTPS. An HTTP model service on this Android device can be connected at `127.0.0.1`; cleartext connections to other devices are blocked. It does not follow redirects. Audio bytes and their content type are preserved; provider responses are size-limited. A synthetic local model service was discovered from the packaged app in an emulator and still worked after restarting the app. Real providers, cancellation, and audible speech still need device acceptance.
 

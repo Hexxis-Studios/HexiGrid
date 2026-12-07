@@ -76,3 +76,9 @@ export function normalizeContinuityPath(input) {
 export function publicSecretFindings(findings = []) {
   return findings.map((item) => ({ kind: String(item.kind || 'possible secret').slice(0, 80), path: String(item.path || '$').slice(0, 500) }));
 }
+
+export const stableContinuityJson = (value) => {
+  if (Array.isArray(value)) return `[${value.map(stableContinuityJson).join(',')}]`;
+  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableContinuityJson(value[key])}`).join(',')}}`;
+  return JSON.stringify(value);
+};

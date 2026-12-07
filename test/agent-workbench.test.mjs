@@ -39,6 +39,24 @@ function fixture() {
   return { ...context, run };
 }
 
+test('an iLands draft uses the acting profile and the existing profile edit grant', () => {
+  const { state, actor } = fixture();
+  const action = { tool: 'ilands.passport-draft', input: { role: 'Project guide', voice: 'Friendly', memories: ['The checklist is saved'] } };
+  assert.equal(workbenchTarget(action, state).grant, 'workbench-profiles-edit');
+  assert.equal(workbenchTarget(action, state).capability, 'write_workspace');
+  assert.throws(() => workbenchTarget({ ...action, input: { ...action.input, agentId: 'someone-else' } }, state), /Invalid HexiGrid tool arguments/);
+  const authorize = () => {};
+  const result = runWorkbench(state, actor, action, 'room-agent:agent-a', undefined, undefined, undefined, authorize, undefined, {
+    prepareIlandsPassport(profile, input, recheck) {
+      assert.equal(profile, actor);
+      assert.equal(input, action.input);
+      assert.equal(recheck, authorize);
+      return { status: 'awaiting_owner_review' };
+    },
+  });
+  assert.equal(result.status, 'awaiting_owner_review');
+});
+
 test('browser controls have separate grants and use the authenticated profile identity', () => {
   const { actor, state } = fixture();
   const device = '01234567-89ab-cdef-0123-456789abcdef';
@@ -70,11 +88,13 @@ test('workbench creates chats, replaces participants, and archives/restores with
   const created = await qa.run('rooms.create', { name: 'Planning', agentIds: ['agent-a', 'agent-b'] });
   assert.equal(created.name, 'Planning');
   assert.deepEqual(created.agentIds, ['agent-a', 'agent-b']);
+  assert.equal(created.ownerIncluded, true);
   assert.equal(created.archived, false);
   assert.ok(created.revision);
   const createdUpdate = await qa.run('rooms.update', { roomId: created.id, revision: created.revision,
     changes: { agentIds: ['agent-a'] } });
   assert.deepEqual(createdUpdate.agentIds, ['agent-a'], 'a newly created chat revision works for an immediate edit');
+  assert.equal(createdUpdate.ownerIncluded, true);
 
   const read = await qa.run('rooms.workspace-read', { roomId: qa.room.id });
   const updated = await qa.run('rooms.update', { roomId: qa.room.id, revision: read.revision,

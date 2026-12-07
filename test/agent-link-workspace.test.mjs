@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import JSZip from 'jszip';
 import { buildAgentWorkspaceContext, listAgentLinkWorkspace, listApprovedProjectFiles, normalizeAgentWorkspaceFiles, readAgentLinkWorkspaceFile, searchAgentLinkWorkspace, writeAgentLinkWorkspaceFile } from '../lib/agent-link-workspace.mjs';
-import { executeRoomWorkspaceAction, parseRoomWorkspaceAction, roomWorkspaceCapability, roomWorkspaceInstructions } from '../lib/room-workspace-actions.mjs';
+import { executeRoomWorkspaceAction, parseRoomWorkspaceAction, roomWorkspaceCapability, roomWorkspaceInstructions, roomWorkspacePrompt } from '../lib/room-workspace-actions.mjs';
 
 test('local chat catalog explains each workbench grant, risk, and approval path', () => {
   assert.match(roomWorkspaceInstructions, /rooms\.create\([^)]*\) \[grant=workbench-rooms; capability=write_workspace; risk=high\]/);
@@ -14,6 +14,21 @@ test('local chat catalog explains each workbench grant, risk, and approval path'
   assert.match(roomWorkspaceInstructions, /permissions\.update\([^)]*\) \[self-management=owner-enabled; capability=external_write; risk=critical\]/);
   assert.match(roomWorkspaceInstructions, /missing or inactive profile grant can trigger a chat approval/);
   assert.match(roomWorkspaceInstructions, /Approval for one action does not change standing profile grants/);
+  assert.match(roomWorkspaceInstructions, /work even if your native CLI tool list is empty/);
+  assert.match(roomWorkspaceInstructions, /entire final reply \[HEXIGRID_WORKSPACE\] followed by exactly one JSON object/);
+});
+
+test('Plan keeps the read and discovery protocol without sending write or unrelated MCP tools', () => {
+  const reviewed = { items: [{ name: 'Unrelated long MCP description', tool: 'fixture.write' }] };
+  const plan = roomWorkspacePrompt('plan', reviewed);
+  assert.match(plan, /HEXIGRID_WORKSPACE/);
+  assert.match(plan, /discover-tools/);
+  assert.match(plan, /rooms\.workspace-read\(/);
+  assert.match(plan, /"action":"read"/);
+  assert.doesNotMatch(plan, /rooms\.create|permissions\.update|fixture\.write/);
+  assert.ok(plan.length < roomWorkspacePrompt('build', reviewed).length / 2);
+  assert.match(roomWorkspacePrompt('build', reviewed), /rooms\.create/);
+  assert.equal(roomWorkspacePrompt('converse', reviewed), '');
 });
 
 let root = '';
@@ -156,6 +171,22 @@ test('a named approved file beyond the scan limit is eligible for workspace cont
   assert.match(context.text, /selected\.js:1-1/);
   assert.match(context.text, /function preferredRenderer\(\)/);
   assert.equal(context.truncated, true);
+});
+
+test('focused workspace context keeps a full path from the middle of the request and never substitutes an ungranted path', async () => {
+  const workspace = await fixture();
+  await writeFile(path.join(workspace, 'docs', 'selected.js'), 'function compareRows() { return "right"; }');
+  await writeFile(path.join(workspace, 'selected.js'), 'function compareRows() { return "different file"; }');
+  const scope = ['selected.js', 'docs/selected.js'];
+  const filler = 'Please keep the response brief and to the point. '.repeat(6);
+  const query = filler + 'Explain `compareRows()` in `docs/selected.js`. ' + filler;
+  const selected = await buildAgentWorkspaceContext(workspace, scope, query, { namedFilesOnly: true });
+  assert.deepEqual(selected.citations, ['/docs/selected.js:1-1']);
+  assert.match(selected.text, /compareRows/);
+  assert.equal((await buildAgentWorkspaceContext(workspace, ['selected.js'], query, { namedFilesOnly: true })).text, '');
+  assert.equal((await buildAgentWorkspaceContext(workspace, scope, 'Compare `array.find()` with `array.findLast()`.', { namedFilesOnly: true })).text, '');
+  const general = await buildAgentWorkspaceContext(workspace, scope, query);
+  assert.equal(general.citations[0], '/docs/selected.js:1-1');
 });
 
 test('an approved chat read expands a cited line range without sending the rest of the file', async () => {

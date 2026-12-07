@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +41,75 @@ test('Windows uninstall removes only its own sign-in entry and preserves it duri
   assert.match(cleanup[0], /\$\{APP_EXECUTABLE_FILENAME\}.*--background/);
   assert.match(cleanup[0], /DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "\$\{APP_ID\}"/);
   assert.match(cleanup[0], /DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run" "\$\{APP_ID\}"/);
+});
+
+test('Windows Setup checks the exact installation before replacing or removing files', async () => {
+  const source = await read('scripts/nsis/installer.nsh');
+  const check = source.match(/!macro customCheckAppRunning\r?\n[\s\S]*?!macroend/)?.[0];
+  assert.ok(check);
+  assert.match(check, /CreateFileW\(w "\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}", i 0x40000000, i 7, p 0, i 3,/);
+  assert.match(check, /SetErrorLevel 1\s+Quit/);
+  assert.match(check, /CloseHandle/);
+  assert.doesNotMatch(check, /KillProcess|taskkill|TerminateProcess/i);
+});
+
+test('compiled Setup guard ignores a same-name process elsewhere and rejects the busy target', {
+  skip: process.platform !== 'win32' || !process.env.HEXIGRID_NSIS_QA_COMPILER,
+  timeout: 20_000
+}, async t => {
+  const run = promisify(execFile);
+  const temp = await realpath(os.tmpdir());
+  const fixture = await mkdtemp(path.join(temp, 'hexigrid-nsis-guard-'));
+  assert.equal(path.dirname(await realpath(fixture)), temp);
+  const children = [];
+  t.after(async () => {
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, 'close');
+      child.kill();
+      await closed;
+    }
+    await rm(fixture, { recursive: true, force: true });
+  });
+  const compile = async (name, program) => {
+    const source = path.join(fixture, `${name}.nsi`);
+    await writeFile(source, program);
+    await run(process.env.HEXIGRID_NSIS_QA_COMPILER, ['/V2', source], { windowsHide: true });
+  };
+  const selected = path.join(fixture, 'selected copy');
+  const unrelated = path.join(fixture, 'other copy');
+  await Promise.all([mkdir(selected), mkdir(unrelated)]);
+  const target = path.join(selected, 'HexiGrid.exe');
+  const other = path.join(unrelated, 'HexiGrid.exe');
+  const setup = path.join(fixture, 'Check.exe');
+  const check = (await read('scripts/nsis/installer.nsh')).match(/!macro customCheckAppRunning\r?\n[\s\S]*?!macroend/)[0];
+  const header = 'Name "HexiGrid installer fixture"\nRequestExecutionLevel user\nSilentInstall silent\n';
+  await compile('child', `${header}OutFile "${target}"\nSection\nFileOpen $0 "$EXEDIR\\ready" w\nFileClose $0\nSleep 15000\nSectionEnd\n`);
+  await compile('probe', `${header}OutFile "${setup}"\n!include LogicLib.nsh\n!define APP_EXECUTABLE_FILENAME "HexiGrid.exe"\n${check}\nSection\nStrCpy $INSTDIR "${selected}"\n!insertmacro customCheckAppRunning\nSectionEnd\n`);
+  await copyFile(target, other);
+  const launch = async executable => {
+    const child = spawn(executable, [], { windowsHide: true, stdio: 'ignore' });
+    children.push(child);
+    await once(child, 'spawn');
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if (await readFile(path.join(path.dirname(executable), 'ready')).catch(error => { if (error.code !== 'ENOENT') throw error; })) return child;
+      await delay(20);
+    }
+    assert.fail('The disposable app did not reach its ready marker.');
+  };
+  const otherProcess = await launch(other);
+  t.diagnostic(`Disposable unrelated app PID ${otherProcess.pid}, fixture ${fixture}`);
+  await run(setup, [], { windowsHide: true });
+  assert.equal(otherProcess.exitCode, null);
+  const targetProcess = await launch(target);
+  t.diagnostic(`Disposable target app PID ${targetProcess.pid}`);
+  await assert.rejects(run(setup, [], { windowsHide: true }), error => error.code === 1);
+  assert.equal(targetProcess.exitCode, null);
+  assert.equal(otherProcess.exitCode, null);
+  const stopped = once(targetProcess, 'close');
+  targetProcess.kill();
+  await stopped;
+  await run(setup, [], { windowsHide: true });
+  assert.equal(otherProcess.exitCode, null);
 });
 
 test('Windows startup cleanup identity and command match the packaged app and notification shortcut', async () => {

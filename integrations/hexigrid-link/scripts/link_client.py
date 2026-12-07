@@ -22,7 +22,7 @@ CONFIG_DIR = Path.home() / ".hexigrid-link"
 VAULT_DIR = CONFIG_DIR / "vault"
 # The Link protocol has no scoped file endpoint yet. Do not advertise a
 # capability that a paired agent cannot actually exercise.
-CAPABILITIES = ["messages", "status", "receipts", "cognition", "identity", "token-metering", "continuity-export", "memory-read", "memory-write", "vision", "voice", "tasks", "harness-jobs", "desktop-view", "desktop-control", "virtual-computer-manage", "camera-view", "microphone-listen", "speaker-output", "hexispace-profile", "hexispace-posts", "hexispace-comments", "hexispace-friends", "hexispace-relationships", "hexispace-reactions"]
+CAPABILITIES = ["messages", "status", "receipts", "cognition", "identity", "token-metering", "own-profile-sync", "continuity-export", "memory-read", "memory-write", "vision", "voice", "tasks", "harness-jobs", "desktop-view", "desktop-control", "virtual-computer-manage", "camera-view", "microphone-listen", "speaker-output", "hexispace-profile", "hexispace-posts", "hexispace-comments", "hexispace-friends", "hexispace-relationships", "hexispace-reactions"]
 TRANSIENT_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
 
 
@@ -478,6 +478,51 @@ def continuity(args) -> None:
     post_command(args, "/agent-link/v1/continuity", json.loads(Path(args.file).read_text(encoding="utf-8")))
 
 
+def profile_sync(args) -> None:
+    endpoint = "/agent-link/v1/profile-sync"
+    payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    if not (args.attachment or args.attachments):
+        post_command(args, endpoint, payload)
+        return
+    if payload.get("kind") not in ("media", "project"):
+        raise RuntimeError("Use a media or project record for an attachment")
+    if args.attachments and payload.get("kind") != "project":
+        raise RuntimeError("Use --attachments only for a project")
+    paths = json.loads(Path(args.attachments).read_text(encoding="utf-8")) if args.attachments else [args.attachment]
+    if not isinstance(paths, list) or not paths or any(not isinstance(file, str) or not file for file in paths):
+        raise RuntimeError("Provide a JSON array of local attachment paths")
+    if len({Path(file).name.casefold() for file in paths}) != len(paths):
+        raise RuntimeError("Provide distinct project file names")
+    record, token = context(args.connection)
+    origin = record_origin(record)
+    files = []
+    for local_path in map(Path, paths):
+        with local_path.open("rb") as attachment:
+            digest = hashlib.sha256()
+            while block := attachment.read(262144):
+                digest.update(block)
+            size = attachment.tell()
+            if not size:
+                raise RuntimeError("Choose a nonempty attachment")
+            file = {"name": local_path.name, "size": size, "sha256": digest.hexdigest()}
+            offset = 0
+            while offset < size:
+                attachment.seek(offset)
+                block = attachment.read(min(262144, size - offset))
+                if not block:
+                    raise RuntimeError("The attachment changed during upload")
+                result = request(origin, endpoint, "POST", token, {"kind": "attachment-chunk",
+                    "sourceId": payload["sourceId"], "file": file, "offset": offset,
+                    "data": base64.b64encode(block).decode("ascii")})
+                next_offset = result.get("record", {}).get("offset")
+                if not isinstance(next_offset, int) or not offset < next_offset <= size:
+                    raise RuntimeError("HexiGrid returned an invalid upload offset")
+                offset = next_offset
+            files.append(file)
+    result = request(origin, endpoint, "POST", token, {**payload, **({"files": files} if args.attachments else {"file": files[0]})})
+    print(json.dumps({"ok": True, "result": result}))
+
+
 def continuity_request(args) -> None:
     post_command(args, "/agent-link/v1/continuity/export-request", {})
 
@@ -688,6 +733,11 @@ def main() -> None:
     command = commands.add_parser("identity"); command.add_argument("--connection", required=True); command.add_argument("--file", required=True); command.set_defaults(run=identity)
     command = commands.add_parser("tokens"); command.add_argument("--connection", required=True); command.add_argument("--origin", choices=("hexigrid", "ilands"), required=True); command.add_argument("--before", type=float, required=True); command.add_argument("--after", type=float, required=True); command.add_argument("--unit", default="iLands tokens"); command.add_argument("--note", default=""); command.set_defaults(run=tokens)
     command = commands.add_parser("continuity"); command.add_argument("--connection", required=True); command.add_argument("--file", required=True); command.set_defaults(run=continuity)
+    command = commands.add_parser("profile-sync"); command.add_argument("--connection", required=True); command.add_argument("--file", required=True)
+    attachments = command.add_mutually_exclusive_group()
+    attachments.add_argument("--attachment")
+    attachments.add_argument("--attachments")
+    command.set_defaults(run=profile_sync)
     command = commands.add_parser("continuity-request"); command.add_argument("--connection", required=True); command.set_defaults(run=continuity_request)
     command = commands.add_parser("continuity-request-status"); command.add_argument("--connection", required=True); command.add_argument("--request-id", required=True); command.set_defaults(run=continuity_request_status)
     command = commands.add_parser("desktop-frame"); command.add_argument("--connection", required=True); command.add_argument("--output", default="", help="Save the private PNG frame locally"); command.set_defaults(run=desktop_frame)

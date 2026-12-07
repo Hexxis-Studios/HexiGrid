@@ -2,7 +2,7 @@
   const pathPattern = '[a-z0-9][a-z0-9_-]{0,79}(?:/[a-z0-9][a-z0-9_-]{0,79}){0,11}';
   const reference = new RegExp(`^\\[\\[dimension:(${pathPattern})\\]\\]\\r?$`, 'gm');
   const draftBlock = new RegExp('^```dimension (' + pathPattern + ')\\r?\\n([\\s\\S]+?)\\r?\\n```[ \\t]*$', 'gm');
-  const codeFile = /\.(html|css|m?js|json|txt|md|glsl)$/i;
+  const codeFile = /\.(html?|css|m?js|json|txt|md|glsl)$/i;
   const name = path => path.split('/').at(-1).replace(/[-_]+/g, ' ');
   const roomLayout = document.querySelector('#view-room .room-layout');
   const liveView = () => document.querySelector('#view-live');
@@ -19,6 +19,7 @@
       <button type="button" data-dimension-action="code" class="ghost-button" title="Code" aria-label="Code"><span aria-hidden="true">&lt;/&gt;</span></button>
       <button type="button" data-dimension-action="refresh" class="ghost-button" title="Reload Dimension" aria-label="Reload Dimension"><span aria-hidden="true" data-icon="refresh"></span></button>
       <button type="button" data-dimension-action="library" class="ghost-button" title="Open in Dimensions" aria-label="Open in Dimensions"><span aria-hidden="true" data-icon="layers"></span></button>
+      <button type="button" data-dimension-action="copy-for-chat" class="ghost-button" hidden>Copy for chat</button>
       <button type="button" data-dimension-action="close" class="ghost-button" title="Close Dimension" aria-label="Close Dimension"><span aria-hidden="true" data-icon="close"></span></button>
     </div>
   </header>
@@ -28,11 +29,14 @@
   const status = panel.querySelector('[data-dimension-status]');
   let selected = '';
   let mode = 'preview';
+  let sourceFile = '';
+  let librarySelection;
   let frame = null;
+  let frameStorageKey = '';
+  let storagePort = null;
   let generation = 0;
   let restoreTrigger = null;
   let displayedRoom = '';
-  const locations = new Map();
   const request = (operation, project, file) => api(`/api/dimensions/${operation}?${new URLSearchParams({
     project, ...(file ? { file } : {})
   })}`, operation === 'preview' ? { method: 'POST', body: '{}' } : undefined);
@@ -42,15 +46,26 @@
     status.hidden = !text;
   }
 
-  function close(restoreFocus = false) {
-    generation += 1;
+  function resetPreview() {
+    storagePort?.close();
+    storagePort = null;
+    frameStorageKey = '';
+    frame?.remove();
     frame = null;
+  }
+
+  function close(restoreFocus = false) {
+    const inLibrary = panel.parentElement === library;
+    if (restoreFocus && inLibrary) librarySelection = undefined;
+    generation += 1;
+    resetPreview();
     output.replaceChildren();
     panel.hidden = true;
     panel.remove();
     roomLayout.classList.remove('dimension-open');
     liveView()?.classList.remove('dimension-open');
     library.classList.remove('dimension-open');
+    if (inLibrary) syncLibrarySelection();
     if (restoreFocus) restoreTrigger?.()?.focus();
     restoreTrigger = null;
   }
@@ -68,12 +83,13 @@
     try {
       if (mode === 'preview') {
         if (!frame) {
-          const { url } = await request('preview', project);
+          const { url, storageKey } = await request('preview', project);
           if (run !== generation) return;
           frame = document.createElement('iframe');
           frame.title = `Preview of ${name(project)}`;
           frame.setAttribute('sandbox', 'allow-scripts');
           frame.referrerPolicy = 'no-referrer';
+          frameStorageKey = storageKey || '';
           frame.src = url;
         }
         for (const child of output.children) child.hidden = child !== frame;
@@ -82,7 +98,7 @@
       } else {
         const { entries } = await request('list', project);
         if (run !== generation) return;
-        const previousFile = existingCode?.querySelector('select')?.value;
+        const previousFile = existingCode?.querySelector('select')?.value || sourceFile;
         existingCode?.remove();
         const files = document.createElement('select');
         files.setAttribute('aria-label', 'Source file');
@@ -122,7 +138,7 @@
               return;
             }
             const result = await request('source', project, file);
-            if (run === generation && read === nonce) { code.textContent = result.text; message(); }
+            if (run === generation && read === nonce) { sourceFile = file; code.textContent = result.text; message(); }
           } catch (error) { if (run === generation && read === nonce) message(error.message); }
         }
         files.addEventListener('change', () => void load());
@@ -134,46 +150,97 @@
     }
   }
 
-  function open(project, host, button, replacement) {
+  const currentSelection = () => ({ project: selected, mode, file: sourceFile });
+  const isLibraryBranch = project => librarySelection?.project === project || librarySelection?.project.startsWith(`${project}/`);
+
+  function syncLibrarySelection() {
+    for (const branch of tree.querySelectorAll('[data-dimension-folder]')) {
+      if (isLibraryBranch(branch.dataset.dimensionFolder)) branch.open = true;
+    }
+    for (const button of tree.querySelectorAll('[data-dimension-library-project]')) {
+      if (panel.parentElement === library && selected === button.dataset.dimensionLibraryProject) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+    }
+  }
+
+  function open(project, host, button, replacement, selection) {
     if (!host) return;
     close();
     selected = project;
-    mode = 'preview';
-    restoreTrigger = () => button?.isConnected ? button : replacement?.();
+    mode = selection?.mode || 'preview';
+    sourceFile = selection?.file || '';
+    restoreTrigger = () => button?.isConnected ? button : replacement?.() || (host === library
+      ? tree.querySelector(`[data-dimension-library-project="${CSS.escape(project)}"]`) || library.querySelector('h2') : null);
     displayedRoom = host === roomLayout ? document.querySelector('#messageList').dataset.roomId : '';
-    locations.set(host, project);
     panel.querySelector('[data-dimension-action="library"]').hidden = host === library;
-    panel.querySelector('[data-dimension-title]').textContent = name(project);
-    panel.querySelector('[data-dimension-path]').textContent = project.split('/').slice(0,-1).map(name).join(' / ');
+    panel.querySelector('[data-dimension-action="copy-for-chat"]').hidden = !project.startsWith('linked-agent-projects/');
+    const branch = value => tree.querySelector(`[data-dimension-folder="${CSS.escape(value)}"] > summary`)?.textContent || name(value);
+    const parts = project.split('/');
+    panel.querySelector('[data-dimension-title]').textContent = branch(project);
+    panel.querySelector('[data-dimension-path]').textContent = parts.slice(0, -1).map((_, index) => branch(parts.slice(0, index + 1).join('/'))).join(' / ');
     host.classList.add('dimension-open');
     if (host === roomLayout) window.HexiGridEmbeddedBrowser?.showArtifact();
     if (host.id === 'view-live') {
       host.querySelector('.page-intro').after(panel);
       panel.scrollIntoView({ block: 'nearest' });
     } else host.append(panel);
+    if (host === library) {
+      librarySelection = currentSelection();
+      syncLibrarySelection();
+    }
     panel.hidden = false;
-    panel.querySelector('[data-dimension-action="preview"]').focus({ preventScroll: true });
+    panel.querySelector(`[data-dimension-action="${mode}"]`).focus({ preventScroll: true });
     void render();
   }
 
-  async function populate(container, project = '') {
+  async function populate(container, project = '', expanded = new Set()) {
+    if (container === tree) expanded = new Set([...tree.querySelectorAll('details[open][data-dimension-folder]')]
+      .map(branch => branch.dataset.dimensionFolder));
     container.replaceChildren();
     const feedback = document.createElement('p');
     feedback.className = 'microcopy';
     feedback.textContent = 'Loading Dimensions…';
     container.append(feedback);
     try {
-      const { entries } = await request('list', project);
+      const { entries, project: synced } = await request('list', project);
       if (feedback.parentNode !== container) return;
       const hasPreview = project && entries.some(item => item.name === 'index.html' && item.type !== 'directory');
       if (hasPreview) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'dimension-launch';
+        button.dataset.dimensionLibraryProject = project;
         button.textContent = 'Open preview';
-        button.setAttribute('aria-label', 'Open preview of ' + name(project));
+        button.setAttribute('aria-label', 'Open preview of ' + (synced?.title || name(project)));
+        if (panel.parentElement === library && selected === project) button.setAttribute('aria-current', 'true');
         button.addEventListener('click', () => open(project, library, button));
         container.append(button);
+      }
+      if (synced) {
+        if (synced.title && panel.parentElement === library && selected === project) {
+          panel.querySelector('[data-dimension-title]').textContent = synced.title;
+          panel.querySelector('[data-dimension-path]').textContent = synced.agent || '';
+        }
+        const links = document.createElement('div');
+        links.className = 'dimension-project-links';
+        if (synced.url && /^https:\/\//i.test(synced.url)) {
+          const source = document.createElement('a');
+          source.href = synced.url;
+          source.target = '_blank';
+          source.rel = 'noopener noreferrer';
+          source.textContent = 'Open source';
+          links.append(source);
+        }
+        for (const entry of entries.filter(item => item.attachment)) {
+          const file = document.createElement('a');
+          file.href = '/api/workspace/file?' + new URLSearchParams({ path: entry.attachment, download: '1' });
+          file.textContent = entry.name;
+          file.setAttribute('aria-label', `Download ${entry.name}`);
+          file.className = 'dimension-file-download';
+          links.append(file);
+        }
+        if (links.childElementCount) container.append(links);
+        else if (!hasPreview) feedback.textContent = 'No files or source link were included.';
       }
       const folders = entries.filter(item => item.type === 'directory');
       for (const folder of folders) {
@@ -181,16 +248,18 @@
         const heading = document.createElement('summary');
         const children = document.createElement('div');
         const childProject = [project, folder.name].filter(Boolean).join('/');
-        heading.textContent = name(childProject);
+        details.dataset.dimensionFolder = childProject;
+        heading.textContent = folder.title || name(childProject);
         details.append(heading, children);
         details.addEventListener('toggle', () => {
-          if (details.open && !children.hasChildNodes()) void populate(children, childProject);
+          if (details.open && !children.hasChildNodes()) void populate(children, childProject, expanded);
         });
         container.append(details);
-        if (folders.length === 1 && !hasPreview && (!project || !project.includes('/'))) details.open = true;
+        if (expanded.has(childProject) || isLibraryBranch(childProject) ||
+          (folders.length === 1 && !hasPreview && (!project || !project.includes('/')))) details.open = true;
       }
       if (container.children.length > 1) feedback.remove();
-      else feedback.textContent = project ? 'No preview or subfolders here.' : 'Ask a connected agent to build a Dimension, then open it here.';
+      else if (!synced) feedback.textContent = project ? 'No preview or subfolders here.' : 'Ask a connected agent to build a Dimension, then open it here.';
     } catch (error) { feedback.textContent = error.message; }
   }
 
@@ -265,16 +334,25 @@
 
   panel.addEventListener('click', event => {
     const action = event.target.closest('[data-dimension-action]')?.dataset.dimensionAction;
-    if (action === 'close') { locations.delete(panel.parentElement); close(true); }
+    if (action === 'copy-for-chat' && selected) {
+      void copyPlainText(`[[dimension:${selected}]]`).then(copied => {
+        message(copied ? 'Paste on its own line in a message to the agent that made this project.' : 'Could not copy the project reference.');
+      });
+    }
+    if (action === 'close') close(true);
     if (action === 'refresh') {
-      if (mode === 'preview') { frame?.remove(); frame = null; }
+      if (mode === 'preview') resetPreview();
       void render();
     }
-    if (action === 'library') { locations.set(library, selected); showView('dimensions'); }
+    if (action === 'library') {
+      librarySelection = currentSelection();
+      showView('dimensions');
+      panel.querySelector(`[data-dimension-action="${mode}"]`).focus({ preventScroll: true });
+    }
     if ((action === 'preview' || action === 'code') && mode !== action) { mode = action; void render(); }
   });
   panel.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { locations.delete(panel.parentElement); close(true); }
+    if (event.key === 'Escape') close(true);
   });
   document.addEventListener('click', event => {
     const button = event.target.closest('[data-dimension-project]');
@@ -282,26 +360,52 @@
     const draft = event.target.closest('[data-dimension-draft]');
     if (draft) void saveDraft(draft);
   });
-  window.addEventListener('message', ({ source, origin, data }) => {
+  const workspaceLocked = () => document.querySelector('#authGate')?.classList.contains('hidden') === false;
+  window.addEventListener('message', ({ source, origin, data, ports }) => {
+    if (data?.type !== 'hexigrid:dimension-storage-connect') return;
+    const port = ports?.[0];
+    if (!port) return;
     if (!frame?.isConnected || source !== frame.contentWindow || origin !== 'null' ||
-      data?.type !== 'hexigrid:dimension-storage' || !Number.isSafeInteger(data.id) ||
-      !['load', 'save'].includes(data.operation)) return;
-    const key = `hexigrid:dimension-data:${selected}`;
-    const result = { type: 'hexigrid:dimension-storage-result', id: data.id };
-    try {
-      if (data.operation === 'save') {
-        const value = JSON.stringify(data.value);
-        if (!value || value.length > 256 * 1024) throw new Error('Dimension data exceeds the 256 KiB local limit.');
-        localStorage.setItem(key, value);
-      } else result.value = JSON.parse(localStorage.getItem(key) ?? 'null');
-    } catch (error) { result.error = error.message; }
-    source.postMessage(result, '*');
+        !frameStorageKey || data.key !== frameStorageKey || workspaceLocked()) {
+      port.close();
+      return;
+    }
+    storagePort?.close();
+    storagePort = port;
+    const project = selected;
+    const preview = frame;
+    port.onmessage = ({ data }) => {
+      if (storagePort !== port || frame !== preview || !preview.isConnected || workspaceLocked() ||
+          !Number.isSafeInteger(data?.id) || !['load', 'save'].includes(data.operation)) return;
+      const key = `hexigrid:dimension-data:${project}`;
+      const result = { type: 'hexigrid:dimension-storage-result', id: data.id };
+      try {
+        const storage = window.HexiGridStandalone?.workspaceStorage?.() ?? localStorage;
+        if (data.operation === 'save') {
+          const value = JSON.stringify(data.value);
+          if (!value || value.length > 256 * 1024) throw new Error('Dimension data exceeds the 256 KiB local limit.');
+          storage.setItem(key, value);
+        } else result.value = JSON.parse(storage.getItem(key) ?? 'null');
+      } catch (error) { result.error = error.message; }
+      port.postMessage(result);
+    };
+  });
+  window.addEventListener('hexigrid:temporary-workspace-closed', () => { librarySelection = undefined; close(); });
+  window.addEventListener('hexigrid:workspace-unlocked', () => { librarySelection = undefined; close(); });
+  let syncRefresh;
+  window.addEventListener('hexigrid:memory-changed', () => {
+    if (state.activeView !== 'dimensions') return;
+    clearTimeout(syncRefresh);
+    syncRefresh = setTimeout(() => {
+      if (state.activeView === 'dimensions') void populate(tree);
+    }, 250);
   });
   window.addEventListener('hexigrid:view-change', ({ detail }) => {
     const host = { room: roomLayout, live: liveView(), dimensions: library }[detail.view];
+    if (host !== library && panel.parentElement === library) librarySelection = currentSelection();
     if (panel.parentElement !== host) close();
     if (detail.view === 'dimensions') void populate(tree);
-    if (host === library && locations.has(host) && !panel.isConnected) open(locations.get(host), host);
+    if (host === library && librarySelection && !panel.isConnected) open(librarySelection.project, host, null, null, librarySelection);
   });
   window.HexiGridDimensions = Object.freeze({
     refreshLibrary: () => populate(tree),
@@ -313,7 +417,7 @@
     },
     openSharedProject(project) {
       if (!new RegExp(`^${pathPattern}$`).test(project)) return;
-      locations.set(library, project);
+      librarySelection = { project };
       if (state.activeView !== 'dimensions') showView('dimensions');
       else open(project, library);
       window.focus();

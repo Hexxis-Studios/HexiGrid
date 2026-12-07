@@ -1,0 +1,395 @@
+// OpenAI's public Sign in with ChatGPT protocol. This module holds no persistent credentials.
+import { scanContinuitySecrets } from './continuity-security.mjs';
+
+const issuer = 'https://auth.openai.com';
+const authEndpoint = `${issuer}/api/accounts/authorize`;
+const tokenEndpoint = `${issuer}/api/accounts/oauth/token`;
+const dynamicClient = 'dynamic_agent_client';
+export const CHATGPT_PLAN_API = 'https://api.openai.com/v1';
+export const CHATGPT_PLAN_STYLE = 'chatgpt-plan';
+export const CHATGPT_CALLBACK_PATH = '/auth/chatgpt/callback';
+export const CHATGPT_CLIENT_CONFIG = 'chatgpt-oauth-client.json';
+// https://learn.chatgpt.com/docs/pricing#token-rates, checked 2026-12-05.
+// These compare models. The OAuth workspace's own rates and limits can differ.
+const standardCredits = new Map([
+  ['gpt-6-luna', [2.5, 12.5]],
+  ['gpt-5.6-luna', [5, 30]],
+  ['gpt-6.1-terra', [25, 125]],
+  ['gpt-6-sol', [50, 250]],
+  ['gpt-6.1-sol', [50, 250]],
+  ['gpt-6.2-sol', [50, 250]],
+  ['gpt-5.6-terra', [50, 300]],
+  ['gpt-5.6-sol', [125, 750]],
+  ['gpt-6.2-astra', [200, 1000]],
+  ['gpt-6-astra', [250, 1250]]
+]);
+const clientIdPattern = /^oaiapp_[A-Za-z0-9_-]{1,180}$/;
+const workspaceReferencePattern = /^provider-chatgpt-[a-f0-9]{32}$/;
+const planNamePattern = /^[a-z][a-z0-9_-]{0,39}$/;
+const planScope = 'chatgpt.tokens.use.direct';
+const scopes = `openid profile email offline_access resource.invoke ${planScope}`;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function base64url(bytes) {
+  return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+function unbase64url(value) {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error('Invalid ChatGPT identity token.');
+  return Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/')), character => character.charCodeAt(0));
+}
+
+function randomValue() { return base64url(crypto.getRandomValues(new Uint8Array(32))); }
+
+export function registeredChatGPTClientId(config) {
+  return typeof config?.clientId === 'string' && clientIdPattern.test(config.clientId) ? config.clientId : '';
+}
+
+export function chatGPTWorkspaceReference(provider) {
+  return [provider?.id, provider?.chatGPTWorkspaceRef].find(value => typeof value === 'string' && workspaceReferencePattern.test(value)) || '';
+}
+
+export function chatGPTWorkspaceKey(provider) {
+  const key = provider?.chatGPTWorkspaceKey;
+  return typeof key === 'string' && /^[a-f0-9]{32}$/.test(key) ? key : '';
+}
+
+export function chatGPTConnectionForAuthorization(providers, session, targetId) {
+  const connections = providers.filter(provider => provider.apiStyle === CHATGPT_PLAN_STYLE);
+  const verified = session.workspaceRef;
+  const workspaceKey = chatGPTWorkspaceKey(session);
+  if (targetId) {
+    const target = connections.find(provider => provider.id === targetId);
+    if (!target) throw new Error('This ChatGPT connection was removed.');
+    const bound = chatGPTWorkspaceReference(target);
+    const boundKey = chatGPTWorkspaceKey(target);
+    if (boundKey ? boundKey !== workspaceKey : bound && bound !== verified) {
+      throw new Error('Choose the same ChatGPT account and workspace to reconnect.');
+    }
+    return target;
+  }
+  const matching = connections.filter(provider => (workspaceKey && chatGPTWorkspaceKey(provider) === workspaceKey) ||
+    (verified && chatGPTWorkspaceReference(provider) === verified));
+  if (matching.length > 1) throw new Error('Several saved connections match this workspace. Reconnect from the account card you want to use.');
+  return matching[0];
+}
+
+export async function beginChatGPTAuthorization({ callback, hostId, previous, registeredClientId }) {
+  const newRegistration = !previous && !registeredClientId;
+  const clientId = newRegistration ? dynamicClient : previous ? previous.clientId : registeredClientId;
+  if (!newRegistration && (!clientIdPattern.test(clientId || '') || (previous && !previous.subject))) {
+    throw new Error('The saved ChatGPT registration is invalid.');
+  }
+  const redirect = new URL(callback);
+  if (redirect.origin !== `http://127.0.0.1${redirect.port ? `:${redirect.port}` : ''}` || redirect.username || redirect.password ||
+      redirect.pathname !== CHATGPT_CALLBACK_PATH || redirect.search || redirect.hash) throw new Error('ChatGPT sign-in needs a local browser callback.');
+  const useInstallationId = newRegistration || Boolean(previous && previous.useInstallationId !== false);
+  if (useInstallationId && !/^urn:uuid:[a-f0-9-]{36}$/i.test(hostId)) throw new Error('ChatGPT sign-in needs this device’s installation ID.');
+  const pending = { redirect: redirect.href, state: randomValue(), nonce: randomValue(), verifier: randomValue(), expiresAt: Date.now() + 300_000, clientId, previous, useInstallationId, newRegistration };
+  const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(pending.verifier))));
+  const authorization = new URL(authEndpoint);
+  authorization.search = new URLSearchParams({ client_id: clientId,
+    ...(newRegistration ? { agent_name_hint: 'HexiGrid' } : {}),
+    ...(useInstallationId ? { ext_agent_host_id: hostId } : { prompt: 'select_account' }), response_type: 'code', scope: scopes, redirect_uri: pending.redirect,
+    resource: CHATGPT_PLAN_API, state: pending.state, nonce: pending.nonce,
+    code_challenge_method: 'S256', code_challenge: challenge });
+  return { pending, url: authorization.href };
+}
+
+async function request(fetcher, url, options = {}, timeout = 20_000) {
+  const timer = AbortSignal.timeout(timeout);
+  return fetcher(url, { ...options, redirect: 'error', credentials: 'omit', cache: 'no-store',
+    signal: options.signal ? AbortSignal.any([options.signal, timer]) : timer });
+}
+
+async function exchange(fetcher, fields) {
+  const response = await request(fetcher, tokenEndpoint, { method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+    body: new URLSearchParams({ ...fields, resource: CHATGPT_PLAN_API }).toString() });
+  const tokens = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(tokens.error === 'invalid_grant' ? 'This ChatGPT authorization expired or was revoked. Sign in again.' : `ChatGPT sign-in returned HTTP ${response.status}.`);
+  return tokens;
+}
+
+async function verifyIdentity(fetcher, token, clientId, nonce) {
+  if (typeof token !== 'string' || token.length > 30_000) throw new Error('ChatGPT did not return a valid identity token.');
+  const parts = token.split('.');
+  if (parts.length !== 3) throw new Error('Invalid ChatGPT identity token.');
+  const [header, claims] = parts.slice(0, 2).map(part => JSON.parse(decoder.decode(unbase64url(part))));
+  const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  if (header.alg !== 'RS256' || !header.kid || claims.iss !== issuer || !audience.includes(clientId) ||
+      ((audience.length > 1 || claims.azp !== undefined) && claims.azp !== clientId) ||
+      !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now() || (nonce !== undefined && claims.nonce !== nonce) ||
+      typeof claims.sub !== 'string' || !claims.sub) throw new Error('ChatGPT did not verify the selected account.');
+  const response = await request(fetcher, `${issuer}/.well-known/jwks.json`);
+  if (!response.ok) throw new Error('Could not verify the ChatGPT account signature.');
+  const jwk = (await response.json()).keys?.find(key => key.kid === header.kid && key.kty === 'RSA' && (!key.use || key.use === 'sig') && (!key.alg || key.alg === 'RS256'));
+  if (!jwk) throw new Error('Could not verify the ChatGPT account signature.');
+  const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+  if (!await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, unbase64url(parts[2]), encoder.encode(`${parts[0]}.${parts[1]}`))) {
+    throw new Error('Could not verify the ChatGPT account signature.');
+  }
+  const auth = claims['https://api.openai.com/auth'];
+  const workspaceId = auth?.chatgpt_account_id;
+  let workspaceRef = '';
+  let workspaceKey = '';
+  if (typeof workspaceId === 'string' && workspaceId.trim() === workspaceId && workspaceId.length > 0 && workspaceId.length <= 256) {
+    const hash = async values => {
+      const digest = await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(values)));
+      return Array.from(new Uint8Array(digest).subarray(0, 16), byte => byte.toString(16).padStart(2, '0')).join('');
+    };
+    workspaceRef = `provider-chatgpt-${await hash([clientId, claims.sub, workspaceId])}`;
+    workspaceKey = await hash([issuer, claims.sub, workspaceId]);
+  }
+  const plan = auth?.chatgpt_plan_type;
+  const reportedPlan = typeof plan === 'string' && planNamePattern.test(plan) ? plan : '';
+  const issuedAt = Number.isFinite(claims.iat) && claims.iat > 0 && claims.iat * 1000 <= Date.now()
+    ? claims.iat * 1000 : Date.now();
+  return { subject: claims.sub, email: typeof claims.email === 'string' ? claims.email.trim().slice(0, 80) : '',
+    workspaceRef, ...(workspaceKey ? { chatGPTWorkspaceKey: workspaceKey } : {}), plan: reportedPlan, planReportedAt: reportedPlan ? new Date(issuedAt).toISOString() : '' };
+}
+
+function renewableSession(tokens, previous = {}) {
+  const granted = typeof tokens.scope === 'string' ? tokens.scope.split(/\s+/) : previous.scopes || [];
+  if (!granted.includes(planScope)) throw new Error('ChatGPT did not grant plan usage for this account and workspace.');
+  if (typeof tokens.access_token !== 'string' || !tokens.access_token || !Number.isFinite(tokens.expires_in) || tokens.expires_in <= 0 ||
+      String(tokens.token_type || '').toLowerCase() !== 'bearer') throw new Error('ChatGPT did not return a usable access token.');
+  const refreshToken = tokens.refresh_token || previous.refreshToken;
+  if (typeof refreshToken !== 'string' || !refreshToken) throw new Error('ChatGPT did not grant a renewable session.');
+  return { ...previous, scopes: granted, accessToken: tokens.access_token, refreshToken, expiresAt: Date.now() + tokens.expires_in * 1000 };
+}
+
+function chatGPTCallbackError(params, pending) {
+  const codes = [...new Set(['error', 'error_code', 'error_subcode'].map(key => params.get(key))
+    .filter(value => /^[a-z0-9][a-z0-9_-]{1,79}$/i.test(value || '')))];
+  const description = (params.get('error_description') || '').trim();
+  const safeDescription = description.length <= 400 && /^[\p{L}\p{N} .,'’():!/?&_-]+$/u.test(description) &&
+    !/https?:\/\/|\b[A-Za-z0-9_-]{32,}\b/i.test(description) && !scanContinuitySecrets(description).length &&
+    ![pending.state, pending.nonce, pending.verifier, params.get('code')].some(value => value && description.includes(value));
+  const details = [codes.join(', '), safeDescription ? description : ''].filter(Boolean).join(' · ');
+  return new Error(`ChatGPT sign-in was declined or unavailable.${details ? ` OpenAI returned ${details}` : ''}`);
+}
+
+export async function finishChatGPTAuthorization(pending, callbackUrl, fetcher = fetch) {
+  const callback = new URL(callbackUrl);
+  if (!pending || Date.now() >= pending.expiresAt || `${callback.origin}${callback.pathname}` !== pending.redirect ||
+      callback.searchParams.getAll('state').length !== 1 || callback.searchParams.get('state') !== pending.state) {
+    throw new Error('This ChatGPT sign-in attempt expired or did not match. Start again.');
+  }
+  if (callback.searchParams.has('error')) throw chatGPTCallbackError(callback.searchParams, pending);
+  const issued = callback.searchParams.getAll('client_id');
+  const clientId = pending.newRegistration ? issued[0] : pending.clientId;
+  const code = callback.searchParams.get('code');
+  if (!clientIdPattern.test(clientId || '') || issued.length > 1 || (issued.length && issued[0] !== clientId) ||
+      !code || callback.searchParams.getAll('code').length !== 1) {
+    throw new Error('ChatGPT did not return a complete account authorization.');
+  }
+  const tokens = await exchange(fetcher, { grant_type: 'authorization_code', client_id: clientId, code,
+    redirect_uri: pending.redirect, code_verifier: pending.verifier });
+  const identity = await verifyIdentity(fetcher, tokens.id_token, clientId, pending.nonce);
+  if (pending.previous && pending.previous.subject !== identity.subject) throw new Error('ChatGPT returned a different account. Reconnect with the original account.');
+  if (pending.previous?.workspaceRef && pending.previous.workspaceRef !== identity.workspaceRef) {
+    throw new Error('Choose the same ChatGPT account and workspace to reconnect.');
+  }
+  return renewableSession(tokens, { clientId, ...identity, useInstallationId: pending.useInstallationId });
+}
+
+export function chatGPTConnectionRecord(id, session, models, checkedAt) {
+  return { id, name: session.email || 'ChatGPT', apiStyle: CHATGPT_PLAN_STYLE, baseUrl: CHATGPT_PLAN_API,
+    ...(session.workspaceRef ? { chatGPTWorkspaceRef: session.workspaceRef } : {}), chatGPTPlanAtSignIn: session.plan || '',
+    ...(chatGPTWorkspaceKey(session) ? { chatGPTWorkspaceKey: session.chatGPTWorkspaceKey } : {}),
+    ...chatGPTPlanReport(session),
+    modelIds: models.map(model => model.id), modelMeta: models, enabled: true, local: false,
+    capabilities: ['chat'], createdAt: checkedAt, lastCheckedAt: checkedAt, lastError: '' };
+}
+
+function chatGPTPlanReport(session) {
+  const plan = typeof session.plan === 'string' && planNamePattern.test(session.plan) ? session.plan : '';
+  const reportedAt = typeof session.planReportedAt === 'string' ? Date.parse(session.planReportedAt) : NaN;
+  return { chatGPTReportedPlan: plan && Number.isFinite(reportedAt) ? plan : '',
+    chatGPTPlanReportedAt: plan && Number.isFinite(reportedAt) ? new Date(reportedAt).toISOString() : '' };
+}
+
+export async function refreshChatGPTSession(session, fetcher = fetch, { force = false } = {}) {
+  if (!force && session.expiresAt > Date.now() + 60_000) return session;
+  const tokens = await exchange(fetcher, { grant_type: 'refresh_token', client_id: session.clientId, refresh_token: session.refreshToken });
+  if (tokens.id_token) {
+    const identity = await verifyIdentity(fetcher, tokens.id_token, session.clientId);
+    if (identity.subject !== session.subject || (session.workspaceRef && identity.workspaceRef && session.workspaceRef !== identity.workspaceRef)) {
+      throw new Error('ChatGPT returned a different workspace during renewal. Reconnect this account.');
+    }
+    const previousReport = Date.parse(session.planReportedAt || '');
+    if (session.workspaceRef && identity.workspaceRef === session.workspaceRef && identity.plan &&
+        (!Number.isFinite(previousReport) || Date.parse(identity.planReportedAt) >= previousReport)) {
+      return renewableSession(tokens, { ...session, plan: identity.plan, planReportedAt: identity.planReportedAt });
+    }
+  }
+  return renewableSession(tokens, session);
+}
+
+export async function revokeChatGPTSession(session, fetcher = fetch) {
+  const response = await request(fetcher, `${issuer}/api/accounts/oauth/revoke`, { method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({
+      token: session.refreshToken, token_type_hint: 'refresh_token', client_id: session.clientId
+    }).toString() });
+  return response.ok;
+}
+
+export function createChatGPTSessions({ read, write, remove, fetcher = fetch }) {
+  return createOAuthSessions({ read, write, remove, refresh: (session, options) => refreshChatGPTSession(session, fetcher, options),
+    catalog: async session => ({ models: await readChatGPTPlanModels(session.accessToken, fetcher, { allowEmpty: true }), planReport: chatGPTPlanReport(session) }),
+    revoke: session => revokeChatGPTSession(session, fetcher), label: 'ChatGPT' });
+}
+
+export function createOAuthSessions({ read, write, remove, refresh, revoke, label, catalog }) {
+  const pending = new Map();
+  function serialize(id, action) {
+    const task = (pending.get(id) || Promise.resolve()).catch(() => {}).then(action);
+    pending.set(id, task);
+    return task.finally(() => { if (pending.get(id) === task) pending.delete(id); });
+  }
+  function use(id, select, options) {
+    return serialize(id, async () => {
+      const stored = await read(id);
+      if (!stored) throw new Error(`Connect this ${label} account on this device.`);
+      const current = JSON.parse(stored);
+      const updated = await refresh(current, options);
+      if (updated !== current) await write(id, JSON.stringify(updated));
+      return select(updated);
+    });
+  }
+  return Object.freeze({
+    add: (id, session) => serialize(id, async () => {
+      if (await read(id)) throw new Error(`This ${label} connection already exists.`);
+      await write(id, JSON.stringify(session));
+    }),
+    discard: id => serialize(id, () => remove(id)),
+    registration: id => serialize(id, async () => {
+      const saved = await read(id);
+      if (!saved) throw new Error(`This device has no saved ${label} authorization to reconnect.`);
+      const { clientId, subject, useInstallationId, workspaceRef } = JSON.parse(saved);
+      return { clientId, subject, useInstallationId, workspaceRef };
+    }),
+    replace: (id, session) => serialize(id, async () => {
+      const stored = await read(id);
+      const current = stored && JSON.parse(stored);
+      if (current?.clientId !== session.clientId || current?.subject !== session.subject || (current?.workspaceRef && current.workspaceRef !== session.workspaceRef)) {
+        throw new Error(`The saved ${label} connection changed. Start sign-in again.`);
+      }
+      await write(id, JSON.stringify(session));
+    }),
+    authorize: (id, session, commit) => serialize(id, async () => {
+      const saved = await read(id);
+      if (saved && JSON.parse(saved).subject !== session.subject) throw new Error(`The saved ${label} account changed.`);
+      await write(id, JSON.stringify(session));
+      try { return await commit?.(); }
+      catch (error) {
+        if (saved) await write(id, saved);
+        else await remove(id);
+        throw error;
+      }
+    }),
+    access: id => use(id, session => session.accessToken),
+    ...(catalog ? { catalog: (id, options) => use(id, catalog, options) } : {}),
+    disconnect: id => serialize(id, async () => {
+      const stored = await read(id);
+      const revoked = !stored || await revoke(JSON.parse(stored)).catch(() => false);
+      await remove(id);
+      return revoked;
+    })
+  });
+}
+
+export async function readChatGPTPlanModels(accessToken, fetcher = fetch, { allowEmpty = false } = {}) {
+  const response = await request(fetcher, `${CHATGPT_PLAN_API}/models`, { headers: { authorization: `Bearer ${accessToken}` } });
+  if (!response.ok) throw new Error(`Could not load this ChatGPT workspace’s models (HTTP ${response.status}).`);
+  const body = await response.json();
+  if (!Array.isArray(body?.models)) throw new Error('ChatGPT did not return a model list for this account and workspace.');
+  const models = body.models.filter(model => model?.visibility === 'list' && /^[^\s]{1,240}$/.test(model.slug || ''));
+  if (!models.length && !allowEmpty) throw new Error('ChatGPT did not return models for this account and workspace.');
+  return chatGPTModelMetadata(models.slice(0, 200).map(model => ({ id: model.slug, label: model.display_name })));
+}
+
+export function chatGPTModelMetadata(records, availableIds) {
+  const rows = new Map((records || []).filter(model => typeof model?.id === 'string').map(model => [model.id, model]));
+  const models = [...new Set(availableIds || rows.keys())];
+  const totals = models.filter(id => standardCredits.has(id)).map(id => standardCredits.get(id).reduce((a, b) => a + b));
+  const lowest = Math.min(...totals);
+  let markedDefault = false;
+  return models.map(id => {
+    const label = String(rows.get(id)?.label || id).slice(0, 240);
+    const rate = standardCredits.get(id);
+    if (!rate) return { id, label };
+    const [input, output] = rate;
+    const lowestCost = !markedDefault && input + output === lowest;
+    if (lowestCost) markedDefault = true;
+    return { id, label, planCreditReference: { input, output, multiplier: (input + output) / lowest },
+      ...(lowestCost ? { lowestCost: true, lowestCostBasis: 'credit-reference' } : {}) };
+  });
+}
+
+const planErrorMessages = {
+  subscription_sharing_user_not_eligible: 'This ChatGPT account or workspace is ineligible for plan usage in HexiGrid.',
+  subscription_sharing_usage_limit_exceeded: 'This connection reached its ChatGPT plan usage limit. Check ChatGPT Settings → Usage.',
+  subscription_sharing_usage_unavailable: 'ChatGPT could not check this connection’s usage. Try again later.',
+  subscription_sharing_unsupported_capability: 'This ChatGPT plan connection does not support part of the request. Review the selected model and attachments.',
+  subscription_sharing_route_not_supported: 'ChatGPT plan inference is unavailable on this route.',
+  subscription_sharing_invalid_user: 'ChatGPT could not verify the account for this connection. Check its authorization.',
+  chatpass_v2_scope_not_authorized: 'This connection’s ChatGPT authorization does not grant inference.',
+  chatpass_v2_invalid_authorization_context: 'This connection’s ChatGPT authorization does not grant inference.',
+  subscription_sharing_user_unavailable: 'ChatGPT could not load this account or workspace. Try again later.'
+};
+
+function planResponseError(response, failure, streamed = false) {
+  const code = Object.hasOwn(planErrorMessages, failure?.code) ? failure.code : 'CHATGPT_PLAN_RESPONSE_FAILED';
+  const requestId = response.headers.get('x-request-id');
+  const message = planErrorMessages[code] || (streamed ? 'ChatGPT could not finish this response.' : `This ChatGPT workspace could not answer (HTTP ${response.status}).`);
+  return Object.assign(new Error(message), { code, status: response.status,
+    ...(requestId && /^[A-Za-z0-9_-]{1,120}$/.test(requestId) ? { requestId } : {}) });
+}
+
+export async function completeWithChatGPTPlan(accessToken, { model, input, maxOutputTokens, signal, fetcher = fetch }) {
+  if (maxOutputTokens !== undefined) throw new Error('This ChatGPT plan connection cannot enforce an output-token limit. Clear the limit or choose another model.');
+  const items = (typeof input === 'string' ? [{ role: 'user', content: input }] : input || []).map(item => {
+    const content = Array.isArray(item.content) ? item.content.map(part => {
+      if (part.type === 'text') return { type: 'input_text', text: part.text };
+      if (part.type === 'image_url') return { type: 'input_image', image_url: part.image_url?.url };
+      return part;
+    }) : item.content;
+    return { role: item.role === 'system' ? 'developer' : item.role, content };
+  });
+  const response = await request(fetcher, `${CHATGPT_PLAN_API}/responses`, { method: 'POST', signal,
+    headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', accept: 'text/event-stream' },
+    body: JSON.stringify({ model, input: items, store: false, stream: true }) }, 120_000);
+  if (!response.ok) throw planResponseError(response, (await response.json().catch(() => null))?.error);
+  if (!response.body) throw planResponseError(response);
+  const reader = response.body.getReader();
+  const utf8 = new TextDecoder();
+  let buffer = '', content = '', completed;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += utf8.decode(value, { stream: true });
+      if (buffer.length > 2_000_000) throw new Error('ChatGPT sent an oversized stream event.');
+      let separator;
+      while ((separator = /\r?\n\r?\n/.exec(buffer))) {
+        const block = buffer.slice(0, separator.index);
+        buffer = buffer.slice(separator.index + separator[0].length);
+        const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+        if (!data || data === '[DONE]') continue;
+        const event = JSON.parse(data);
+        if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') content += event.delta;
+        if (event.type === 'response.completed') completed = event.response;
+        if (['response.failed', 'response.incomplete', 'error'].includes(event.type)) throw planResponseError(response, event.response?.error || event.error || event, true);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  signal?.throwIfAborted();
+  if (!completed || !content.trim()) throw new Error('ChatGPT did not complete a text reply.');
+  return { content, inputTokens: completed.usage?.input_tokens, outputTokens: completed.usage?.output_tokens };
+}

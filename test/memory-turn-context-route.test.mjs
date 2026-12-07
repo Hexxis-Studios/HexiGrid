@@ -320,8 +320,10 @@ test('owner agent model receives only bounded current scoped memory before dispa
   const agentsAfterInvalidPatch = await request('/api/agents');
   assert.equal(agentsAfterInvalidPatch.body.agents.find((item) => item.id === agent.id).useMemories, true);
 
-  const room = await request('/api/rooms', 'POST', { name: 'Memory context prompt test', memoryProjectId: 'greenhouse' });
+  const room = await request('/api/rooms', 'POST', { name: 'Memory context prompt test', memoryProjectId: 'greenhouse', agentIds: [agent.id] });
   assert.equal(room.status, 201, JSON.stringify(room.body));
+  const modePath = `/api/rooms/${encodeURIComponent(room.body.room.id)}/work-mode`;
+  assert.equal((await request(modePath, 'PATCH', { mode: 'build', expectedMode: 'converse' })).status, 200);
   const send = async (content) => request(`/api/rooms/${encodeURIComponent(room.body.room.id)}/messages`, 'POST', {
     content, agentIds: [agent.id], approved: true
   });
@@ -370,19 +372,22 @@ test('owner agent model receives only bounded current scoped memory before dispa
     'disabling memory facts does not disable the separate owner-confirmed skill store');
 
   await request(`/api/agents/${encodeURIComponent(agent.id)}`, 'PATCH', { useMemories: true });
+  assert.equal((await request(modePath, 'PATCH', { mode: 'converse', expectedMode: 'build' })).status, 200);
   await request('/api/settings', 'PATCH', { workMode: 'converse', approvalPolicy: 'full' });
   response = await send('What plants are in the greenhouse plan?');
   assert.equal(response.body.replies[0].content, 'fake-provider-reply');
-  const deniedPrompt = captured.at(-1).messages.map((message) => message.content).join('\n');
-  assert.doesNotMatch(deniedPrompt, /SCOPED-GREENHOUSE-FACT|OWNER-NOTE-ONLY/,
-    'read_local denial must suppress both dated and owner-note memory injection');
-  assert.doesNotMatch(deniedPrompt, /Separate observed plant facts from recommendations/,
+  const conversePrompt = captured.at(-1).messages.map((message) => message.content).join('\n');
+  assert.match(conversePrompt, /SCOPED-GREENHOUSE-FACT/,
+    'Converse assembles the agent’s relevant saved memory for the reply');
+  assert.doesNotMatch(conversePrompt, /EXCLUDED-OTHER-PROJECT|OWNER-NOTE-ONLY/,
+    'Converse still excludes memories outside the chat scope or unrelated to the question');
+  assert.doesNotMatch(conversePrompt, /Separate observed plant facts from recommendations/,
     'the same read_local boundary suppresses skill procedures');
-  const deniedContext = await request(turnContextPath, 'POST', { latestMessage: 'plum recipe', asOf: beforeRevisionAsOf });
-  assert.ok([403, 409].includes(deniedContext.status),
-    'the owner context endpoint rechecks read_local policy before returning an as-of snapshot');
+  const ownerContext = await request(turnContextPath, 'POST', { latestMessage: 'plum recipe', asOf: beforeRevisionAsOf });
+  assert.equal(ownerContext.status, 200, 'an owner’s local preview is independent of a chat’s mode');
 
   await request('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
+  assert.equal((await request(modePath, 'PATCH', { mode: 'build', expectedMode: 'converse' })).status, 200);
   const archivedText = 'ARCHIVED_GREENHOUSE_ONLY: copper observatory stays archived.';
   const archivedCreate = await request(memoryCommitPath, 'POST', { operation: 'create', text: archivedText,
     evidence_excerpt: 'ARCHIVED_GREENHOUSE_EVIDENCE: retained for past lookup.', contextScope: { projectId: 'archive-only' } });

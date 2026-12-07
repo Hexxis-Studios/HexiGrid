@@ -5,6 +5,10 @@
   const FILES = 'files';
   const COVERS = 'covers';
   let dbPromise;
+  let guestLibrary;
+  const temporary = () => window.HexiGridStandalone?.isTemporarySession?.() === true;
+  const guestStores = () => guestLibrary ??= { [META]: new Map(), [FILES]: new Map(), [COVERS]: new Map() };
+  window.addEventListener?.('hexigrid:temporary-workspace-closed', () => { guestLibrary = undefined; });
 
   function open() {
     if (dbPromise) return dbPromise;
@@ -24,7 +28,29 @@
     return dbPromise;
   }
 
-  function transaction(names, mode, action) {
+  async function transaction(names, mode, action) {
+    if (temporary()) {
+      const library = guestStores();
+      const callbacks = [];
+      const stores = Object.fromEntries(names.map(name => {
+        const entries = new Map(library[name]);
+        return [name, {
+          entries,
+          get(id) {
+            const request = { result: structuredClone(entries.get(id)) };
+            callbacks.push(() => request.onsuccess?.());
+            return request;
+          },
+          put(value, id = value.id) { entries.set(id, structuredClone(value)); },
+          add(value) { entries.set(value.id, structuredClone(value)); },
+          delete(id) { entries.delete(id); },
+        }];
+      }));
+      const result = action(stores);
+      for (const callback of callbacks) callback();
+      for (const name of names) library[name] = stores[name].entries;
+      return result;
+    }
     return open().then(db => new Promise((resolve, reject) => {
       const tx = db.transaction(names, mode);
       let value;
@@ -43,18 +69,22 @@
 
   const store = {
     async list() {
+      if (temporary()) return structuredClone([...guestStores()[META].values()]);
       const db = await open();
       return requestValue(db.transaction(META, 'readonly').objectStore(META).getAll());
     },
     async get(id) {
+      if (temporary()) return structuredClone(guestStores()[META].get(id));
       const db = await open();
       return requestValue(db.transaction(META, 'readonly').objectStore(META).get(id));
     },
     async file(id) {
+      if (temporary()) return guestStores()[FILES].get(id);
       const db = await open();
       return requestValue(db.transaction(FILES, 'readonly').objectStore(FILES).get(id));
     },
     async cover(id) {
+      if (temporary()) return guestStores()[COVERS].get(id);
       const db = await open();
       return requestValue(db.transaction(COVERS, 'readonly').objectStore(COVERS).get(id));
     },
@@ -140,9 +170,11 @@
       return deleted;
     },
     async requestPersistentStorage() {
+      if (temporary()) return false;
       try { return Boolean(await navigator.storage?.persist?.()); } catch { return false; }
     },
     async estimate() {
+      if (temporary()) return null;
       try { return await navigator.storage?.estimate?.() || null; } catch { return null; }
     }
   };

@@ -1,6 +1,6 @@
 # HexOS Browser upstream components
 
-HexOS Browser uses the official Electron runtime, which embeds Chromium. The browser frame and controls are original HexOS application code. Its visual tokens and browser chrome styles are adapted from an original HexOS design prototype. The shipped assets contain the browser styles and controls.
+HexOS Browser uses the official Electron runtime, which embeds Chromium. The browser frame and controls are original HexOS application code. Its visual tokens and browser chrome styles are adapted from `design-reference-v3.html` in this directory; demo content and demo behavior are not shipped.
 
 - Electron: 45.4.1, official Linux x64 release archive from `https://github.com/electron/electron/releases/tag/v45.4.1`; Electron license: MIT.
 - Chromium: distributed inside Electron; Chromium license: BSD-3-Clause. The downloaded Electron archive also includes `LICENSES.chromium.html`, which lists Chromium and bundled component licenses and is copied into the HexOS image.

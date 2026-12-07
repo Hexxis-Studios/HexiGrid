@@ -4,6 +4,15 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 
+async function loadChatUi(context) {
+  // Work-mode controls are rendered by the app shell and tested separately.
+  context.renderChatPolicyControls = () => {};
+  context.agentRosterConnectionState ??= () => ({ label: 'Local ready', health: 'ready' });
+  context.isStandaloneBrowser ??= () => true;
+  context.isHostBrowser ??= () => false;
+  vm.runInContext(await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8'), context);
+}
+
 test('an empty workspace renders chat without a stop control', async () => {
   const nodes = new Map();
   const $ = id => nodes.get(id) || (nodes.set(id, { value:'', textContent:'', innerHTML:'', disabled:false, hidden:false,
@@ -12,7 +21,7 @@ test('an empty workspace renders chat without a stop control', async () => {
   const context = vm.createContext({state:{data:{rooms:[],agents:[]},chatTurn:null}, $, $$:()=>[], window:{},
     document:{querySelector:$,querySelectorAll:()=>[],addEventListener(){}}, activeRoom:()=>null, escapeHtml:String,
     timeAgo:()=>'', agent:()=>null, notify(){}});
-  vm.runInContext(await readFile(new URL('../public/chat-ui.js',import.meta.url),'utf8'),context);
+  await loadChatUi(context);
   context.renderRooms();
   assert.equal($('#roomTitle').textContent,'No chat yet');
   assert.equal($('#chatStop').hidden,true);
@@ -26,7 +35,7 @@ test('a failed reply leaves a visible recovery hint after the message is saved',
   };
   const room = { id: 'room', name: 'QA', agentIds: ['agent'], messages: [] };
   const person = { id: 'agent', name: 'QA responder' };
-  const state = { data: { rooms: [room], agents: [person] }, activeRoomId: room.id, chatTurn: null };
+  const state = { data: { rooms: [room], agents: [person], settings: { tokenBudget7d: 1000 } }, activeRoomId: room.id, chatTurn: null };
   const context = vm.createContext({ state, avatarMarkup: () => '', safeAgentColor: () => '', $, $$: () => [], window: {}, document: { querySelector: $, querySelectorAll: () => [], addEventListener() {} }, AbortController,
     crypto: { randomUUID }, activeRoom: () => room, agent: () => person, escapeHtml: String,
     colorTile: () => '', agentListLabel: (item) => item.name, initials: () => 'Q', timeAgo: () => 'now',
@@ -37,7 +46,7 @@ test('a failed reply leaves a visible recovery hint after the message is saved',
       throw new Error('Unexpected API');
     } });
   context.renderAll = () => context.renderRooms();
-  vm.runInContext(await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8'), context);
+  await loadChatUi(context);
   $('#chatInput').value = 'Hello';
   await context.sendChat({ preventDefault() {} });
   assert.match($('#composerHint').textContent, /reply could not be completed/i);
@@ -50,7 +59,7 @@ test('a failed agent does not stop the other agents in a room from replying', as
   const $ = id => nodes.get(id) || (nodes.set(id, { value: '', textContent: '', innerHTML: '', disabled: false, hidden: false, options: [{}], focus() {}, addEventListener() {}, setAttribute() {}, dataset: {}, classList: { toggle() {}, add() {}, remove() {} }, querySelector() { return null; }, querySelectorAll() { return []; } }), nodes.get(id));
   const room = { id: 'room', name: 'QA', agentIds: ['offline', 'ready'], messages: [] };
   const agents = [{ id: 'offline', name: 'Offline agent' }, { id: 'ready', name: 'Ready agent' }];
-  const state = { data: { rooms: [room], agents }, activeRoomId: room.id, chatTurn: null };
+  const state = { data: { rooms: [room], agents, settings: { tokenBudget7d: 1000 } }, activeRoomId: room.id, chatTurn: null };
   const attempted = [], notices = [];
   const context = vm.createContext({ state, avatarMarkup: () => '', safeAgentColor: () => '', $, $$: () => [], window: {}, document: { querySelector: $, querySelectorAll: () => [], addEventListener() {} }, AbortController,
     crypto: { randomUUID }, activeRoom: () => room, agent: id => agents.find(item => item.id === id), escapeHtml: String,
@@ -64,7 +73,7 @@ test('a failed agent does not stop the other agents in a room from replying', as
       return { room };
     } });
   context.renderAll = () => context.renderRooms();
-  vm.runInContext(await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8'), context);
+  await loadChatUi(context);
   $('#chatInput').value = 'Hello';
   await context.sendChat({ preventDefault() {} });
   assert.deepEqual(attempted, ['offline', 'ready']);
@@ -84,12 +93,51 @@ test('standalone direct-model group submits one combined turn', async () => {
     activeRoom: () => room, agent: id => agents.find(item => item.id === id), escapeHtml: String, colorTile: () => '', agentListLabel: item => item.name, initials: () => 'Q', timeAgo: () => 'now',
     modelInfo: () => null, isStandaloneBrowser: () => true, notify() {}, api: async (url, options) => { const body = JSON.parse(options.body); sent.push({ url, body }); return { room }; } });
   context.renderAll = () => context.renderRooms();
-  vm.runInContext(await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8'), context);
+  await loadChatUi(context);
   $('#chatInput').value = 'Hello';
   await context.sendChat({ preventDefault() {} });
   assert.equal(sent.length, 2);
   assert.equal(sent[1].url, '/api/rooms/room/messages');
   assert.deepEqual(sent[1].body.agentIds, ['a', 'b']);
+});
+
+test('Android chat finds a phone-paired responder on first use before dispatching a mixed room', async () => {
+  const nodes = new Map();
+  const $ = id => nodes.get(id) || (nodes.set(id, { value: '', textContent: '', innerHTML: '', disabled: false, hidden: false, options: [{}], dataset: {},
+    focus() {}, addEventListener() {}, setAttribute() {}, classList: { toggle() {}, add() {}, remove() {} }, querySelector() { return null; }, querySelectorAll() { return []; } }), nodes.get(id));
+  const agents = [{ id: 'linked', name: 'Linked agent' }, { id: 'direct', name: 'API agent' }];
+  const room = { id: 'mixed', name: 'Mixed fixture', agentIds: agents.map(item => item.id), messages: [] };
+  const state = { data: { rooms: [room], agents, settings: {} }, chatTurn: null };
+  const sent = [];
+  const context = vm.createContext({ state, $, $$: () => [], window: { HexiGridAndroidProviderHttp: {} },
+    document: { querySelector: $, querySelectorAll: () => [], addEventListener() {} }, AbortController, crypto: { randomUUID },
+    activeRoom: () => room, agent: id => agents.find(item => item.id === id), modelInfo: () => null, isStandaloneBrowser: () => true,
+    avatarMarkup: () => '', safeAgentColor: () => '', escapeHtml: String, colorTile: () => '', agentListLabel: item => item.name,
+    initials: () => 'Q', timeAgo: () => 'now', notify: message => assert.fail(message),
+    api: async (url, options) => {
+      if (url === '/api/agent-links') {
+        sent.push({ url });
+        return { connections: [{ agentId: 'linked', status: 'connected', capabilities: ['messages'] }] };
+      }
+      const body = JSON.parse(options.body);
+      sent.push({ url, body });
+      if (url.endsWith('/messages/user')) {
+        room.messages.push({ id: 'saved-owner-message', role: 'user', content: body.content });
+        return { room, ownerMessageId: 'saved-owner-message' };
+      }
+      return { room };
+    } });
+  context.renderAll = () => context.renderRooms();
+  await loadChatUi(context);
+  $('#chatInput').value = 'Hello both';
+  await context.sendChat({ preventDefault() {} });
+  assert.deepEqual(sent.map(({ url }) => url), ['/api/agent-links', '/api/rooms/mixed/messages/user', '/api/rooms/mixed/turns', '/api/rooms/mixed/messages']);
+  assert.deepEqual(sent[2].body.agentIds, ['linked']);
+  assert.deepEqual(sent[3].body.agentIds, ['direct']);
+  assert.equal(sent[2].body.includeUserMessage, false);
+  assert.equal(sent[2].body.parentMessageId, 'saved-owner-message');
+  assert.equal(sent[2].body.requestId, sent[3].body.requestId);
+  assert.equal(room.messages.filter(message => message.role === 'user').length, 1);
 });
 
 test('room reply stays busy after saving, rejects duplicate send, and Stop retains saved input', async () => {
@@ -103,7 +151,7 @@ test('room reply stays busy after saving, rejects duplicate send, and Stop retai
   let started;
   const responding = new Promise((resolve) => { started = resolve; });
   const calls = [];
-  const state = { data: { rooms: [room], agents: [person] }, activeRoomId: room.id, chatTurn: null };
+  const state = { data: { rooms: [room], agents: [person], settings: { tokenBudget7d: 1000 } }, activeRoomId: room.id, chatTurn: null };
   const context = vm.createContext({ state, avatarMarkup: () => '', safeAgentColor: () => '', $, $$: () => [], window: {}, document: { querySelector: $, querySelectorAll: () => [], addEventListener() {} },
     AbortController, crypto: { randomUUID }, activeRoom: () => room, agent: () => person,
     escapeHtml: (value) => String(value), colorTile: () => '', agentListLabel: (item) => item.name,
@@ -117,7 +165,7 @@ test('room reply stays busy after saving, rejects duplicate send, and Stop retai
       throw new Error('Unexpected API');
     }, DOMException });
   context.renderAll = () => context.renderRooms();
-  vm.runInContext(await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8'), context);
+  await loadChatUi(context);
   $('#chatInput').value = 'Harmless QA';
   const sending = context.sendChat({ preventDefault() {} });
   await responding;
@@ -162,7 +210,7 @@ test('unsent drafts follow their room through switching and background rerenders
   const context = vm.createContext({ state, avatarMarkup: () => '', safeAgentColor: () => '', $, window: {}, document: { querySelector: $, querySelectorAll: () => [], addEventListener() {} },
     activeRoom: () => rooms.find((room) => room.id === state.activeRoomId), escapeHtml: String,
     agent: () => null, agentListLabel: (item) => item.name, initials: () => '', timeAgo: () => '' });
-  vm.runInContext(await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8'), context);
+  await loadChatUi(context);
   context.renderRooms();
   $('#chatInput').value = 'Draft for room one';
   state.activeRoomId = 'two'; context.renderRooms();
@@ -195,7 +243,7 @@ test('a draft stays unsent until the owner confirms the changed Memory project',
     userConfirm: async (_title, message) => { assert.match(message, /next-project/); return confirmed; },
     api: async (_url, options) => { sent.push(JSON.parse(options.body)); return { room: displayed }; }
   });
-  vm.runInContext(await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8'), context);
+  await loadChatUi(context);
   context.renderAll = context.renderRooms = () => {};
   context.rememberChatDraftProject();
   displayed.memoryProjectId = 'next-project';
@@ -210,7 +258,7 @@ test('a draft stays unsent until the owner confirms the changed Memory project',
   assert.equal(input.value, '');
 });
 
-test('browser-local inference shows bounded preparation progress without exposing engine details', async () => {
+test('Chat keeps local preparation details private and confirms Stop after inference settles', async () => {
   const input = { value: 'Say only READY.', focus() {} };
   let hintText = '';
   const hint = Object.defineProperty({}, 'textContent', { get: () => hintText, set: (value) => { hintText = value; } });
@@ -221,10 +269,18 @@ test('browser-local inference shows bounded preparation progress without exposin
   const person = { id: 'local', name: 'Local QA', transport: 'local-opencode', model: 'browser-model' };
   const state = { data: { rooms: [room, otherRoom], agents: [person], settings: {}, memories: [] }, activeRoomId: room.id, chatTurn: null };
   const receivedErrors = [];
+  const notices = [];
+  let cancelNext = false;
+  let finishLocal;
+  let localSignal;
   const context = vm.createContext({ state, avatarMarkup: () => '', safeAgentColor: () => '', $, $$: () => [], window: {}, document: { querySelector: $, querySelectorAll: () => [], addEventListener() {} }, AbortController, crypto: { randomUUID },
     activeRoom: () => room, agent: () => person, escapeHtml: String, colorTile: () => '', agentListLabel: (item) => item.name,
-    initials: () => 'Q', timeAgo: () => 'now', modelInfo: () => ({ browser: true, remoteModel: 'SmolLM2-135M-Instruct-q0f16-MLC', label: 'This device / SmolLM2-135M-Instruct-q0f16-MLC', modelMeta: { label: 'SmolLM2 135M Instruct q0f16' } }), notify() {},
-    window: { hexigridCheckUsageBudget: async () => {}, HexiGridBrowserChat: { async completeTurn({ onProgress }) {
+    initials: () => 'Q', timeAgo: () => 'now', modelInfo: () => ({ browser: true, remoteModel: 'SmolLM2-135M-Instruct-q0f16-MLC', label: 'This device / SmolLM2-135M-Instruct-q0f16-MLC', modelMeta: { label: 'SmolLM2 135M Instruct q0f16' } }), notify: message => notices.push(message),
+    window: { hexigridCheckUsageBudget: async () => {}, HexiGridBrowserChat: { async completeTurn({ onProgress, signal }) {
+      if (cancelNext) {
+        localSignal = signal;
+        return new Promise(resolve => { finishLocal = resolve; });
+      }
       onProgress({ generating: true, text: 'partial cached output' });
       assert.match(hintText, /Generating locally with SmolLM2 135M Instruct q0f16/);
       onProgress({ text: 'https://model-host.invalid/private-runtime-detail', progress: 0.426 });
@@ -236,9 +292,11 @@ test('browser-local inference shows bounded preparation progress without exposin
     api: async (url, options = {}) => {
       if (url.endsWith('/messages/user')) { room.messages.push({ role: 'user', content: JSON.parse(options.body).content }); return { room }; }
       if (url.endsWith('/messages/browser')) { const body = JSON.parse(options.body); receivedErrors.push(body.error || ''); room.messages.push({ role: 'agent', content: body.content }); return { room, replies: [] }; }
+      if (url.endsWith('/stop')) return { stopped: false };
+      if (url === '/api/rooms') return { rooms: [room, otherRoom] };
       throw new Error(`Unexpected API route ${url}`);
     }, DOMException });
-  vm.runInNewContext(await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8'), context);
+  await loadChatUi(context);
   context.renderRooms = () => {};
   context.renderAll = () => {};
   await context.sendChat({ preventDefault() {} });
@@ -246,6 +304,19 @@ test('browser-local inference shows bounded preparation progress without exposin
   assert.equal(receivedErrors[0], '');
   assert.equal(room.messages.at(-1).content, 'READY');
   assert.doesNotMatch(hintText, /model-host|private-runtime-detail|partial output/);
+  cancelNext = true;
+  input.value = 'Keep this owner message';
+  const send = context.sendChat({ preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  const stop = context.stopChat();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(localSignal.aborted, true);
+  assert.equal(notices.length, 0);
+  finishLocal({ content: 'This arrived after Stop' });
+  await Promise.all([send, stop]);
+  assert.match(notices[0], /Reply stopped/);
+  assert.equal(room.messages.at(-1).content, 'Keep this owner message');
+  assert.equal(receivedErrors.length, 1);
 });
 
 test('failed browser-local inference becomes a visible recovery notice without cloud fallback', async () => {
@@ -279,7 +350,7 @@ test('failed browser-local inference becomes a visible recovery notice without c
       }
       throw new Error(`Unexpected fallback route ${url}`);
     }, DOMException });
-  vm.runInNewContext(await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8'), context);
+  await loadChatUi(context);
   context.renderAll = () => context.renderRooms();
   await context.sendChat({ preventDefault() {} });
   assert.equal(input.value, '', 'a failure in the prior room does not replace the selected room draft');
@@ -331,7 +402,7 @@ test('a local reply save failure preserves escaped output and retries saving wit
       if (saveFailure === 'offline' || saves.length <= 2) throw new Error('Local server disconnected');
       return { room: { ...room, messages: [...room.messages, { role: 'agent', content: body.content }] } };
     } });
-  vm.runInContext(await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8'), context);
+  await loadChatUi(context);
   context.renderAll = () => context.renderRooms();
   $('#chatInput').value = 'Test';
   await context.sendChat({ preventDefault() {} });

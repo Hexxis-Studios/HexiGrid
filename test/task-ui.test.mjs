@@ -6,6 +6,10 @@ import { handleTaskRequest } from '../lib/task-routes.mjs';
 
 const source = await fs.readFile(new URL('../public/task-ui.js', import.meta.url), 'utf8');
 const rendererSource = await fs.readFile(new URL('../public/view-renderers.js', import.meta.url), 'utf8');
+const rosterSource = await fs.readFile(new URL('../public/agent-ui.js', import.meta.url), 'utf8');
+const shellSource = await fs.readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+const rosterLabels = shellSource.match(/^const status(?:Label|Class) = .*;$/gm);
+assert.equal(rosterLabels?.length, 2);
 function ui() {
   const elements = new Map(), clicks = [], calls = [];
   function element(id) {
@@ -41,8 +45,11 @@ function ui() {
   const context = { document: { querySelector: element, querySelectorAll: () => [], createElement, getElementById: id => element('#' + id), addEventListener: (type, cb) => { if (type === 'click') clicks.push(cb); } },
     state: { data: { agents: [{ id: 'agent-a', name: 'A' }, { id: 'agent-b', name: 'B' }], tasks: [] } },
     api: async (path, options) => { calls.push({ path, method: options.method, body: JSON.parse(options.body) }); }, refresh: async () => {}, notify: () => {}, window: { addEventListener() {} },
-    escapeHtml: (value) => String(value).replaceAll('<', '&lt;'), agentListLabel: (agent) => agent.name };
+    escapeHtml: (value) => String(value).replaceAll('<', '&lt;'), agentListLabel: (agent) => agent.name, $: element,
+    modelInfo: () => null };
   vm.runInNewContext(rendererSource, context);
+  vm.runInNewContext(rosterLabels.join('\n'), context);
+  vm.runInNewContext(rosterSource, context);
   vm.runInNewContext(source, context);
   return { context, element, calls, clicks };
 }
@@ -238,14 +245,14 @@ test('owner and agent readers retain completed results alongside errors and exac
 
 test('task picker prioritizes paired/local profiles while preserving exact selection and exposing idle/unlinked standing', () => {
   const qa=ui();
-  qa.context.state.data.agents=[{id:'old',name:'ExampleAgent old',transport:'agent-link',status:'connected'}, {id:'local',name:'Codex',status:'local_ready'}, {id:'paired',name:'ExampleAgent current',transport:'local-opencode'}];
+  qa.context.state.data.agents=[{id:'old',name:'Serenity old',transport:'agent-link',status:'connected'}, {id:'local',name:'Codex',status:'local_ready'}, {id:'paired',name:'Serenity current',transport:'local-opencode'}];
   qa.context.state.data.agentLinks=[{agentId:'old',authorizationStatus:'revoked',heartbeat:{state:'online'}},{agentId:'paired',authorizationStatus:'connected',heartbeat:{state:'offline'}}];
   qa.element('#taskAgent').value='local'; qa.context.renderTasks();
   const html=qa.element('#taskAgent').innerHTML;
   assert.ok(html.indexOf('value="paired"')<html.indexOf('value="local"'));
   assert.ok(html.indexOf('value="local"')<html.indexOf('value="old"'));
-  assert.match(html,/ExampleAgent current · Paired · heartbeat idle/);
-  assert.match(html,/ExampleAgent old · No active link/);
+  assert.match(html,/Serenity current · Paired · heartbeat idle/);
+  assert.match(html,/Serenity old · No active link/);
   assert.match(html,/Codex · Local ready/);
   assert.equal(qa.element('#taskAgent').value,'local');
   assert.equal(qa.calls.length,0);

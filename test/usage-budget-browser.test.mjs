@@ -24,7 +24,7 @@ test('production on-device entry refuses exhausted or unavailable preflight befo
   const end = app.indexOf('\nfunction migrateLocalPreferences', start);
   assert.ok(start >= 0 && end > start);
   let gateCalls = 0, gpuChecks = 0;
-  const context = vm.createContext({ window: {}, api: async path => {
+  const context = vm.createContext({ window: {}, AbortController, api: async path => {
     assert.equal(path, '/api/usage/budget'); gateCalls++;
     return { budget: { flag: 'exhausted' } };
   }, navigator: { get gpu() { gpuChecks++; throw Error('GPU must not be used'); } } });

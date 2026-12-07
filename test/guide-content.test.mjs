@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { serveStaticAsset } from '../lib/static-assets.mjs';
-import { navigationGroups } from '../public/workspace-navigation.mjs';
+import { connectionProviderGroups, navigationGroups } from '../public/workspace-navigation.mjs';
 
 async function loadGuides() {
   const [prompts, source] = await Promise.all([
@@ -30,8 +30,11 @@ test('current guide destinations follow the workspace sidebar', async () => {
   const guides = await loadGuides();
   const destinations = Object.fromEntries(navigationGroups.flatMap(group =>
     group.views.map(item => [item.view, `${group.label} → ${item.label}`])));
+  for (const group of connectionProviderGroups) for (const item of group.views) {
+    if (['connect-openai', 'connect-hugging-face', 'ilands-runner'].includes(item.view)) destinations[item.view] = `Connections → ${group.label} → ${item.label}`;
+  }
   const sections = {
-    rooms: 'room', modelPool: 'codex-cli', ilandsRunner: 'ilands-runner', phonebook: 'live', memory: 'memory', skills: 'skills',
+    rooms: 'room', modelPool: 'connect-openai', huggingface: 'connect-hugging-face', ilandsRunner: 'ilands-runner', phonebook: 'live', memory: 'memory', skills: 'skills',
     neuralMap: 'neural', workspace: 'workspace', dimensions: 'dimensions', browser: 'browser', hexos: 'virtual-computer',
     mediaLibrary: 'media', games: 'games', appearance: 'settings', permissions: 'access',
     tasks: 'tasks', backup: 'settings'
@@ -54,9 +57,10 @@ test('beginner platform guides separate pairing, models, optional imports and me
   }
   const nativeSteps = guides.ilands.steps.map(step => step.join(' ')).join('\n');
   assert.doesNotMatch(nativeSteps, /Choose its thinking model|Upload it|Download the Markdown/);
-  assert.match(nativeSteps, /pairing does not install Android/);
+  assert.match(nativeSteps, /Sync my Ilander.*Pair an agent.*Connect Gmail.*wake list/s);
+  assert.match(guides.ilands.troubleshooting.flat().join(' '), /Calls use separate setup/);
   const runnerSteps = guides.ilandsRunner.steps.flat().join(' ');
-  assert.match(runnerSteps, /Review official Runner setup.*Create handoff.*Approve the Passport.*status on iLands/);
+  assert.match(runnerSteps, /Connect to iLands.*Prepare instructions.*Approve the Passport.*status on iLands/);
   const integrations = await readFile(new URL('../public/integrations.js', import.meta.url), 'utf8');
   assert.match(integrations, /id="view-ilands-runner"[\s\S]*?data-guide="ilandsRunner">Simple steps/);
   assert.match(guides.existingAgent.note, /does not require importing memory/);
@@ -141,8 +145,8 @@ test('everyday workflows have complete guides and only local optional illustrati
     assert.ok(guides[key]?.steps.length >= 4, `missing workflow instructions: ${key}`);
     assert.ok(guides[key].troubleshooting.length, `missing recovery guidance: ${key}`);
   }
-  assert.match(guides.phonebook.lead, /does not revoke/);
-  assert.match(guides.phonebook.steps.flat().join(' '), /Removed contacts/);
+  assert.match(guides.phonebook.lead, /hides that profile from the phonebook across connection changes/);
+  assert.match(guides.phonebook.steps.flat().join(' '), /Removed contacts.*Paired agents/);
   for (const key of ['start','computerAccess','avatars','memory','skills','sharedMemory','automaticBackups','backup','oneShotJobs','tasks','tools','connections','openai','ollama','agentInterface','codexChats','live']) {
     assert.ok(guides[key].stepImages?.length, `missing step-specific visual help: ${key}`);
   }

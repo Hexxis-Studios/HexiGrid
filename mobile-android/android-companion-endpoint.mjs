@@ -35,6 +35,14 @@ export class AndroidCompanionEndpoint {
     this.peers.clear();
   }
 
+  closeConnection(connectionId) {
+    for (const [peerId, peer] of this.peers) {
+      if (peer.connectionId !== connectionId) continue;
+      this.peers.delete(peerId);
+      for (const wake of peer.waiters) wake();
+    }
+  }
+
   async handle({ method, path, authorization = '', body = null }) {
     const url = new URL(path, 'http://127.0.0.1');
     const result = (status, value) => ({ status, body: value });

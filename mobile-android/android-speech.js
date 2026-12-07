@@ -1,15 +1,16 @@
 (() => {
   const plugin = window.Capacitor?.Plugins?.HexiSpeech || window.Capacitor?.registerPlugin?.('HexiSpeech');
   if (!plugin) return;
+  let stopping = Promise.resolve();
   class AndroidSpeechRecognition {
-    constructor() { this.processLocally = true; this.lang = navigator.language || 'en-US'; this.listener = null; this.running = false; this.generation = 0; this.stopping = Promise.resolve(); }
+    constructor() { this.processLocally = true; this.lang = navigator.language || 'en-US'; this.listener = null; this.running = false; this.generation = 0; }
     async start() {
       if (this.running) return;
       this.running = true;
       const generation = ++this.generation;
       const current = () => this.running && this.generation === generation;
       try {
-        await this.stopping;
+        await stopping;
         if (!current()) return;
         const listener = await plugin.addListener('speech', event => {
           if (!current()) return;
@@ -30,22 +31,26 @@
         });
         if (!current()) { await listener.remove(); return; }
         this.listener = listener;
-        await plugin.start({ remote: !this.processLocally, language: this.lang });
-        if (!current()) { await plugin.stop().catch(() => {}); return; }
-        if (this.hexigridCallAgent) {
-          if (!window.HexiGridAndroidCall) throw new Error('Android could not keep this call active in the background.');
-          const session = await window.HexiGridAndroidCall.start({ agentName: this.hexigridCallAgent });
-          if (session?.backgroundSupported === false) this.onbackgroundunsupported?.();
+        const call = this.hexigridCallSessionId ? window.HexiGridAndroidCall : null;
+        const sessionId = this.hexigridCallSessionId;
+        const continuing = call?.isActive?.(sessionId) === true;
+        await plugin.start({ remote: !this.processLocally, language: this.lang, sessionId, requireActiveCall: continuing });
+        if (!current()) return;
+        if (call && !continuing) {
+          const session = await call.start({ sessionId, agentName: this.hexigridCallAgent });
+          if (current() && session?.backgroundSupported === false) this.onbackgroundunsupported?.();
         }
       } catch (error) {
         if (!current()) return;
-        await plugin.stop().catch(() => {});
+        stopping = plugin.stop().catch(() => {});
+        await stopping;
+        if (!current()) return;
         this.onerror?.({ error: error.message || 'Speech recognition unavailable' });
         this.finish();
       }
     }
     finish() { this.running = false; this.listener?.remove(); this.listener = null; this.onend?.(); }
-    abort() { if (!this.running) return; this.running = false; ++this.generation; this.listener?.remove(); this.listener = null; this.stopping = plugin.stop().catch(() => {}); }
+    abort() { if (!this.running) return; this.running = false; ++this.generation; this.listener?.remove(); this.listener = null; stopping = plugin.stop().catch(() => {}); }
     stop() { this.abort(); }
   }
   window.SpeechRecognition = AndroidSpeechRecognition;

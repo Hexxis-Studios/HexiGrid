@@ -144,7 +144,7 @@ test('correction recurrence accepts only bounded exact typed references before r
   assert.equal(accepted.result.structuredContent.committed, false, 'validation is not write authority');
   assert.equal(reads, 1);
 });
-const agentId = 'exampleagent-test';
+const agentId = 'serenity-test';
 
 function deterministicRuntime() {
   const vector = (text) => {
@@ -195,7 +195,7 @@ test('generic MCP client discovers, pins, and calls exact private memory tools',
       const tool = discovery.tools.find((candidate) => candidate.name === name);
       return callMcpTool(pinned, {}, name, input, { expectedToolSetDigest: discovery.toolSetDigest, expectedToolDigest: tool.digest });
     };
-    const exact = 'ExampleAgent prefers a local-first wake word and no cloud microphone stream before detection.';
+    const exact = 'Serenity prefers a local-first wake word and no cloud microphone stream before detection.';
     const proposed = await invoke('append-log', { date: '2026-09-21', createdAt: '2026-09-21T12:00:00.000Z', text: exact, metadata: { source: 'acceptance' }, id: 'memory-12345678-1234-4234-8234-123456789abc' });
     assert.equal(proposed.structuredContent.committed, false);
     const forged = await handler({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'propose-memory', arguments: { text: exact, authorized: true, by: 'owner' } } });

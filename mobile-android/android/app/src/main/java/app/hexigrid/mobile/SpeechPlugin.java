@@ -34,6 +34,7 @@ public class SpeechPlugin extends Plugin {
     private void stopActiveRecognition() {
         getActivity().runOnUiThread(() -> {
             synchronized (SpeechPlugin.this) {
+                if (pendingStart != null) { pendingStart.reject("Speech recognition was cancelled."); pendingStart = null; }
                 SpeechRecognizer session = recognizer;
                 if (session != null) {
                     try { session.cancel(); } catch (RuntimeException ignored) { }
@@ -73,6 +74,13 @@ public class SpeechPlugin extends Plugin {
         getActivity().runOnUiThread(() -> {
             synchronized (this) {
                 if (pendingStart != call) return;
+                String id = call.getString("sessionId", "");
+                if (call.getBoolean("requireActiveCall", false) &&
+                        (!id.equals(CallSessionService.activeSession()) || CallSessionService.isMuted())) {
+                    pendingStart = null;
+                    call.reject("The call microphone is no longer active.");
+                    return;
+                }
                 if (!SpeechRecognizer.isRecognitionAvailable(getContext())) { pendingStart = null; call.reject("Speech recognition is unavailable on this device."); return; }
                 if (!remote && (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(getContext()))) {
                     pendingStart = null; call.reject("On-device speech recognition is unavailable. Enable browser-service transcription to use an external speech service."); return;

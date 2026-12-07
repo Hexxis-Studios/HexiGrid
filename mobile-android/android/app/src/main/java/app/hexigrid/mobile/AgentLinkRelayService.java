@@ -84,10 +84,15 @@ public final class AgentLinkRelayService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         instance = this;
-        NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Agent Link", NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("Shows when this phone is hosting an agent connection.");
-        channel.setSound(null, null);
-        getSystemService(NotificationManager.class).createNotificationChannel(channel);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Agent Link", NotificationManager.IMPORTANCE_LOW);
+                channel.setDescription("Shows when this phone is hosting an agent connection.");
+                channel.setSound(null, null);
+                manager.createNotificationChannel(channel);
+            }
+        }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {

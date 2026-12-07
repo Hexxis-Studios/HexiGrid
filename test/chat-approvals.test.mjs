@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { latestOwnerFolder, roomTurnContext } from '../lib/room-turn-context.mjs';
 import { searchAgentLinkWorkspace } from '../lib/agent-link-workspace.mjs';
+import { applyAgentChatModeReply, chatWorkMode } from '../public/chat-work-mode.mjs';
 
 test('room context recovers an older owner path and distinguishes expired and declined permissions', () => {
   const folder = 'D:\\Projects\\Snake Breeder';
@@ -46,6 +47,7 @@ test('approved Chat work carries the original authority check through a delayed 
   const runningRoomWorkspace = new Map();
   let scopeChanged = false, effectCount = 0;
   const context = vm.createContext({ AbortController, state: originalState, runningRoomWorkspace, findRoom: () => room,
+    applyAgentChatModeReply, chatWorkMode, withChatPolicy: (_room, _agentId, run) => run(),
     roomTurnContext: () => '', id: () => 'qa-response', now: () => 'synthetic', saveState: async () => {},
     roomEvents: { publish() {} }, roomContinuations: { continueAfterApproval: async () => {} },
     respondWithRoomWorkspace: async (_room, _agent, _transcript, options) => {
@@ -69,6 +71,52 @@ test('approved Chat work carries the original authority check through a delayed 
   assert.equal(card.status, 'failed');
   assert.match(room.messages.at(-1).content, /chat or worker changed/);
   assert.equal(runningRoomWorkspace.size, 0);
+});
+
+test('approval cards show the reviewed read range or local edit with its selected scope', async () => {
+  const source = await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8');
+  const start = source.indexOf('const selectedChatApprovalFolders');
+  const end = source.indexOf('async function handleChatApproval', start);
+  assert.ok(start >= 0 && end > start);
+  const context = vm.createContext({ state: { data: { settings: { sync: { workspaceAgentProfilesEnabled: true } } } }, escapeHtml: String });
+  vm.runInContext(source.slice(start, end), context);
+  const card = { id: 'fixture', kind: 'chat-folder', access: 'read', remote: true, folder: 'C:/project', path: 'main.txt',
+    operation: 'read', startLine: 1, endLine: 3, status: 'pending', expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  const review = context.renderChatApproval(card);
+  assert.match(review, /C:\/project/);
+  assert.match(review, /Lines 1–3/);
+  assert.match(review, /Approve once/);
+  assert.match(review, /Decline/);
+  assert.doesNotMatch(review, /Choose folder|Allow in this chat|Revoke access/);
+  const queued = context.renderChatApproval({ ...card, decisionRequested: true });
+  assert.match(queued, /Decision queued for the host/);
+  assert.doesNotMatch(queued, /Approve once/);
+
+  const edit = { ...card, remote: false, access: 'write', operation: 'replace', target: 'C:/old', startLine: undefined };
+  vm.runInContext("selectedChatApprovalFolders.set('fixture', 'C:/chosen')", context);
+  const awaitingReview = context.renderChatApproval(edit);
+  assert.match(awaitingReview, /<strong>C:\/chosen<\/strong>/);
+  assert.match(awaitingReview, /Review edit/);
+  assert.match(awaitingReview, /read and edit eligible files in this folder/);
+  assert.match(awaitingReview, /data-chat-approval-decision="once"[^>]+disabled/);
+  vm.runInContext("reviewedChatApprovalDetails.set('fixture', {kind:'replace',oldText:'old',newText:''})", context);
+  const reviewedEdit = context.renderChatApproval(edit);
+  assert.match(reviewedEdit, /<div>Find<\/div><pre>old<\/pre>/);
+  assert.match(reviewedEdit, /Replace with<\/div><pre><em>Empty text<\/em>/);
+  assert.doesNotMatch(reviewedEdit, /data-chat-approval-decision="once"[^>]+disabled/);
+  assert.doesNotMatch(context.renderChatApproval({ ...edit, status: 'denied' }), /Review edit|Replace with|C:\/chosen/);
+
+  context.remoteEdit = { ...edit, remote: true, reviewId: 'review-fixture', edit: { kind: 'replace', oldText: 'before', newText: 'after' } };
+  const awaitingRemoteReview = context.renderChatApproval(context.remoteEdit);
+  assert.match(awaitingRemoteReview, /Review edit/);
+  assert.match(awaitingRemoteReview, /data-chat-approval-decision="once"[^>]+disabled/);
+  assert.doesNotMatch(awaitingRemoteReview, /Replace with|Choose folder|Allow in this chat/);
+  vm.runInContext("reviewedChatApprovalDetails.set('fixture', remoteChatEditReview(remoteEdit))", context);
+  const reviewedRemoteEdit = context.renderChatApproval(context.remoteEdit);
+  assert.match(reviewedRemoteEdit, /Replace with<\/div><pre>after<\/pre>/);
+  assert.doesNotMatch(reviewedRemoteEdit, /data-chat-approval-decision="once"[^>]+disabled/);
+  assert.match(context.renderChatApproval({ ...context.remoteEdit, path: 'changed.txt' }), /data-chat-approval-decision="once"[^>]+disabled/);
+  assert.doesNotMatch(context.renderChatApproval({ ...context.remoteEdit, decisionRequested: true }), /Approve once|Replace with/);
 });
 
 test('chat approvals pause only the requesting worker, resume scoped work and can be revoked', async t => {
@@ -112,6 +160,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
       return;
     }
     const prompt = request.messages.map(message => message.content).join('\n');
+    const latestUserText = prompt.split('You: ').at(-1);
     if (prompt.includes('Stale project draft') || prompt.includes('Stale on-device draft')) staleDraftPrompts.push(prompt);
     const action = (value) => '[HEXIGRID_WORKSPACE] ' + JSON.stringify(value);
     let content;
@@ -133,6 +182,12 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
       if (prompt.includes('QA recall telescope')) recallPrompts.push(prompt);
       if (prompt.includes('You: Please continue.')) resumePrompts.push(prompt);
       content = 'Project reply.';
+    } else if (latestUserText.includes('Verify this agent’s chat mode.')) {
+      content = prompt.match(/Your work mode in this chat is (\w+)\./)?.[1] || 'Missing chat mode';
+      if (latestUserText.includes('Narrow the agent’s chat mode.')) content += '\n[[work-mode:plan]]';
+      if (latestUserText.includes('Request a broader chat mode.')) content += '\n[[work-mode:build]]';
+    } else if (latestUserText.includes('Attempt the scoped write.')) {
+      content = action({ action: 'write', path: 'mode-boundary.txt', text: 'Must stay blocked.', createOnly: true });
     } else if (request.model === 'peer') content = 'Peer work continued.';
     else if (prompt.includes('Write the project access fixture.')) {
       projectAccessPrompts.push(prompt);
@@ -212,7 +267,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
     const details = JSON.stringify({ route, status: response.status, result });
     if (expectedStatus === undefined) assert.ok(response.ok, details);
     else assert.equal(response.status, expectedStatus, details);
-    return { result, cookie: response.headers.get('set-cookie')?.split(';')[0] };
+    return { result, cookie: response.headers.get('set-cookie')?.split(';')[0], cacheControl: response.headers.get('cache-control') };
   }
   async function waitFor(check, attempts = 100) {
     for (let attempt = 0; attempt < attempts; attempt++) {
@@ -240,6 +295,29 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   const decide = (id, decision, folder) => request(`${roomUrl}/approvals/${id}`, 'POST', { decision, folder });
   const send = (content, requestId) => request(`${roomUrl}/turns`, 'POST', { content, requestId, agentIds: [worker, peer] });
 
+  const { result: { room: modeRoom } } = await request('/api/rooms', 'POST', {
+    name: 'QA chat modes by Codex', agentIds: [worker, peer]
+  });
+  const modeUrl = `/api/rooms/${modeRoom.id}`;
+  const changeMode = (mode, expectedMode, status) =>
+    request(`${modeUrl}/work-mode`, 'PATCH', { mode, expectedMode }, status);
+  const modeReply = async (content, agentIds) => (await request(`${modeUrl}/messages`, 'POST', { content, agentIds })).result.replies;
+  await changeMode('research', 'build', 200);
+  await changeMode('watch', 'build', 409);
+  const groupModes = await modeReply('Verify this agent’s chat mode.', [worker, peer]);
+  assert.deepEqual(groupModes.map(reply => reply.content), ['Research', 'Research']);
+  const blockedWrite = await modeReply('Attempt the scoped write.', [worker]);
+  assert.match(blockedWrite[0].content, /Research mode does not permit write_workspace/);
+  const [narrowed] = await modeReply('Verify this agent’s chat mode. Narrow the agent’s chat mode.', [worker]);
+  assert.match(narrowed.content, /Requested Plan mode/);
+  await changeMode('plan', 'research', 200);
+  const [requested] = await modeReply('Verify this agent’s chat mode. Request a broader chat mode.', [worker]);
+  assert.match(requested.content, /Plan[\s\S]*Requested Build mode/);
+  const { result: { rooms: modeRooms } } = await request('/api/rooms');
+  assert.equal(modeRooms.find(item => item.id === modeRoom.id).workMode, 'plan');
+  assert.equal(modeRooms.find(item => item.id === room.id).workMode, 'build');
+  assert.equal((await request('/api/bootstrap')).result.settings.workMode, 'build');
+
   await send('Read the project note and replace it.', 'qa-read-and-edit');
   const first = await waitFor(async () => {
     const current = await messages();
@@ -251,9 +329,18 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   const write = await waitFor(async () => (await messages()).find(item => item.chatApproval?.access === 'write')?.chatApproval);
   assert.equal(write.operation, 'replace', 'a targeted replacement asks for write access');
   assert.equal(await readFile(file, 'utf8'), 'original');
+  const editRoute = `${roomUrl}/approvals/${write.id}`;
+  const anonymousPreview = await fetch(`http://127.0.0.1:${port}${editRoute}`);
+  assert.equal(anonymousPreview.status, 401);
+  assert.doesNotMatch(await anonymousPreview.text(), /replacement|original/);
+  const preview = await request(editRoute);
+  assert.deepEqual(preview.result, { edit: { kind: 'replace', oldText: 'original', newText: 'replacement' } });
+  assert.equal(preview.cacheControl, 'no-store');
+  assert.equal(await readFile(file, 'utf8'), 'original');
   await decide(write.id, 'chat', project);
   await waitFor(async () => (await messages()).some(item => item.content === 'Saved the edit.'));
   assert.equal(await readFile(file, 'utf8'), 'replacement');
+  await request(editRoute, 'GET', undefined, 409);
 
   // A read-only profile grant permits the read but must not authorize replace.
   await writeFile(file, 'original');
@@ -329,13 +416,15 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   const next = await waitFor(async () => (await messages()).find(item => item.chatApproval?.path === 'followup.txt')?.chatApproval);
   assert.equal(next.status, 'pending');
   await assert.rejects(readFile(path.join(project, 'followup.txt')));
-  const pausedRequest=(await request('/api/rooms')).result.rooms.find(item=>item.id===room.id).replyChain.requestId;
+  const pausedChain=(await request('/api/rooms')).result.rooms.find(item=>item.id===room.id).replyChain;
   await decide(next.id, 'deny');
   assert.equal((await messages()).find(item => item.chatApproval?.id === next.id).chatApproval.status, 'denied');
   await waitFor(async()=>{
     const current=(await request('/api/rooms')).result.rooms.find(item=>item.id===room.id).replyChain;
-    return current?.status==='completed'&&current.requestId!==pausedRequest;
+    return current?.status==='completed'&&current.requestId===pausedChain.requestId&&current.controlVersion>pausedChain.controlVersion;
   });
+  assert.equal((await messages()).filter(item => item.chatApproval?.path === 'followup.txt').length, 1);
+  await assert.rejects(readFile(path.join(project, 'followup.txt')), { code: 'ENOENT' });
 
   const { result: { server: mcp } } = await request('/api/mcp', 'POST', {
     name: 'QA project tools by Codex', transport: 'http', url: `http://127.0.0.1:${modelHost.address().port}/mcp`
@@ -389,8 +478,16 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   assert.ok(createdGroup, 'headless group creation is saved in the same owner-visible room list');
   assert.deepEqual(createdGroup.agentIds, [worker, peer]);
   const actionReceipts = (await request('/api/agent-action-records')).result.receipts;
-  assert.equal(actionReceipts.filter(receipt => receipt.agentId === worker && receipt.action === 'workbench:rooms.create' &&
-    receipt.status === 'completed').length, 1, 'the same agent execution has one owner-visible receipt');
+  const records = actionReceipts.filter(receipt => receipt.agentId === worker && receipt.action === 'workbench:rooms.create' && receipt.status === 'completed');
+  assert.equal(records.length, 1, 'the same agent execution has one owner-visible receipt');
+  const workbenchMessages = await messages();
+  const ownerRequest = workbenchMessages.find(message => message.content === 'Create the group chat named QA headless group.');
+  assert.equal(records[0].parentMessageId, ownerRequest.id);
+  assert.equal(records[0].turnRequestId, 'qa-headless-room-create');
+  const confirmation = workbenchMessages.find(message => message.content === 'Created the QA group chat.');
+  assert.equal(confirmation.parentMessageId, ownerRequest.id);
+  assert.equal(confirmation.turnRequestId, 'qa-headless-room-create');
+  assert.ok(actionReceipts.some(receipt => receipt.action === 'room:approval-requested' && receipt.turnRequestId === 'qa-headless-room-create'));
 
   const projectAgent = await addAgent('QA project memory by Codex', 'projects');
   await request(`/api/agents/${projectAgent}`, 'PATCH', {
@@ -619,6 +716,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   await waitFor(() => request('/api/auth/status').catch(() => null));
   cookie = (await request('/api/auth/login', 'POST', { password: 'public-disposable-QA-fixture-only' })).cookie;
   const persisted = (await request('/api/rooms')).result.rooms;
+  assert.equal(persisted.find(item => item.id === modeRoom.id).workMode, 'plan');
   assert.equal(persisted.find(room => room.id === fork.id).memoryProjectId, 'Ceramic-Observatory');
   assert.equal(persisted.find(room => room.id === generalRoom.id).messages[0].memoryProjectId, 'Ceramic-Observatory');
   await continueProject(5, fork);
@@ -901,6 +999,13 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   await request('/api/settings', 'PATCH', { workMode: 'converse' });
   await context.sendToAgent('Please continue.');
   assert.equal(browserPrompts.length, callCountBeforeRevision + 2);
+  assertCurrentContext(browserPrompts.at(-1)[0].content);
+  const { result: { workMode } } = await request(`/api/rooms/${currentCallRoom.id}/work-mode`, 'PATCH', {
+    mode: 'converse', expectedMode: 'build'
+  });
+  currentCallRoom.workMode = workMode;
+  await context.sendToAgent('Please continue.');
+  assert.equal(browserPrompts.length, callCountBeforeRevision + 3);
   assert.doesNotMatch(browserPrompts.at(-1)[0].content, /QA-(CURRENT|PREVIOUS)-TOLERANCE|QA-(OLD|NEW)-GAUGE|QA-OTHER-PROJECT-/);
   t.diagnostic(`Revised-record Chat prompts: baseline ${promptSize([{ content: beforeRevision }])}; after correction ${promptSize([{ content: currentChatPrompt }])}. First Calls prompt after correction: ${promptSize(currentCallPrompt)}. Fixture calls reported no usage.`);
 });

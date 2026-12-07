@@ -42,9 +42,9 @@ test('actual distribution excludes private development material and includes pub
     if (/\.(?:md|js|mjs|html|json|py|ps1)$/i.test(file) && !file.includes('/vendor/')) {
       const text = await readFile(path.join(root, file), 'utf8');
       // Keep existing public legal attribution; reject personal runtime setup.
-      assert.equal(/\b(?:ExampleUser|ExampleAgent)\b|deadbeef/i.test(text), false, `Personal setup reference in ${file}`);
+      assert.equal(/\b(?:The6i|Serenity)\b|a2cd9311/i.test(text), false, `Personal setup reference in ${file}`);
       if (!['LICENSE.md', 'COMMERCIAL-LICENSE-TEMPLATE.md'].includes(file)) {
-        assert.equal(/\bExampleOwner\b/i.test(text), false, `Personal setup reference in ${file}`);
+        assert.equal(/\bDaymien\b/i.test(text), false, `Personal setup reference in ${file}`);
       }
     }
   }

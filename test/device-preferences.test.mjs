@@ -53,7 +53,7 @@ test('the agent interface follows the saved workspace theme across tabs', () => 
   assert.equal(root.dataset.theme, 'ember-dark');
   saved = 'unsupported';
   storageChanged({ key: null });
-  assert.equal(root.dataset.theme, 'aurora-dark');
+  assert.equal(root.dataset.theme, 'aurora-light');
 });
 
 test('denied storage access falls back in memory only for appearance preferences', () => {
@@ -121,6 +121,7 @@ test('appearance boot and theme/motion updates work when native storage throws',
     },
     $$: () => cards,
     getComputedStyle: () => ({ getPropertyValue: () => '#123456' }),
+    workspaceUsesGoogleAccount: () => false,
     syncNeuralMapTheme() {},
     matchMedia: () => ({ matches: false }),
     navigator: { userAgent: 'desktop' },
@@ -132,15 +133,15 @@ test('appearance boot and theme/motion updates work when native storage throws',
   vm.runInContext(preferenceSource, context, { filename: helperFile });
 
   const migration = extractBetween(appSource, 'function migrateLocalPreferences() {', '\n\nasync function prepareDevelopmentSession');
-  const appearance = extractBetween(appSource, 'function applyTheme(theme) {', 'function renderDeviceNotice() {');
+  const appearance = extractBetween(appSource, 'function applyTheme(theme,', 'function renderDeviceNotice() {');
   const initStart = appSource.indexOf('async function initialize() {');
   const preferenceStart = appSource.indexOf('  migrateLocalPreferences();', initStart);
   const bootPreferences = appSource.slice(preferenceStart, appSource.indexOf('  setMobileNavigation', preferenceStart));
   assert.ok(preferenceStart > initStart && bootPreferences.includes('applyDevicePreferences();'));
   vm.runInContext(`${migration}\n${appearance}\n${bootPreferences}`, context);
 
-  assert.equal(context.document.documentElement.dataset.theme, 'aurora-dark');
-  assert.equal(context.window.HexiGridPreferences.getItem('hexigrid-theme'), 'aurora-dark');
+  assert.equal(context.document.documentElement.dataset.theme, 'aurora-light');
+  assert.equal(context.window.HexiGridPreferences.getItem('hexigrid-theme'), null, 'the boot theme does not replace a saved preference');
   assert.equal(bodyClasses.get('reduce-motion'), false);
   assert.equal(bodyClasses.get('compact-ui'), false);
 

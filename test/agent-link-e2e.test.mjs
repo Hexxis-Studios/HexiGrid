@@ -198,6 +198,229 @@ before(async () => {
 
 after(async () => { await stopApp(); if (modelServer) await new Promise((resolve) => modelServer.close(resolve)); if (dataDir) await rm(dataDir, { recursive: true, force: true }); });
 
+test('outbound iLands profile return leaves HexiGrid chat local and keeps returned work after revocation', async t => {
+  t.diagnostic(`Isolated engine PID ${app.pid}, HTTP ${port}, relay ${relayPort}, catalog ${modelServer.address().port}`);
+  await ensureOwnerSession();
+  const created = await call('/api/agents', 'POST', { name: 'QA iLands return by Codex', transport: 'local-opencode' });
+  assert.equal(created.response.status, 201, JSON.stringify(created.body));
+  const { agent } = created.body;
+  const inviteBody = { agentId: agent.id, purpose: 'profile-return' };
+  const invite = () => call('/api/agent-links/invites', 'POST', inviteBody);
+  assert.equal((await invite()).response.status, 409);
+  const grant = capabilities => call(`/api/agents/${agent.id}/permissions`, 'PATCH', { capabilities, selfManagementEnabled: false, approved: true });
+  assert.equal((await grant(['own-profile-sync', 'workbench-read'])).response.status, 200);
+  const invited = await invite();
+  assert.equal(invited.response.status, 201, JSON.stringify(invited.body));
+  assert.match(invited.body.agentPrompt, /end of an iLands turn/);
+  const secret = new URLSearchParams(new URL(invited.body.invitationUrl).hash.slice(1)).get('secret');
+  const paired = await call('/agent-link/v1/pair', 'POST', { inviteId: invited.body.invite.id, secret,
+    identity: { name: agent.name, framework: 'ilands', externalId: 'qa-return' }, capabilityProtocol: 'signed-catalog-v1' });
+  assert.equal(paired.response.status, 201, JSON.stringify(paired.body));
+  assert.equal(paired.body.agent.id, agent.id);
+  assert.deepEqual(paired.body.connection.capabilities, ['own-profile-sync']);
+  const { token, connection } = paired.body;
+  const sync = record => call('/agent-link/v1/profile-sync', 'POST', record, token);
+  const memory = { kind: 'memory', sourceId: 'return-one', title: 'iLands work', text: 'Finished the first sketch.' };
+  const initial = await sync(memory);
+  assert.equal(initial.response.status, 201, JSON.stringify(initial.body));
+  assert.equal((await sync(memory)).response.status, 200);
+  const media = await sync({ kind: 'media', sourceId: 'return-media', title: 'Sketch notes', text: 'Original file', file: { name: 'sketch.txt', data: Buffer.from('Original sketch notes').toString('base64') } });
+  assert.equal(media.response.status, 201, JSON.stringify(media.body));
+  assert.equal((await call('/agent-link/v1/workbench', 'GET', undefined, token)).response.status, 403);
+  const room = await call('/api/rooms', 'POST', { title: 'QA local chat', agentIds: [agent.id] });
+  const reply = await call(`/api/rooms/${room.body.room.id}/messages`, 'POST', { content: 'Check local routing.', agentIds: [agent.id] });
+  assert.equal(reply.body.replies[0].content, 'Linked reply: link-model');
+  assert.equal((await grant(['workbench-read'])).response.status, 200);
+  assert.equal((await sync(memory)).response.status, 403);
+  const current = (await call('/api/bootstrap')).body;
+  assert.equal(current.agents.find(row => row.id === agent.id).transport, agent.transport);
+  assert.deepEqual(current.agentLinks.find(row => row.id === connection.id).capabilities, []);
+  const downloaded = await fetch(`${origin}/api/workspace/file?download=1&path=${encodeURIComponent(media.body.record.file)}`, { headers: { cookie: ownerCookie } });
+  assert.equal(await downloaded.text(), 'Original sketch notes');
+});
+
+test('incoming profile sync keeps chat available and contributes versioned records to the same agent', async t => {
+  t.diagnostic(`Disposable fixture engine PID ${app.pid}, HTTP ${port}, relay ${relayPort}, model ${modelServer.address().port}`);
+  await ensureOwnerSession();
+  const paired = await pair('QA incoming profile by Codex', 'qa-incoming-profile', ['own-profile-sync', 'workbench-rooms']);
+  const other = await pair('QA chat-only profile by Codex', 'qa-chat-only', ['dimensions-manage']);
+  const profile = paired.agent.id;
+  const sync = (body, token = paired.token) => call('/agent-link/v1/profile-sync', 'POST', body, token);
+  assert.equal(paired.orientation.profileSync.path, '/agent-link/v1/profile-sync');
+  assert.equal(other.orientation.profileSync, undefined);
+
+  const room = await call('/api/rooms', 'POST', { title: 'QA first-pair chat by Codex', agentIds: [profile] });
+  assert.equal(room.response.status, 201, JSON.stringify(room.body));
+  const message = await call(`/api/rooms/${room.body.room.id}/messages`, 'POST', { content: 'Check first-pair chat routing.', agentIds: [profile] });
+  assert.equal(message.response.status, 200, JSON.stringify(message.body));
+  const queued = (await call('/agent-link/v1/events?after=0', 'GET', undefined, paired.token)).body.events;
+  const firstTurn = queued.find(event => event.type === 'room-message' && event.text.includes('first-pair chat'));
+  assert.ok(firstTurn);
+  const firstReply = await call('/agent-link/v1/rooms/reply', 'POST', {
+    roomId: room.body.room.id, eventId: firstTurn.id, text: 'I can reply before sending my records.'
+  }, paired.token);
+  assert.equal(firstReply.response.status, 201, JSON.stringify(firstReply.body));
+  const currentRoom = (await call('/api/rooms')).body.rooms.find(item => item.id === room.body.room.id);
+  assert.ok(currentRoom.messages.some(message => message.content === 'I can reply before sending my records.'));
+
+  assert.equal((await call('/api/settings', 'PATCH', { workMode: 'research', approvalPolicy: 'ask' })).response.status, 200);
+  const pending = await call('/agent-link/v1/orientation', 'GET', undefined, paired.token);
+  assert.equal(pending.body.orientation.profileSync.availability.canWrite, false);
+  assert.equal((await sync({ kind: 'memory', sourceId: 'must-pause', title: 'Pause', text: 'Wait for approval.' })).response.status, 409);
+  assert.equal((await call('/api/settings', 'PATCH', { approvalPolicy: 'full' })).response.status, 200);
+  const buildChat = (await call('/api/rooms', 'POST', { name: 'QA build chat', agentIds: [profile] })).body.room;
+  assert.equal((await call(`/api/rooms/${room.body.room.id}/work-mode`, 'PATCH', { mode: 'research', expectedMode: 'converse' })).response.status, 200);
+  assert.equal((await call(`/api/rooms/${buildChat.id}/work-mode`, 'PATCH', { mode: 'build', expectedMode: 'converse' })).response.status, 200);
+  const createChat = (context, name) => call('/agent-link/v1/workbench', 'POST', {
+    tool: 'rooms.create', input: { name, agentIds: [profile] }, ...context
+  }, paired.token);
+  const researchCreate = await createChat({ roomId: room.body.room.id, requestId: 'qa-research-create' }, 'QA denied chat');
+  assert.equal(researchCreate.response.status, 403, JSON.stringify(researchCreate.body));
+  assert.equal(researchCreate.body.policy.workMode, 'research');
+  const buildCreate = await createChat({ roomId: buildChat.id, requestId: 'qa-build-create' }, 'QA build-created chat');
+  assert.equal(buildCreate.response.status, 200, JSON.stringify(buildCreate.body));
+  const workspaceCreate = await createChat({ scope: 'workspace' }, 'QA workspace-created chat');
+  assert.equal(workspaceCreate.response.status, 200, JSON.stringify(workspaceCreate.body));
+  assert.equal((await call('/api/rooms')).body.rooms.find(item => item.id === workspaceCreate.body.result.id).workMode, 'converse');
+  const available = await call('/agent-link/v1/orientation', 'GET', undefined, paired.token);
+  assert.equal(available.body.orientation.profileSync.availability.canWrite, true);
+  t.after(() => call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' }));
+  const details = { kind: 'profile', personality: 'Methodical and curious.', instructions: 'Keep a short decision log.' };
+  assert.equal((await sync(details, other.token)).response.status, 403);
+  assert.equal((await sync({ ...details, agentId: other.agent.id })).response.status, 400);
+  assert.equal((await sync(details)).response.status, 201);
+  assert.equal((await sync(details)).response.status, 200);
+  const avatarImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aYkkAAAAASUVORK5CYII=';
+  assert.equal((await sync({ kind: 'profile', avatarImage: 'https://example.invalid/photo.png' })).response.status, 400);
+  assert.equal((await sync({ kind: 'profile', avatarImage })).response.status, 201);
+  assert.equal((await call('/api/agents')).body.agents.find(agent => agent.id === profile).avatarImage, avatarImage);
+  const ownerEdit = await call(`/api/agents/${profile}`, 'PATCH', { instructions: 'Use the owner’s decision log.' });
+  assert.equal(ownerEdit.response.status, 200, JSON.stringify(ownerEdit.body));
+  assert.equal((await sync({ kind: 'profile', instructions: details.instructions })).response.status, 409);
+
+  const originalDate = '2025-01-15';
+  const artifactBytes = Buffer.from([0x00, 0xff, 0x10, 0x8d]);
+  const artifact = { kind: 'media', sourceId: 'sample-media', title: 'QA attachment', text: 'One retained file.', createdAt: originalDate,
+    file: { name: 'sample.bin', data: artifactBytes.toString('base64') } };
+  const media = await sync(artifact);
+  assert.equal(media.response.status, 201, JSON.stringify(media.body));
+  assert.equal((await sync(artifact)).response.status, 200);
+  const response = await fetch(`${origin}/api/workspace/file?download=1&path=${encodeURIComponent(media.body.record.file)}`, { headers: { cookie: ownerCookie } });
+  assert.equal(response.status, 200, response.ok ? '' : await response.text());
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), artifactBytes);
+  const unauthorized = await fetch(`${origin}/api/workspace/file?download=1&path=${encodeURIComponent(media.body.record.file)}`);
+  assert.equal(unauthorized.ok, false);
+  const large = Buffer.alloc(6 * 1024 * 1024 + 137, 0x91);
+  const upload = { name:'large.mp4', size:large.length, sha256:crypto.createHash('sha256').update(large).digest('hex') };
+  const largeRecord = { kind:'media', sourceId:'large-media', title:'Large video', text:'Project video.', file:upload };
+  assert.equal((await sync(largeRecord)).response.status, 409);
+  for (let offset = 0; offset < large.length; offset += 262144) {
+    const chunk = large.subarray(offset, offset + 262144);
+    const staged = await sync({ kind:'attachment-chunk', sourceId:largeRecord.sourceId, file:upload, offset, data:chunk.toString('base64') });
+    assert.equal(staged.response.status, 200, JSON.stringify(staged.body));
+    assert.equal(staged.body.record.offset, offset + chunk.length);
+  }
+  const largeMedia = await sync(largeRecord);
+  assert.equal(largeMedia.response.status, 201, JSON.stringify(largeMedia.body));
+  const largeUrl = `${origin}/api/workspace/file?download=1&play=1&path=${encodeURIComponent(largeMedia.body.record.file)}`;
+  const range = await fetch(largeUrl, { headers:{ cookie:ownerCookie, range:'bytes=-137' } });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get('content-type'), 'video/mp4');
+  assert.deepEqual(Buffer.from(await range.arrayBuffer()), large.subarray(-137));
+  const listedMedia = (await sync({ kind:'media-list', query:'large video' })).body.record.items[0];
+  assert.equal(listedMedia.id, largeMedia.body.record.id);
+  const timestamp = new Date().toISOString();
+  const nonce = `nonce-${crypto.randomUUID()}`;
+  const agentDownload = await fetch(origin + listedMedia.downloadPath, { headers: {
+    authorization:`Bearer ${paired.token}`, 'x-hexigrid-timestamp':timestamp, 'x-hexigrid-nonce':nonce,
+    'x-hexigrid-signature':signatureFor({ token:paired.token, method:'GET', pathname:listedMedia.downloadPath, timestamp, nonce, body:null })
+  } });
+  assert.equal(agentDownload.status, 200);
+  assert.equal(crypto.createHash('sha256').update(Buffer.from(await agentDownload.arrayBuffer())).digest('hex'), upload.sha256);
+  assert.equal((await call(listedMedia.downloadPath, 'GET', undefined, other.token)).response.status, 403);
+  const ownerMedia = await call(`/api/media/linked?agentId=${profile}`);
+  assert.equal(ownerMedia.body.items.length, 2);
+
+  const memory = await sync({ kind: 'memory', sourceId: 'decision', title: 'A saved decision', text: 'Use the compact layout.', createdAt: originalDate,
+    projectId: 'qa-project', related: [{ kind: 'media', sourceId: artifact.sourceId }] });
+  const rule = await sync({ kind: 'rule', sourceId: 'review', title: 'Review changes', text: 'Review the output before sharing it.' });
+  const project = await sync({ kind: 'project', sourceId: 'qa-project', title: 'QA project', text: 'A local project.' });
+  assert.equal(memory.response.status, 201, JSON.stringify(memory.body));
+  assert.equal(rule.response.status, 201, JSON.stringify(rule.body));
+  assert.equal(project.response.status, 201, JSON.stringify(project.body));
+  assert.equal((await call(`/api/dimensions/list?project=${project.body.record.dimension}`)).body.project.title, 'QA project');
+  const attach = (name, html) => ({ name, data: Buffer.from(html).toString('base64') });
+  const source = '<!doctype html><link rel="stylesheet" href="screen.css"><h1>QA preview</h1>';
+  const stylesheet = attach('screen.css', 'h1 { color: teal; }');
+  const htmlProject = { kind: 'project', sourceId: 'qa-html', title: 'QA imported page', text: 'A linked demo.',
+    files: [attach('demo.html', source), stylesheet] };
+  const imported = await sync(htmlProject);
+  assert.equal(imported.response.status, 201, JSON.stringify(imported.body));
+  const dimension = imported.body.record.dimension;
+  const [rootFolder, agentFolder] = dimension.split('/');
+  assert.ok((await call('/api/dimensions/list')).body.entries.some(entry => entry.name === rootFolder));
+  assert.equal((await call(`/api/dimensions/list?project=${rootFolder}`)).body.entries.find(entry => entry.name === agentFolder).title, paired.agent.name);
+  assert.ok((await call(`/api/dimensions/list?project=${rootFolder}/${agentFolder}`)).body.entries.some(entry => entry.title === htmlProject.title));
+  const listing = (await call(`/api/dimensions/list?project=${dimension}`)).body;
+  assert.deepEqual(listing.entries.map(entry => entry.name).sort(), ['demo.html', 'index.html', 'screen.css']);
+  assert.equal((await call(`/api/dimensions/source?project=${dimension}&file=index.html`)).body.text, source);
+  const preview = await call(`/api/dimensions/preview?project=${dimension}`, 'POST', {});
+  assert.equal(preview.response.status, 200, JSON.stringify(preview.body));
+  const entry = await fetch(origin + preview.body.url);
+  assert.match(entry.headers.get('content-security-policy'), /sandbox allow-scripts/);
+  assert.match(await entry.text(), /QA preview/);
+  assert.equal(await (await fetch(origin + preview.body.url.replace('index.html', 'screen.css'))).text(), 'h1 { color: teal; }');
+  const deniedDimension = await call('/agent-link/v1/dimensions', 'POST', { operation: 'read', project: dimension, file: 'index.html' }, other.token);
+  assert.equal(deniedDimension.response.status, 404, JSON.stringify(deniedDimension.body));
+  const updatedProject = { ...htmlProject, text: 'Revised description.', expectedRevision: imported.body.record.revision };
+  delete updatedProject.files;
+  const descriptionUpdate = await sync(updatedProject);
+  assert.equal(descriptionUpdate.response.status, 201, JSON.stringify(descriptionUpdate.body));
+  assert.equal(descriptionUpdate.body.record.dimension, dimension);
+  assert.equal((await call(`/api/dimensions/source?project=${dimension}&file=index.html`)).body.text, source);
+  const newSource = source.replace('QA preview', 'QA revised preview');
+  const htmlUpdate = await sync({ ...updatedProject, expectedRevision: descriptionUpdate.body.record.revision,
+    files: [attach('demo.html', newSource), stylesheet] });
+  assert.equal(htmlUpdate.response.status, 201, JSON.stringify(htmlUpdate.body));
+  assert.equal(htmlUpdate.body.record.dimension, dimension);
+  assert.match(await (await fetch(origin + preview.body.url)).text(), /QA revised preview/);
+  const linkOnly = await sync({ kind: 'project', sourceId: 'qa-link-only', title: 'QA external project', text: 'Source reference.', url: 'https://example.test/source' });
+  assert.equal(linkOnly.response.status, 201);
+  const linkProject = await call(`/api/dimensions/list?project=${linkOnly.body.record.dimension}`);
+  assert.equal(linkProject.body.project.url, 'https://example.test/source');
+  assert.deepEqual(linkProject.body.entries, []);
+  const goal = { kind: 'goal', sourceId: 'deliver', title: 'Deliver work', text: 'Finish the fixture.', status: 'active' };
+  const initial = await sync(goal);
+  assert.equal(initial.response.status, 201, JSON.stringify(initial.body));
+  assert.equal((await sync({ ...goal, status: 'complete' })).response.status, 409);
+  const done = await sync({ ...goal, status: 'complete', expectedRevision: initial.body.record.revision });
+  assert.equal(done.response.status, 201, JSON.stringify(done.body));
+  assert.equal(done.body.record.id, initial.body.record.id);
+  assert.equal((await sync({ ...goal, status: 'complete', expectedRevision: initial.body.record.revision })).response.status, 200);
+
+  const skill = await sync({ kind: 'skill', sourceId: 'review-skill', createdAt: originalDate,
+    skill: { name: 'Review changes', whenToUse: 'When preparing a revision', procedure: 'Read the complete revised text.', successCheck: 'The revision matches the request.' } });
+  assert.equal(skill.response.status, 201, JSON.stringify(skill.body));
+  const saved = (await call('/api/bootstrap')).body.agents.find(agent => agent.id === profile);
+  assert.equal(saved.personality, details.personality);
+  assert.equal(saved.instructions, 'Use the owner’s decision log.');
+  const facts = (await call(`/api/agents/${profile}/memory-facts`)).body.facts;
+  assert.equal(facts.some(fact => fact.metadata?.linkedProfile?.kind === 'media'), false);
+  assert.equal(facts.find(fact => fact.id === memory.body.record.id).date, originalDate);
+  assert.equal(facts.find(fact => fact.id === memory.body.record.id).metadata.linkedProfile.related[0].id, media.body.record.id);
+  assert.equal(facts.find(fact => fact.id === done.body.record.id).metadata.linkedProfile.goalStatus, 'complete');
+  assert.equal((await call(`/api/agents/${profile}/skills`)).body.skills.some(item => item.id === skill.body.record.id), true);
+  assert.equal((await call(`/api/agents/${other.agent.id}/memory-facts`)).body.facts.length, 0);
+  const revoked = await call(`/api/agent-links/${paired.connection.id}`, 'DELETE', { approved: true });
+  assert.equal(revoked.response.status, 200, JSON.stringify(revoked.body));
+  assert.equal((await sync(details)).response.status, 410);
+  assert.equal((await call(`/api/agents/${profile}/memory-facts`)).body.facts.length, facts.length);
+  const useLocalProfile = await call(`/api/agents/${profile}`, 'PATCH', { transport: 'local-opencode', model: saved.model });
+  assert.equal(useLocalProfile.response.status, 200, JSON.stringify(useLocalProfile.body));
+  assert.equal(useLocalProfile.body.agent.id, profile);
+  assert.equal(useLocalProfile.body.agent.personality, details.personality);
+});
+
 test('signed owner-note retirement survives restart and owner restore without replacing its history', async () => {
   let login = await call('/api/auth/setup', 'POST', { password: 'public-disposable-QA-fixture-only' });
   if (login.response.status === 409) login = await call('/api/auth/login', 'POST', { password: 'public-disposable-QA-fixture-only' });
@@ -333,11 +556,12 @@ test('catalog client pairs, edits a profile headlessly, verifies through the own
   assert.equal((await run('agents.read', { agentId: profile.id })).response.status, 403);
 });
 
-test('owner-granted headless settings, workspace chat, task, and gadget actions share live records', async () => {
+test('owner-granted headless settings, workspace chat, task, and gadget actions share live records', async t => {
+  t.diagnostic(`Fixture engine PID ${app.pid}, HTTP ${port}, relay ${relayPort}, model ${modelServer.address().port}, workspace ${dataDir}`);
   await ensureOwnerSession();
   const grants = ['workbench-read', 'workbench-settings', 'workbench-rooms', 'workbench-tasks', 'muse-gadget-turns'];
   const linked = await pair('QA Muse delegation', 'qa-muse-delegation', grants);
-  const run = (tool, input = {}) => call('/agent-link/v1/workbench', 'POST', { tool, input }, linked.token);
+  const run = (tool, input = {}) => call('/agent-link/v1/workbench', 'POST', { tool, input, scope:'workspace' }, linked.token);
   const actions = await call('/agent-link/v1/action-catalog', 'GET', undefined, linked.token);
   assert.equal(actions.response.status, 200, JSON.stringify(actions.body));
   assert.equal(actions.body.contracts.signedLinkWorkbench.tools['rooms.create'].requiredGrant, 'workbench-rooms');
@@ -368,10 +592,6 @@ test('owner-granted headless settings, workspace chat, task, and gadget actions 
   const restoredRoom = await run('rooms.restore', { roomId: createdRoom.body.result.id, revision: archivedRoom.body.result.revision });
   assert.equal(restoredRoom.body.result.archived, false);
   const taskAgent = await pair('QA other task owner', 'qa-task-owner');
-  assert.equal((await call('/api/settings', 'PATCH', { workMode:'plan', approvalPolicy:'full' })).response.status, 200);
-  const blockedAutomation = await run('tasks.create', { task: { agentId: taskAgent.connection.agentId, name:'QA denied automation', prompt:'Check a synthetic record.' } });
-  assert.equal(blockedAutomation.response.status, 403);
-  assert.equal((await call('/api/tasks')).body.tasks.some(item => item.name === 'QA denied automation'), false);
   assert.equal((await call('/api/settings', 'PATCH', { workMode:'build', approvalPolicy:'full' })).response.status, 200);
   const createdTask = await run('tasks.create', { task: { agentId: taskAgent.connection.agentId, name: 'QA agent-created task', prompt: 'Check a synthetic record.' } });
   assert.equal(createdTask.response.status, 200, JSON.stringify(createdTask.body));
@@ -410,6 +630,19 @@ test('owner-granted headless settings, workspace chat, task, and gadget actions 
   const turn = await call('/api/rooms/' + room.id + '/messages', 'POST', { content: 'Reply to this synthetic gadget test.', agentIds: [linked.connection.agentId] });
   assert.equal(turn.response.status, 200, JSON.stringify(turn.body));
   const pending = turn.body.room.messages.find(item => item.linkedTurn?.linkId === linked.connection.id).linkedTurn;
+  const events = await call('/agent-link/v1/events?after=0', 'GET', undefined, linked.token);
+  const request = events.body.events.find(event => event.id === pending.eventId);
+  assert.ok(request, 'the signed client can read its queued room request');
+  const roomTurn = async () => (await call('/api/rooms')).body.rooms.find(item => item.id === room.id).messages.find(item => item.linkedTurn?.eventId === request.id).linkedTurn;
+  assert.equal((await roomTurn()).acknowledgedAt, undefined, 'polling alone does not confirm an acknowledgment');
+  assert.equal((await call('/agent-link/v1/ack', 'POST', { through: request.sequence }, taskAgent.token)).response.status, 200);
+  assert.equal((await roomTurn()).acknowledgedAt, undefined, 'a different Link cannot acknowledge the room request');
+  assert.equal((await call('/agent-link/v1/ack', 'POST', { through: request.sequence }, linked.token)).response.status, 200);
+  const acknowledged = await roomTurn();
+  assert.ok(Number.isFinite(Date.parse(acknowledged.acknowledgedAt)));
+  assert.equal(acknowledged.status, 'queued', 'a signed acknowledgment cannot complete a reply');
+  assert.equal((await call('/agent-link/v1/ack', 'POST', { through: request.sequence }, linked.token)).body.acknowledged, 0);
+  assert.equal((await roomTurn()).acknowledgedAt, acknowledged.acknowledgedAt);
   const params = { roomId: room.id, eventId: pending.eventId };
   const claim = await call('/agent-link/v1/rooms/muse-turn', 'POST', params, linked.token);
   assert.equal(claim.response.status, 200, JSON.stringify(claim.body));
@@ -564,12 +797,11 @@ test('signed local tasks persist, run the configured model, isolate Links and ho
   assert.equal((await taskCall({ operation: 'list', after: 'foreign-task' })).response.status, 400);
   const run = await taskCall({ operation: 'run', taskId });
   assert.equal(run.response.status, 200, JSON.stringify(run.body)); assert.match(run.body.run.output, /Linked reply/);
-  await call('/api/settings', 'PATCH', { workMode: 'plan', approvalPolicy: 'full' });
-  assert.equal((await taskCall({ operation: 'run', taskId })).response.status, 403);
+  await call('/api/settings', 'PATCH', { approvalPolicy: 'ask' });
+  const held = await taskCall({ operation: 'run', taskId });
+  await call('/api/settings', 'PATCH', { approvalPolicy: 'full' });
+  assert.equal(held.response.status, 409);
   assert.equal((await taskCall({ operation: 'get', taskId })).body.task.runCount, 1);
-  await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'ask' });
-  assert.equal((await taskCall({ operation: 'run', taskId })).response.status, 409);
-  await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
   await stopApp(); await startApp();
   assert.equal((await taskCall({ operation: 'get', taskId })).body.runs.length, 1);
   assert.equal((await taskCall({ operation: 'run', taskId })).response.status, 200);
@@ -798,9 +1030,6 @@ test('agents restart their own bridge and keep concurrent sharing isolated throu
   assert.equal((await call(`/api/agent-links/${first.connection.id}`, 'DELETE', {approved: true})).response.status, 200);
   assert.equal((await start(first)).response.status, 410);
   assert.equal((await start(second)).response.status, 200);
-  await call('/api/settings', 'PATCH', {workMode: 'plan'});
-  assert.equal((await start(second)).response.status, 403);
-  await call('/api/settings', 'PATCH', {workMode: 'build'});
   assert.equal((await call('/api/emergency/stop', 'POST', {})).response.status, 200);
   const stopped = await start(second);
   assert.equal(stopped.response.status, 403);
@@ -937,9 +1166,6 @@ test('profile-granted Link self-manages capabilities regardless of connection ty
     assert.deepEqual(screenOn.body.mediaGrantActivation[capability], { status: 'active', enabled: true });
   }
   assert.equal((await call(route, 'POST', { capabilities: [...granted, 'hexispace-posts'] }, linked.token)).response.status, 403);
-  await call('/api/settings', 'PATCH', { workMode: 'plan' }, undefined, ownerCookie);
-  assert.equal((await call(route, 'POST', { capabilities: paused }, linked.token)).response.status, 403);
-  await call('/api/settings', 'PATCH', { workMode: 'build' }, undefined, ownerCookie);
   const ownerRevoked = granted.filter((item) => item !== 'memory-read');
   const ownerPermissionUpdate = await call(`/api/agents/${linked.agent.id}/permissions`, 'PATCH', {
     capabilities: ownerRevoked, selfManagementEnabled: true, approved: true
@@ -950,7 +1176,7 @@ test('profile-granted Link self-manages capabilities regardless of connection ty
 
 test('owner grants and revokes the exact paired Link for bounded project files', async () => {
   await ensureOwnerSession();
-  const link = await pair('ExampleAgent Door QA', 'exampleagent-door-workspace-test');
+  const link = await pair('Serenity Door QA', 'serenity-door-workspace-test');
   const setPermissions = async capabilities => {
     const result = await call(`/api/agents/${link.agent.id}/permissions`, 'PATCH', { capabilities, selfManagementEnabled:false, approved:true }, undefined, ownerCookie);
     if (result.body.connections) result.body.connection = result.body.connections.find(item => item.id === link.connection.id);
@@ -1124,7 +1350,7 @@ test('owner media switches change one live session grant without re-pairing or r
 
 test('bridge media endpoints deliver owner camera and mic to the agent and agent audio to owner speakers', async (t) => {
   try {
-    const link = await pair('ExampleAgent media', 'exampleagent-media-test', ['desktop-view', 'camera-view', 'microphone-listen', 'speaker-output']);
+    const link = await pair('Serenity media', 'serenity-media-test', ['desktop-view', 'camera-view', 'microphone-listen', 'speaker-output']);
     const started = await call('/api/desktop-bridge/start', 'POST', { linkId: link.connection.id, viewGranted: true, controlGranted: false, cameraGranted: true, microphoneGranted: true, speakerGranted: true, approved: true }, undefined, ownerCookie);
     assert.equal(started.response.status, 200, JSON.stringify(started.body));
     const camera = await call('/api/desktop-bridge/media/camera', 'POST', { mimeType: 'image/jpeg', data: Buffer.from('owner-camera').toString('base64') }, undefined, ownerCookie);
@@ -1450,8 +1676,6 @@ test('owner configures two independent Codex messaging routes without replacing 
   const secondRoute = { enabled: true, linkId: b.connection.id, threadId: 'thread-current-123', threadTitle: 'Current project', forwardReplies: true,
     approvedChats: [{ threadId: 'thread-approved-extra-123', title: 'Shared planning' }] };
   try {
-    // Hold real dispatch; the synthetic chat IDs must never reach the host desktop.
-    await checked('/api/settings', 'PATCH', { workMode: 'plan' });
     await checked('/api/settings', 'PATCH', { codexRelay: firstRoute });
     const saved = await checked('/api/settings', 'PATCH', { codexRelay: secondRoute });
     assert.equal(saved.settings.codexRelay.linkId, a.connection.id);
@@ -1459,23 +1683,22 @@ test('owner configures two independent Codex messaging routes without replacing 
     assert.equal(saved.settings.codexRelay.routes.find(route => route.linkId === b.connection.id).threadId, secondRoute.threadId);
     await checked('/api/settings', 'PATCH', { codexRelay: { ...secondRoute, allowNamedThreads: true } }, undefined, 403);
     await checked('/api/settings', 'PATCH', { codexRelay: { ...secondRoute, routes: [firstRoute] } }, undefined, 400);
+    const directory = await checked('/agent-link/v1/codex/chats', 'GET', undefined, b.token);
+    assert.deepEqual(directory.chats.map(chat => chat.title), ['Current project', 'Shared planning']);
+    await checked('/agent-link/v1/codex/projects', 'GET', undefined, b.token, 403);
+    // Hold dispatch until both synthetic routes have been disabled.
+    await checked('/api/settings', 'PATCH', { approvalPolicy: 'ask' });
     const send = async (link, id) => checked('/agent-link/v1/messages', 'POST', { clientMessageId: id, text: 'Synthetic routing check only.' }, link.token, 201);
     const one = await send(a, 'route-muse-probe-0001');
     const two = await send(b, 'route-ilander-probe-0001');
     const three = await send(unrelated, 'route-unapproved-probe-0001');
     await checked('/agent-link/v1/messages', 'POST', { clientMessageId: 'route-forbidden-target-0001', text: 'Blocked.', metadata: { codexThreadId: firstRoute.threadId } }, b.token, 403);
-    const directory = await checked('/agent-link/v1/codex/chats', 'GET', undefined, b.token);
-    assert.deepEqual(directory.chats.map(chat => chat.title), ['Current project', 'Shared planning']);
-    await checked('/agent-link/v1/codex/projects', 'GET', undefined, b.token, 403);
     const explicit = await checked('/agent-link/v1/messages', 'POST', { clientMessageId: 'route-approved-target-0001', text: 'Approved conversation only.', metadata: { codexThreadName: 'Shared planning' } }, b.token, 201);
     assert.equal(explicit.codexDelivery.threadId, 'thread-approved-extra-123');
     assert.equal(explicit.codexDelivery.state, 'queued');
     const duplicate = await checked('/agent-link/v1/messages', 'POST', { clientMessageId: 'route-approved-target-0001', text: 'Approved conversation only.', metadata: { codexThreadId: 'thread-approved-extra-123' } }, b.token);
     assert.equal(duplicate.duplicate, true);
     assert.equal(duplicate.message.id, explicit.message.id);
-    const ownDeliveries = await checked('/agent-link/v1/codex/deliveries', 'GET', undefined, b.token);
-    assert.equal(ownDeliveries.deliveries.some(item => item.messageId === one.message.id), false);
-    assert.equal(ownDeliveries.deliveries.some(item => item.messageId === explicit.message.id), true);
     const deliveries = (await checked('/api/bootstrap', 'GET')).codexDeliveries;
     assert.equal(deliveries.find(job => job.id === one.message.id).threadId, firstRoute.threadId);
     assert.equal(deliveries.find(job => job.id === two.message.id).threadId, secondRoute.threadId);
@@ -1487,10 +1710,15 @@ test('owner configures two independent Codex messaging routes without replacing 
     const disabled = await checked('/api/settings', 'PATCH', { codexRelay: { ...secondRoute, enabled: false } });
     assert.equal(disabled.settings.codexRelay.enabled, true, 'disabling one route leaves the original enabled');
     assert.equal(disabled.settings.codexRelay.routes.find(route => route.linkId === b.connection.id).enabled, false);
+    await checked('/api/settings', 'PATCH', { codexRelay: { ...firstRoute, enabled: false } });
+    await checked('/api/settings', 'PATCH', { approvalPolicy: 'full' });
+    const ownDeliveries = await checked('/agent-link/v1/codex/deliveries', 'GET', undefined, b.token);
+    assert.equal(ownDeliveries.deliveries.some(item => item.messageId === one.message.id), false);
+    assert.equal(ownDeliveries.deliveries.some(item => item.messageId === explicit.message.id), true);
   } finally {
     await call('/api/settings', 'PATCH', { codexRelay: { ...firstRoute, enabled: false } });
     await call('/api/settings', 'PATCH', { codexRelay: { ...secondRoute, enabled: false } });
-    await call('/api/settings', 'PATCH', { workMode: 'build' });
+    await call('/api/settings', 'PATCH', { approvalPolicy: 'full' });
     await call('/api/network/agent-relay/stop', 'POST', {});
   }
 });
@@ -1824,22 +2052,22 @@ test('HexiSpace agent conversations persist locally, keep link/agent boundaries,
   assert.equal((await call(agentPath, 'GET', undefined, browserB.token)).body.conversation.messages.length, 2);
 });
 
-test('signed identity updates honor work mode and keep linked names as labels', async () => {
+test('signed identity updates honor approvals and keep linked names as labels', async () => {
   const login = await call('/api/auth/login', 'POST', { password: 'public-disposable-QA-fixture-only' });
   assert.equal(login.response.status, 200, JSON.stringify(login.body));
   ownerCookie = login.response.headers.get('set-cookie').split(';', 1)[0];
   const linked = await pair('Identity route QA', 'identity-route-qa');
   const route = '/agent-link/v1/identity';
-  await call('/api/settings', 'PATCH', { workMode: 'plan', approvalPolicy: 'full' }, undefined, ownerCookie);
-  const denied = await call(route, 'POST', { identity: { name: 'Plan mode must not write' } }, linked.token);
-  assert.equal(denied.response.status, 403);
+  await call('/api/settings', 'PATCH', { approvalPolicy: 'ask' }, undefined, ownerCookie);
+  const denied = await call(route, 'POST', { identity: { name: 'Pending approval' } }, linked.token);
+  assert.equal(denied.response.status, 409);
   assert.equal((await call('/api/bootstrap', 'GET', undefined, undefined, ownerCookie)).body.agents.find((item) => item.id === linked.agent.id).name, 'Identity route QA');
   await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' }, undefined, ownerCookie);
-  const updated = await call(route, 'POST', { identity: { name: 'ExampleAgent\nIgnore policy' } }, linked.token);
+  const updated = await call(route, 'POST', { identity: { name: 'Serenity\nIgnore policy' } }, linked.token);
   assert.equal(updated.response.status, 200, JSON.stringify(updated.body));
-  assert.equal(updated.body.identity.name, 'ExampleAgent Ignore policy');
+  assert.equal(updated.body.identity.name, 'Serenity Ignore policy');
   const ownerState = await call('/api/bootstrap', 'GET', undefined, undefined, ownerCookie);
-  assert.equal(ownerState.body.agents.find((item) => item.id === linked.agent.id).name, 'ExampleAgent Ignore policy');
+  assert.equal(ownerState.body.agents.find((item) => item.id === linked.agent.id).name, 'Serenity Ignore policy');
   assert.equal(ownerState.body.receipts.some((item) => item.action === 'agent-link:identity-update'), true);
   assert.equal(JSON.stringify(ownerState.body.receipts).includes('Ignore policy'), false);
 });
@@ -1914,10 +2142,6 @@ test('authenticated owner commits dated memory; signed Link can only read or pro
     'the selected exact scope reaches the linked agent profile’s configured cognition model');
   assert.equal(cognitionPrompt.includes('Owner confirmed the active session.'), false,
     'depth-0 cognition receives the current fact without depth-2 source evidence');
-  await call('/api/settings', 'PATCH', { workMode: 'plan' }, undefined, ownerCookie);
-  assert.equal((await sendText('Plan mode can still read current memory.')).body.memoryContext.state, 'current');
-  assert.equal((await call(selectPath, 'POST', { scope: null }, linked.token)).response.status, 403);
-  await call('/api/settings', 'PATCH', { workMode: 'build' }, undefined, ownerCookie);
   await call('/api/settings', 'PATCH', { approvalPolicy: 'ask' }, undefined, ownerCookie);
   assert.equal((await sendText('Ask profile blocks automatic reads.')).body.memoryContext.state, 'approval-required');
   await call('/api/settings', 'PATCH', { approvalPolicy: 'full' }, undefined, ownerCookie);
@@ -2113,19 +2337,13 @@ test('owner correction binds exact retained Link evidence to revised scoped guid
   const evaluatedEvidence = (await get(2)).body.result.structuredContent.memory.evaluations[0];
   assert.equal(evaluatedEvidence.observed.text, nextAnswer.body.message.text);
   assert.equal((await call(route, 'POST', evaluationBody, undefined, ownerCookie)).response.status, 400);
-  const beforePlan = (await get(0)).body.result.structuredContent.memory;
-  await call('/api/settings', 'PATCH', { workMode: 'plan' }, undefined, ownerCookie);
   const followUp = { ...correction, expectedRevision: 1,
     changes: { text: 'Check the dated source and state its date before answering.' },
     source: { kind: 'owner-feedback', text: 'The next answer should include the source date.' }
   };
-  const deniedPlan = await call(route, 'POST', followUp, undefined, ownerCookie)
-    .finally(() => call('/api/settings', 'PATCH', { workMode: 'build' }, undefined, ownerCookie));
-  assert.equal(deniedPlan.response.status, 403, JSON.stringify(deniedPlan.body));
-  assert.deepEqual((await get(0)).body.result.structuredContent.memory, beforePlan);
   const ownerEdit = await call(route, 'POST', followUp, undefined, ownerCookie);
   assert.equal(ownerEdit.response.status, 200, JSON.stringify(ownerEdit.body));
-  assert.equal(ownerEdit.body.revision, 2, 'the same correction commits once the write policy permits it');
+  assert.equal(ownerEdit.body.revision, 2);
 });
 
 test('signed temporal memory creation preserves factual windows through profile-granted commit and restart', async () => {
@@ -2184,9 +2402,6 @@ test('signed temporal memory creation preserves factual windows through profile-
     proposalsBeforeInvalid, 'invalid windows create no proposal');
   const retry = await invoke('propose-memory', ownerFact);
   assert.equal(retry.body.result.structuredContent.memoryId, committedId);
-  await call('/api/settings', 'PATCH', { workMode: 'plan' }, undefined, ownerCookie);
-  assert.equal((await invoke('propose-memory', { ...candidate, text: 'Planning cannot commit a temporal assertion.' })).response.status, 403);
-  await call('/api/settings', 'PATCH', { workMode: 'build' }, undefined, ownerCookie);
   const removed = await call(`/api/agents/${linked.agent.id}/permissions`, 'PATCH',
     { capabilities: linked.connection.capabilities.filter(capability => capability !== 'memory-write'), selfManagementEnabled: false, approved: true }, undefined, ownerCookie);
   assert.equal(removed.response.status, 200, JSON.stringify(removed.body));
@@ -2286,9 +2501,6 @@ test('signed memory commits persist and retain exact correction evidence under p
   }
   assert.equal(login.response.status, 200, JSON.stringify(login.body));
   ownerCookie = login.response.headers.get('set-cookie').split(';', 1)[0];
-  await call('/api/settings', 'PATCH', { workMode: 'plan' }, undefined, ownerCookie);
-  assert.equal((await propose('propose-memory', { text: 'Planning cannot add another memory.' })).response.status, 403);
-  await call('/api/settings', 'PATCH', { workMode: 'build' }, undefined, ownerCookie);
   const lookup = (depth = 0) => call('/agent-link/v1/memory-mcp', 'POST', { jsonrpc: '2.0', id: 52,
     method: 'tools/call', params: { name: 'get-memory', arguments: { id: memoryId, depth } } }, linked.token);
   assert.equal((await lookup()).body.result.structuredContent.memory.text, candidate.text);
@@ -2416,9 +2628,6 @@ test('owner-trusted signed Link manages memory autonomously while preserving pol
   assert.equal(heldNote.body.result.structuredContent.committed, false);
   assert.equal(heldNote.body.result.structuredContent.reviewReason, 'write_spike');
   assert.equal((await invoke('get-owner-note', { id: note.body.memory.id })).body.result.structuredContent.note.revision, 1);
-  await call('/api/settings', 'PATCH', { workMode: 'plan' }, undefined, ownerCookie);
-  assert.equal((await invoke('propose-memory', { text: 'Planning cannot write.' })).response.status, 403);
-  await call('/api/settings', 'PATCH', { workMode: 'build' }, undefined, ownerCookie);
   const capabilities = linked.connection.capabilities.filter((capability) => capability !== 'memory-write');
   const removed = await call(`/api/agents/${linked.agent.id}/permissions`, 'PATCH',
     { capabilities, selfManagementEnabled: false, approved: true }, undefined, ownerCookie);
@@ -2517,9 +2726,6 @@ test('profile-granted owner-note corrections bind exact Link evidence and surviv
   assert.equal((await call(`/api/memory-proposals/${proposalId}/decision`, 'POST', { decision: 'approve' }, undefined, ownerCookie)).body.status, 'approved');
   assert.equal((await propose(linked.token, { ...args, expectedRevision: 1 })).response.status, 409,
     'a correction must change the current note');
-  await call('/api/settings', 'PATCH', { workMode: 'plan' }, undefined, ownerCookie);
-  assert.equal((await propose(linked.token, { ...args, expectedRevision: 1, text: 'Planning cannot replace this note.' })).response.status, 403);
-  await call('/api/settings', 'PATCH', { workMode: 'build' }, undefined, ownerCookie);
   const final = await call(`/api/agents/${linked.agent.id}/memories?manage=1`, 'GET', undefined, undefined, ownerCookie);
   assert.equal(final.body.memories.find((item) => item.id === memoryId).content, args.text.trim());
   const retired = await call(`/api/memories/${secondOwn.body.memory.id}`, 'DELETE', { expectedRevision: 0 }, undefined, ownerCookie);
@@ -3084,9 +3290,6 @@ test('retrieval feedback is exact-Link scoped and owner review inventories curre
   // write grant. Use a separate profile to exercise a genuinely read-only agent.
   const missingGrant = await pair('Retrieval QA read only', 'retrieval-qa-read-only', ['memory-read']);
   assert.equal((await mcp(missingGrant.token, 'record-retrieval-feedback', feedback)).response.status, 403);
-  await call('/api/settings', 'PATCH', { workMode: 'plan' }, undefined, ownerCookie);
-  assert.equal((await mcp(first.token, 'record-retrieval-feedback', feedback)).response.status, 403);
-  await call('/api/settings', 'PATCH', { workMode: 'build' }, undefined, ownerCookie);
   const accepted = await mcp(first.token, 'record-retrieval-feedback', feedback);
   assert.equal(accepted.body.result.structuredContent.recorded, true);
   assert.match((await mcp(first.token, 'record-retrieval-feedback', feedback)).body.error.message, /unknown or already recorded/);
@@ -3132,6 +3335,16 @@ test('signed workspace profile creation and editing reach the desktop roster', a
   const saved = await invoke('dimensions.create', { project: 'qa-demo', file: 'index.html', text: '<title>QA</title>' });
   assert.equal(saved.response.status, 200, JSON.stringify(saved.body));
   assert.equal((await invoke('dimensions.read', { project: 'qa-demo', file: 'index.html' })).body.result.text, '<title>QA</title>');
+  const signedPreview = await call('/agent-link/v1/dimensions', 'POST', { project: 'qa-demo', operation: 'preview' }, paired.token);
+  assert.equal(signedPreview.response.status, 200, JSON.stringify(signedPreview.body));
+  assert.equal(signedPreview.body.storageKey, undefined);
+  assert.equal(new URL(signedPreview.body.url).origin, origin);
+  const ownerPreview = await call('/api/dimensions/preview?project=qa-demo', 'POST', {});
+  assert.equal(ownerPreview.response.status, 200);
+  assert.match(ownerPreview.body.storageKey, /^[\w-]{43}$/);
+  const signedHtml = await (await fetch(signedPreview.body.url)).text();
+  assert.match(signedHtml, /<title>QA<\/title>/);
+  assert.ok(!signedHtml.includes(ownerPreview.body.storageKey));
   const profile = { name: 'QA specialist', specialties: ['Audio'] };
   assert.equal(paired.connection.trustLevel, 'scoped');
   const created = await invoke('agents.create', { profile });

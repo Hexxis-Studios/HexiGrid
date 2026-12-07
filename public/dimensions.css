@@ -29,33 +29,50 @@
 .dimension-output iframe { width: 100%; height: 100%; border: 0; background: white; }
 .dimension-source { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; padding: 12px; gap: 8px; }
 .dimension-source pre { overflow: auto; margin: 0; padding: 12px; background: var(--bg); border-radius: 8px; }
-.dimension-source select { max-width: 100%; }
+.dimension-source select {
+  width:100%; min-width:0; min-height:40px; padding:6px 10px;
+  border:1px solid var(--line-bright); border-radius:8px;
+  background:var(--surface-2); color:var(--text); font:inherit;
+}
+.dimension-source select:focus-visible { outline:2px solid var(--mint); outline-offset:2px; }
 .dimension-card { display: flex; flex-direction: column; align-items: flex-start; margin-block: 6px; text-align: left; overflow-wrap: anywhere; }
 .dimension-card small { color: var(--muted); }
-.dimension-library { min-width: 0; }
-.dimension-library .panel-heading { margin: 0 0 14px; }
-.dimension-heading { display:flex; gap:14px; align-items:center; }
-.dimension-heading > span { width:44px; height:44px; flex:none; display:grid; place-items:center; background:var(--mint-soft); color:var(--mint); border:1px solid var(--line); border-radius:14px; }
-.dimension-heading p { color:var(--muted); font-size:13px; margin:4px 0 0; }
+.dimension-library { min-width:0; min-height:0; }
+#view-dimensions .dimension-library { border:0; border-radius:0; box-shadow:none; padding:14px var(--workspace-inset); }
+.dimension-library .panel-heading { margin:0; padding:0 0 12px; }
+.dimension-library h2 { font-size:16px; margin:0; }
 .dimension-tree { border-top:1px solid var(--line); padding-top:8px; }
 .dimension-tree details > div { margin:0 0 8px 7px; border-inline-start:1px solid var(--line-bright); padding-inline-start:12px; }
 .dimension-tree summary { color:var(--text); font-weight:600; }
 .dimension-tree summary::marker { color:var(--mint); }
 .dimension-launch { border:1px solid var(--line-bright); border-radius:8px; padding:8px 13px; font:inherit; font-weight:650; background:var(--mint-soft); color:var(--mint); cursor:pointer; }
+.dimension-launch[aria-current="true"] { border-color:var(--mint); box-shadow:inset 3px 0 0 var(--mint); }
+.dimension-project-links { display:grid; gap:4px; padding-block:8px; }
+.dimension-project-links a {
+  color:var(--text); font-size:.85rem; line-height:1.45; overflow-wrap:anywhere;
+  text-underline-offset:3px;
+}
+.dimension-project-links a:hover { color:var(--mint); }
+.dimension-file-download::before { content:"↓"; margin-inline-end:6px; color:var(--muted); }
 .dimension-caption { display:grid; min-width:0; gap:2px; }
 .dimension-caption small { color:var(--muted); overflow-wrap:anywhere; }
 .dimension-actions { flex-wrap:wrap; justify-content:flex-end; }
-.dimension-open .dimension-heading > span { display:none; }
 .dimension-actions button:focus-visible, .dimension-launch:focus-visible { outline:2px solid var(--mint); outline-offset:2px; }
 .dimension-tree details { padding-inline-start: 12px; margin-block: 6px; }
 .dimension-tree summary { cursor: pointer; padding: 8px 0; overflow-wrap: anywhere; }
-.dimension-open .dimension-library { align-self: start; max-height: 72vh; overflow: auto; }
+#view-dimensions.dimension-open .dimension-library { border-inline-end:1px solid var(--line); overflow:auto; }
 #view-dimensions.dimension-open.active-view {
   display: grid;
   grid-template-columns: minmax(150px, 240px) minmax(0, 1fr);
-  gap: 12px;
+  grid-template-rows: minmax(0, 1fr);
+  gap:0;
 }
 #view-dimensions .dimension-viewer, #view-live .dimension-viewer { height: min(72dvh, 900px); }
+#view-dimensions .dimension-viewer { border:0; border-radius:0; box-shadow:none; }
+@media (min-width:901px) {
+  #view-dimensions.dimension-open .dimension-library { max-height:100dvh; }
+  #view-dimensions .dimension-viewer { height:100dvh; }
+}
 #view-live .dimension-viewer { margin-top: 12px; }
 #view-room .room-layout.dimension-open {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
@@ -92,6 +109,7 @@
 @container workspace (max-width: 720px) {
   #view-room .room-layout.dimension-open { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.1fr) minmax(0, 1fr); }
   #view-room .dimension-viewer { grid-row: 1; }
-  #view-dimensions.dimension-open.active-view { grid-template-columns: minmax(0, 1fr); }
-  .dimension-open .dimension-library { max-height: 30dvh; }
+  #view-dimensions.dimension-open.active-view { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
+  #view-dimensions.dimension-open .dimension-library { max-height:30dvh; border-inline-end:0; border-bottom:1px solid var(--line); }
+  #view-dimensions .dimension-viewer { height:min(68dvh,720px); }
 }

@@ -11,6 +11,7 @@ function refreshFixture(source, overrides) {
     workspaceRefreshInFlight: null, state: { data: null }, memoryLearningResumePending: false, memoryLearningResumeMessage: '',
     document: { body: { classList: { toggle() {} } } },
     isStandaloneBrowser: () => false, activeRoom: () => true, renderAll() {}, loadNetwork: async () => {},
+    googleSetupInProgress: false, applyWorkspaceTheme() {}, maybeShowOnboarding() {},
     startRoomEvents() {}, startIncomingVoiceCallMonitor() {}, connectDesktopWorkbench() {},
     viewFromHash: hash => hash === '#usage' ? 'usage' : 'room', showView() {}, notify() {}, ...overrides
   });

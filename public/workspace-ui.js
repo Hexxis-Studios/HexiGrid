@@ -52,7 +52,12 @@ function renderWorkspaceDraftStatus() {
   const changed = workspaceDraftChanged();
   const pending = workspacePendingSaves.has($('#workspacePathInput').value);
   const saveButton = document.querySelector('[data-action="save-workspace-file"]');
-  if (saveButton) saveButton.disabled = workspaceReadOnly || workspaceSaveConflict || pending || !changed;
+  if (saveButton) saveButton.disabled = workspaceReadOnly || Boolean(workspaceSaveConflict) || pending || !changed;
+  const saveCopy = document.getElementById?.('androidWorkspaceSaveCopy');
+  if (saveCopy) {
+    saveCopy.hidden = !workspaceSaveConflict;
+    saveCopy.classList.toggle('hidden', !workspaceSaveConflict);
+  }
   $('#workspaceEditor').readOnly = workspaceReadOnly;
   const status = $('#workspaceDraftStatus');
   if (workspaceReadOnly) {
@@ -66,7 +71,11 @@ function renderWorkspaceDraftStatus() {
     return;
   }
   status.dataset.state = workspaceSaveConflict ? 'conflict' : changed ? 'dirty' : workspaceFileOpened ? 'saved' : 'idle';
-  status.textContent = workspaceSaveConflict ? 'File changed on disk. Your draft is kept. Reload file to review the latest version.' : changed ? 'Unsaved changes' : workspaceFileOpened ? 'No unsaved changes' : 'Open a file or enter a new path';
+  if (workspaceSaveConflict === 'workspace_file_write_unconfirmed') {
+    status.textContent = 'Android could not verify the save. Save a copy of your draft before reloading.';
+  } else if (workspaceSaveConflict) {
+    status.textContent = saveCopy ? 'The original file changed. Save a copy of your draft or reload the file.' : 'File changed on disk. Your draft is kept. Reload file to review the latest version.';
+  } else status.textContent = changed ? 'Unsaved changes' : workspaceFileOpened ? 'No unsaved changes' : saveCopy ? 'Choose a text file to start' : 'Open a file or enter a new path';
 }
 
 function syncWorkspaceOpenFile() {
@@ -204,6 +213,21 @@ document.querySelector('#workspaceFiles').addEventListener('click', (event) => {
   void openWorkspaceFile(result.dataset.workspaceSearchPath, Number(result.dataset.line));
 });
 
+function displayWorkspaceFile(response) {
+  ++workspaceOpenSequence;
+  $('#workspacePathInput').value = response.path;
+  $('#workspaceEditor').value = response.content;
+  workspaceSavedDraft = { path: response.path, content: $('#workspaceEditor').value, sha256: response.sha256 };
+  ++workspaceFileGeneration;
+  workspaceFileOpened = true;
+  workspaceReadOnly = Boolean(response.readOnly || response.documentType);
+  workspacePreviewNote = response.readOnlyNote || workspaceDocumentPreviewNote(response.documentType, response);
+  workspaceSaveConflict = false;
+  syncWorkspaceOpenFile();
+  renderWorkspaceDraftStatus();
+  setWorkspacePane('editor', { bringIntoView: true });
+}
+
 async function openWorkspaceFile(filePath, focusLine = 0) {
   const sequence = ++workspaceOpenSequence;
   if (workspaceDraftChanged() && !await userConfirm('Discard unsaved edits?', 'Loading a file replaces the current editor draft, including when you reload the same file. Cancel to keep your edits.', 'Discard edits')) return;
@@ -211,17 +235,7 @@ async function openWorkspaceFile(filePath, focusLine = 0) {
   try {
     const response = await api(`/api/workspace/file?path=${encodeURIComponent(filePath)}`);
     if (sequence !== workspaceOpenSequence) return;
-    $("#workspacePathInput").value = response.path;
-    $("#workspaceEditor").value = response.content;
-    workspaceSavedDraft = { path: response.path, content: $("#workspaceEditor").value, sha256:response.sha256 };
-    ++workspaceFileGeneration;
-    workspaceFileOpened = true;
-    workspaceReadOnly = Boolean(response.readOnly || response.documentType);
-    workspacePreviewNote = workspaceDocumentPreviewNote(response.documentType, response);
-    workspaceSaveConflict = false;
-    syncWorkspaceOpenFile();
-    renderWorkspaceDraftStatus();
-    setWorkspacePane('editor', { bringIntoView: true });
+    displayWorkspaceFile(response);
     if (Number.isSafeInteger(focusLine) && focusLine > 0) {
       const editor = $('#workspaceEditor');
       const lines = response.content.split(/\r?\n/);
@@ -256,7 +270,7 @@ async function saveWorkspaceFile() {
     void loadWorkspace(state.workspaceFolder);
   };
   const failed = error => {
-    if (sameFileView() && ['workspace_file_changed','workspace_file_exists','workspace_expected_hash_required'].includes(error.body?.code)) workspaceSaveConflict = true;
+    if (sameFileView() && ['workspace_file_changed', 'workspace_file_exists', 'workspace_expected_hash_required', 'workspace_file_write_unconfirmed'].includes(error.body?.code)) workspaceSaveConflict = error.body.code;
     notify(`${draft.path}: ${error.message}`, true);
   };
   workspacePendingSaves.add(draft.path);

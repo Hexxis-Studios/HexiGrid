@@ -300,7 +300,7 @@ test('link history includes only text exchanged on that exact connection', () =>
     });
     return state.agentLinks.find((item) => item.id === paired.connection.id);
   };
-  const first = makeLink('ExampleAgent');
+  const first = makeLink('Serenity');
   const other = makeLink('Other agent');
   const ownerEvent = queueAgentLinkEvent(first, { type: 'message', text: 'Owner hello', metadata: { sender: 'owner' } });
   acknowledgeAgentLinkEvents(first, ownerEvent.sequence);

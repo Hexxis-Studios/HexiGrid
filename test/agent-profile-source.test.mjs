@@ -80,7 +80,7 @@ async function createAgentMemoryProfileContext({ workMode = 'converse', api } = 
   const document = { querySelector(selector) {
     if (!elements.has(selector)) elements.set(selector, {
       innerHTML: '', dataset: {}, replaceChildren() { this.innerHTML = ''; },
-      addEventListener() {},
+      addEventListener() {}, contains() { return false; },
       querySelectorAll() { return []; }, querySelector() { return null; },
       classList: { add() {}, remove() {}, toggle() {} }
     });
@@ -113,12 +113,18 @@ test('editing a paired profile preserves its Link source, including recovery fro
     if (!elements.has(selector)) elements.set(selector, { value: '', dataset: {}, contains() { return false; }, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, addEventListener() {}, insertAdjacentHTML(_position, html) { this.innerHTML = html + (this.innerHTML || ''); }, focus() {}, scrollIntoView() { this.scrolled = true; } });
     return elements.get(selector);
   };
+  $('#agentProfilePermissions').querySelector = () => null;
   const item = { id: 'paired', name: 'QA', transport: 'ilands-runner', model:'external-only-model', projectReadFolder:'C:/QA-project', workspaceFiles:['docs/architecture.md'], shareWorkspaceWithModelProvider:true };
   const state = { data: { agents:[item], agentLinks: [{ agentId: item.id, authorizationStatus: 'connected' }], settings: {} } };
   let savedPayload;
   const requestedPaths = [];
   const context = vm.createContext({ $, state, agent: () => item, agentListLabel: x => x.name, isHostBrowser: () => false, escapeHtml: String,
     modelOptions: () => '', availableModels: () => [], modelInfo: () => null,
+    saveProfilePermissionSelections(profile, options) {
+      assert.equal(profile.id, item.id);
+      assert.equal(options.onlyIfChanged, true);
+      return true;
+    },
     api:async (path,request)=>{
       requestedPaths.push(path);
       assert.equal(path, '/api/agents/paired', 'a paired profile does not need Codex account discovery');
@@ -198,6 +204,18 @@ test('editing a paired profile preserves its Link source, including recovery fro
   assert.equal(Object.hasOwn(savedPayload, 'transport'), false, 'editing preserves the browser execution path');
   assert.equal(Object.hasOwn(savedPayload, 'workspaceFiles'), false);
   assert.equal(Object.hasOwn(savedPayload, 'shareWorkspaceWithModelProvider'), false);
+  item.model = 'provider:qa-account:org/model:host';
+  item.modelReasoningEffort = 'low';
+  state.data.providers = [{ id: 'qa-account', name: 'QA account', modelIds: ['org/model:host'] }];
+  context.modelLabelForSavedProvider = () => 'QA account / org/model:host';
+  $('#agentModel').value = item.model;
+  context.openAgentModal(item.id);
+  assert.match($('#agentModel').innerHTML, /QA account \/ org\/model:host · unavailable on this device/);
+  assert.equal($('#agentModelConnection').hidden, false);
+  assert.equal($('#agentModelConnection').dataset.providerId, 'qa-account');
+  await context.saveAgent({preventDefault(){}});
+  assert.equal(Object.hasOwn(savedPayload, 'model'), false);
+  assert.equal(Object.hasOwn(savedPayload, 'modelReasoningEffort'), false);
 });
 
 test('collapsed appearance does not instantiate a heavy avatar viewer', async () => {
@@ -250,7 +268,7 @@ test('learning model choices exclude remote, keyed, browser and disabled routes'
   ];
   const context = vm.createContext({ state: { data: { providers } }, URL, escapeHtml: String, $: () => ({ addEventListener() {} }),
     availableModels: () => providers.map(provider => ({ id: provider.id, providerId: provider.id, label: provider.id, browser: provider.id === 'browser' })),
-    document: { addEventListener() {} } });
+    document: { addEventListener() {} }, window: {} });
   vm.runInContext(await readFile(new URL('../public/agent-ui.js', import.meta.url), 'utf8'), context);
   const options = context.agentLearningModelOptions('local');
   assert.match(options, /value="local" selected/);

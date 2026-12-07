@@ -28,11 +28,11 @@ public final class MetaAiAccessibilityService extends AccessibilityService {
         handler.post(poll);
     }
 
-    static void requestPending() {
+    static boolean requestPending() {
         MetaAiAccessibilityService service = instance;
-        if (service == null) return;
+        if (service == null) return false;
         service.handler.removeCallbacks(service.poll);
-        service.handler.post(service.poll);
+        return service.handler.post(service.poll);
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
@@ -44,14 +44,17 @@ public final class MetaAiAccessibilityService extends AccessibilityService {
     }
 
     @Override public void onInterrupt() {
+        handler.removeCallbacks(poll);
         AndroidAgentAppBridgeState.Request request = AndroidAgentAppBridgeState.current();
         if (request != null) AndroidAgentAppBridgeState.finish(this, request.id, "", "The phone app connection was interrupted.");
     }
 
     @Override public void onDestroy() {
-        if (instance == this) instance = null;
-        AndroidAgentAppBridgePlugin.setServiceConnected(false);
-        handler.removeCallbacks(poll);
+        if (instance == this) {
+            instance = null;
+            AndroidAgentAppBridgePlugin.setServiceConnected(false);
+            onInterrupt();
+        } else handler.removeCallbacks(poll);
         super.onDestroy();
     }
 

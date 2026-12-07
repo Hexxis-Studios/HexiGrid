@@ -32,6 +32,7 @@ export async function signedLinkRequest(pathname, { token, method = 'GET', body 
     method,
     cache: 'no-store',
     credentials: 'omit',
+    redirect: 'error',
     headers: {
       accept: 'application/json',
       authorization: `Bearer ${token}`,

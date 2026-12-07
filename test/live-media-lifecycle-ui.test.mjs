@@ -83,6 +83,7 @@ test('one Calls save captures the selected lines and reports a partial save trut
   const context = vm.createContext({
     transcript:[old,first], transcriptSaving:false, savedTranscript:null, transcriptContext:contextSelection,
     state:{ data:{agents:[agent], rooms:[room], liveTranscripts:[]} }, selectedAgent:() => ({name:'Other'}),
+    window:{dispatchEvent(){}}, CustomEvent,
     selectedRoom:() => null, renderTranscript() {}, renderSavedTranscripts() {}, notify() {},
     setStatus:(text,error) => statuses.push([text,error]),
     api:async (url, options) => {
@@ -114,22 +115,35 @@ test('one Calls save captures the selected lines and reports a partial save trut
   assert.equal(calls.length,4);
 });
 
-function fixture(mediaDevices) {
-  const nodes = new Map(), listeners = new Map();
+function fixture(mediaDevices, { android = false, androidScreen } = {}) {
+  const nodes = new Map(), listeners = new Map(), windowEvents = new Map();
   const node = selector => {
     if (selector === '.main-content') return null;
     if (!nodes.has(selector)) nodes.set(selector, { textContent: '', hidden: true, disabled: false, value: '', classList: { toggle() {} }, removeAttribute(name) { delete this[name]; } });
     return nodes.get(selector);
   };
-  const window = { addEventListener() {} };
-  vm.runInNewContext(source, { window, document: { querySelector: node, addEventListener: (name, fn) => listeners.set(name, fn), createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,c3ludGhldGlj' }) },
+  let stoppedSharing = 0;
+  const window = { addEventListener: (name, fn) => windowEvents.set(name, fn),
+    ...(android ? { HexiGridAndroidProviderHttp: {}, HexiGridRealtime: { stopVisualSharing() { stoppedSharing++; } } } : {}),
+    HexiGridAndroidScreen: androidScreen,
+  };
+  const document = { querySelector: node, hidden: false, addEventListener: (name, fn) => listeners.set(name, fn),
+    createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/jpeg;base64,c3ludGhldGlj' }),
+  };
+  vm.runInNewContext(source, { window, document, AbortController,
     navigator: { mediaDevices }, location: { search: '' }, URLSearchParams, setTimeout() {}, state: { data: {} } });
   const click = action => listeners.get('click')({ target: { closest: selector => selector === '[data-live-action]' ? { dataset: { liveAction: action } } : null } });
   const change = id => listeners.get('change')({ target: { matches: selectors => selectors.split(',').map(s => s.trim()).includes(`#${id}`) } });
-  return { node, click, change, window };
+  return { node, click, change, window, windowEvents, stoppedSharing: () => stoppedSharing,
+    setHidden: hidden => { document.hidden = hidden; return listeners.get('visibilitychange')(); },
+  };
 }
 function stream() {
-  const tracks = ['audio', 'video'].map(kind => ({ kind, enabled: true, readyState: 'live', stopped: 0, stop() { this.stopped++; this.readyState = 'ended'; }, addEventListener() {} }));
+  const tracks = ['audio', 'video'].map(kind => ({ kind, enabled: true, readyState: 'live', stopped: 0,
+    stop() { this.stopped++; this.readyState = 'ended'; },
+    addEventListener(name, callback) { if (name === 'ended') this.ended = callback; },
+    revoke() { this.readyState = 'ended'; this.ended?.(); },
+  }));
   return { tracks, getTracks: () => tracks, getAudioTracks: () => tracks.filter(t => t.kind === 'audio'), getVideoTracks: () => tracks.filter(t => t.kind === 'video') };
 }
 
@@ -147,6 +161,62 @@ test('pending camera start is single-flight, stoppable and discards late granted
   assert.equal(ui.node('#liveLocalVideo').srcObject, null);
   assert.equal(ui.node('#liveStatus').textContent, 'Ready');
   assert.equal(ui.node('#liveStopMedia').disabled, true);
+});
+
+test('Android closes previews and clears visual consent after the system revokes access', async () => {
+  const camera = stream();
+  const ui = fixture({ getUserMedia: async () => camera }, { android: true });
+  ui.click('start-media'); await tick();
+  Object.assign(ui.node('#liveLocalVideo'), { readyState: 2, videoWidth: 320, videoHeight: 240 });
+  ui.click('capture-frame');
+  ui.node('#liveAutoFrame').checked = true;
+  ui.window.HexiGridLiveCall.updatePrivacy(true);
+  camera.getVideoTracks()[0].revoke();
+  assert.ok(camera.tracks.every(track => track.readyState === 'ended'));
+  assert.equal(ui.node('#liveLocalVideo').srcObject, null);
+  assert.equal(ui.node('#liveFramePreview').src, undefined);
+  assert.equal(ui.node('#liveAutoFrame').checked, false);
+  assert.equal(ui.stoppedSharing(), 1);
+  assert.equal(ui.node('#livePrivacyBadge').textContent, 'PRIVATE PREVIEW');
+  assert.equal(ui.node('#liveStartMedia').disabled, false);
+  assert.equal(ui.node('#liveShareScreen').hidden, true);
+  assert.equal(ui.node('#liveAndroidScreenHelp').hidden, false);
+  assert.match(ui.node('#liveStatus').textContent, /access ended/);
+});
+
+test('Android releases backgrounded previews and ignores a camera grant that arrives after leaving Calls', async () => {
+  const camera = stream();
+  let finish;
+  let requests = 0;
+  const ui = fixture({ getUserMedia: () => ++requests === 1 ? Promise.resolve(camera) : new Promise(resolve => { finish = resolve; }) },
+    { android: true });
+  ui.click('start-media'); await tick();
+  await ui.setHidden(true);
+  assert.ok(camera.tracks.every(track => track.stopped === 1));
+  assert.match(ui.node('#liveStatus').textContent, /Preview stopped/);
+  await ui.setHidden(false);
+  assert.equal(requests, 1);
+  ui.click('start-media');
+  ui.windowEvents.get('hexigrid:view-change')({ detail: { previousView: 'live', view: 'room' } });
+  const late = stream();
+  finish(late); await tick();
+  assert.ok(late.tracks.every(track => track.stopped === 1));
+  assert.equal(ui.node('#liveLocalVideo').srcObject, null);
+});
+
+test('locking an Android workspace clears an attached frame and shuts down a realtime call', async () => {
+  const camera = stream();
+  const ui = fixture({ getUserMedia: async () => camera }, { android: true });
+  const stopped = [];
+  ui.window.HexiGridRealtime.stop = () => stopped.push('realtime');
+  ui.window.HexiGridAndroidCall = { stop: async () => stopped.push('native') };
+  ui.click('start-media'); await tick();
+  Object.assign(ui.node('#liveLocalVideo'), { readyState: 2, videoWidth: 320, videoHeight: 240 });
+  ui.click('capture-frame');
+  await ui.window.HexiGridLiveCall.closeWorkspaceMedia();
+  assert.deepEqual(stopped, ['realtime', 'native']);
+  assert.equal(ui.node('#liveFramePreview').src, undefined);
+  assert.ok(camera.tracks.every(track => track.stopped === 1));
 });
 
 test('old camera rejection cannot overwrite a newer active preview', async () => {
@@ -172,6 +242,38 @@ test('pending screen selection is cancellable and late screen tracks are discard
   assert.ok(late.tracks.every(t => t.stopped === 1));
   assert.equal(ui.node('#liveScreenVideo').srcObject, null);
   assert.equal(ui.node('#liveStatus').textContent, 'Ready');
+});
+
+test('Android screen chooser can hide the page, and closing Calls aborts the native session', async () => {
+  const screen = stream();
+  let grant, request;
+  const ui = fixture({}, { android: true, androidScreen: {
+    open({ signal }) {
+      request = signal;
+      signal.addEventListener('abort', () => screen.getTracks().forEach(track => track.stop()));
+      return new Promise(resolve => { grant = resolve; });
+    },
+  } });
+  ui.click('screen');
+  await ui.setHidden(true);
+  assert.equal(request.aborted, false, 'the OS chooser must still be able to return consent');
+  await ui.setHidden(false);
+  grant(screen);
+  await tick();
+  assert.equal(ui.node('#liveScreenVideo').srcObject, screen);
+  await ui.setHidden(true);
+  assert.equal(request.aborted, true);
+  assert.equal(ui.node('#liveScreenVideo').srcObject, null);
+
+  await ui.setHidden(false);
+  ui.click('screen');
+  ui.windowEvents.get('hexigrid:view-change')({ detail: { previousView: 'live', view: 'room' } });
+  assert.equal(request.aborted, true, 'leaving Calls also cancels pending consent');
+  const late = stream();
+  grant(late);
+  await tick();
+  assert.ok(late.tracks.every(track => track.readyState === 'ended'));
+  assert.equal(ui.node('#liveScreenVideo').srcObject, null);
 });
 
 test('privacy standing exposes staged frames, automatic sharing and disabled camera boundaries', async () => {

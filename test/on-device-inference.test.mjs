@@ -42,6 +42,7 @@ test('unavailable WebGPU disables local model loading with actionable guidance a
   };
   const context = vm.createContext({
     window,
+    AbortController,
     navigator: { userAgent: 'synthetic browser without WebGPU' },
     location: { hostname: 'localhost' },
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },

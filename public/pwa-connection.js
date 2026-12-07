@@ -86,15 +86,19 @@
     } else if (status === 'offline') {
       title.textContent = 'HexiGrid is disconnected';
       copy.textContent = 'Reconnect to return to your workspace. Live agents, tools, messages, and device controls are unavailable until this device reconnects.';
+    } else if (status === 'workspace-error') {
+      title.textContent = 'Could not open the local workspace';
+      copy.textContent = 'Try opening the workspace again. Saved data stays on this device.';
     }
   }
 
   function markOffline() { apply('offline'); }
+  function markWorkspaceError() { apply('workspace-error'); }
   function markVerifying() { apply('verifying'); }
   function markOnline() { apply('online'); }
   function isStandaloneLocal() { return scope.HexiGridStandalone?.isActive?.() === true; }
 
-  scope.HexiGridConnectivity = Object.freeze({ markOffline, markVerifying, markOnline, get status() { return status; } });
+  scope.HexiGridConnectivity = Object.freeze({ markOffline, markWorkspaceError, markVerifying, markOnline, get status() { return status; } });
   scope.addEventListener('offline', () => {
     if (isStandaloneLocal() || status !== 'online') return;
     scope.dispatchEvent(new CustomEvent('hexigrid:reconnect-requested'));

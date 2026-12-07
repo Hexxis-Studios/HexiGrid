@@ -7,6 +7,7 @@ const { isAppUrl, externalUrl, mediaKeys } = require('./policy.cjs');
 const { linuxAutostartEnabled, setLinuxAutostart } = require('./autostart.cjs');
 const { createGameLibrary } = require('./entertainment-games.cjs');
 const { installEmbeddedBrowser } = require('./embedded-browser.cjs');
+const { createGuestWorkspace } = require('./guest-workspace.cjs');
 
 function resolveUserDataPath(explicit, environment = process.env) {
   const requested = explicit || environment.HEXIGRID_ELECTRON_USER_DATA_DIR;
@@ -82,6 +83,7 @@ async function startDesktop(options = {}) {
   const windows = new Set();
   const engine = await startEngine({ root,
     browserElectron: app.isPackaged ? process.execPath : undefined,
+    googleDesktopClientId: app.isPackaged ? require('./package.json').hexigridAgentDriveClientId : undefined,
     node: options.node || (app.isPackaged
       ? path.join(process.resourcesPath, 'runtime', ...(process.platform === 'win32' ? ['node.exe'] : ['bin', 'node']))
       : require('node:child_process').execFileSync(process.platform === 'win32' ? 'where.exe' : 'which', [process.platform === 'win32' ? 'node.exe' : 'node'], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/)[0]),
@@ -184,6 +186,14 @@ async function startDesktop(options = {}) {
     { title: 'Choose a project folder to share', properties: ['openDirectory'] }, 'directory'));
   const isTrusted = (event, frame = event.senderFrame) => frame && !window.isDestroyed() && event.sender === window.webContents
     && frame === event.senderFrame && frame === window.webContents.mainFrame && isAppUrl(frame.url, engine.origin);
+  const { isGuestShellAsset } = await import(pathToFileURL(path.join(root, 'lib/static-assets.mjs')).href);
+  const guestWorkspace = createGuestWorkspace({ BrowserWindow, session, origin: engine.origin, isShellAsset: isGuestShellAsset,
+    preload: path.join(__dirname, 'guest-preload.cjs'), isQuitting: () => quitting });
+  ipcMain.handle('hexigrid:open-guest-workspace', event => {
+    if (!isTrusted(event)) throw new Error('Open the local HexiGrid window.');
+    return guestWorkspace.open();
+  });
+  ipcMain.handle('hexigrid:close-guest-workspace', event => guestWorkspace.close(event));
   async function authorize(event, purpose) {
     const frame = event.senderFrame;
     if (!isTrusted(event, frame)) throw new Error('Open the local HexiGrid window.');

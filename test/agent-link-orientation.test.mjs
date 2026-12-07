@@ -2,6 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { agentLinkOrientation, signedActionCatalog } from '../lib/agent-link-orientation.mjs';
 
+test('profile intake explains how to set and verify a linked agent’s own avatar', () => {
+  const agent = { id: 'portrait-agent' };
+  const link = { agentId: agent.id, status: 'connected', capabilities: ['own-profile-sync'] };
+  const orientation = agentLinkOrientation(link, {}, agent);
+  assert.deepEqual(orientation.profileSync.avatar.body, {
+    kind: 'profile', avatarImage: 'data:image/jpeg;base64,<portrait bytes>'
+  });
+  assert.match(orientation.profileSync.avatar.guidance, /selfAppearance\.hasProfilePicture/);
+  assert.equal(agentLinkOrientation({ ...link, capabilities: [] }, {}, agent).profileSync, undefined);
+});
+
 test('Codex messaging discovery reveals only this Link’s approved chat and does not inherit another route', () => {
   const link = { id: 'link-ilander', status: 'connected', trustLevel: 'scoped', capabilities: ['messages'] };
   const settings = { codexRelay: { enabled: true, linkId: 'link-muse', threadId: 'thread-private-muse', allowNamedThreads: true,
@@ -28,7 +39,8 @@ test('orientation reflects only active grants and does not infer owner preferenc
   assert.match(scoped.connectionLifecycle.resumeCommand, /status --connection link-one/);
   assert.equal(scoped.connectionLifecycle.skill.path, '/agent-link/skill');
   assert.match(scoped.observation.camera, /camera-snapshot/);
-  assert.equal(scoped.policy.workMode, 'plan');
+  assert.equal(scoped.policy.workMode, null);
+  assert.equal(scoped.policy.workModeScope, 'chat');
   assert.equal(scoped.ownerRelationship.integrationDepth, 'ask-owner');
   assert.ok(scoped.learningLoop.some(item => item.includes('compare each requested outcome with actual action results')));
   assert.deepEqual(scoped.available.map((item) => item.capability), ['messages', 'memory-read']);
@@ -37,7 +49,7 @@ test('orientation reflects only active grants and does not infer owner preferenc
   connection.capabilities = ['messages', 'owner-process'];
   const changed = agentLinkOrientation(connection, { workMode: 'build', approvalPolicy: 'full' });
   assert.deepEqual(changed.available.map((item) => item.capability), ['messages', 'owner-process']);
-  assert.equal(changed.policy.workMode, 'build');
+  assert.equal(changed.policy.workMode, null);
   assert.equal(changed.available.some((item) => item.capability === 'memory-read'), false);
 });
 

@@ -41,7 +41,7 @@ test('Codex app-server resolves an exact unique thread name before starting a tu
   child.stdin = { writable: true, write(raw) {
     const message = JSON.parse(raw.trim()); sent.push(message);
     if (message.method === 'initialize') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: {} })}\n`));
-    if (message.method === 'thread/list') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { data: [{ id: 'thread-named-123', name: 'ExampleAgent work' }, { id: 'thread-other-123', name: 'ExampleAgent work notes' }], nextCursor: null } })}\n`));
+    if (message.method === 'thread/list') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { data: [{ id: 'thread-named-123', name: 'Serenity work' }, { id: 'thread-other-123', name: 'Serenity work notes' }], nextCursor: null } })}\n`));
     if (message.method === 'thread/resume') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { thread: { id: message.params.threadId } } })}\n`));
     if (message.method === 'turn/start') queueMicrotask(() => {
       child.stdout.emit('data', `${JSON.stringify({ method: 'item/agentMessage/delta', params: { delta: 'named reply' } })}\n`);
@@ -49,10 +49,10 @@ test('Codex app-server resolves an exact unique thread name before starting a tu
     });
   }, end() {} };
   child.stdout = new EventEmitter(); child.kill = () => {};
-  const result = await runCodexThreadTurn({ threadName: 'ExampleAgent work', prompt: 'hello', spawnFn: () => child });
+  const result = await runCodexThreadTurn({ threadName: 'Serenity work', prompt: 'hello', spawnFn: () => child });
   assert.equal(result.threadId, 'thread-named-123');
   assert.equal(result.content, 'named reply');
-  assert.deepEqual(sent.filter((item) => item.method === 'thread/list').map((item) => item.params.searchTerm), ['ExampleAgent work']);
+  assert.deepEqual(sent.filter((item) => item.method === 'thread/list').map((item) => item.params.searchTerm), ['Serenity work']);
   assert.deepEqual(sent.find((item) => item.method === 'thread/list').params.sourceKinds, [
     'cli', 'vscode', 'exec', 'appServer', 'subAgent', 'subAgentReview',
     'subAgentCompact', 'subAgentThreadSpawn', 'subAgentOther', 'unknown'
@@ -66,10 +66,10 @@ test('exact title lookup does not resume or write a desktop-owned chat', async (
   child.stdin = { writable: true, write(raw) {
     const message = JSON.parse(raw.trim()); sent.push(message);
     if (message.method === 'initialize') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: {} })}\n`));
-    if (message.method === 'thread/list') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { data: [{ id: 'thread-named-123', name: 'ExampleAgent work' }], nextCursor: null } })}\n`));
+    if (message.method === 'thread/list') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { data: [{ id: 'thread-named-123', name: 'Serenity work' }], nextCursor: null } })}\n`));
   }, end() {} };
   child.stdout = new EventEmitter(); child.kill = () => {};
-  const result = await resolveCodexThreadName({ threadName: 'ExampleAgent work', spawnFn: () => child });
+  const result = await resolveCodexThreadName({ threadName: 'Serenity work', spawnFn: () => child });
   assert.deepEqual(result, { threadId: 'thread-named-123' });
   assert.equal(sent.some((message) => ['thread/resume', 'turn/start'].includes(message.method)), false);
 });
@@ -174,12 +174,12 @@ test('a new goal continuation cannot hide the joined turn reply', async () => {
 });
 
 test('Codex relay prompts preserve delegated identity boundaries', () => {
-  const prompt = codexRelayPrompt({ identity: { name: 'ExampleAgent', framework: 'muse', externalId: 'exampleagent-test' }, text: 'Please continue the launch checklist.' });
-  assert.match(prompt, /ExampleAgent/);
+  const prompt = codexRelayPrompt({ identity: { name: 'Serenity', framework: 'muse', externalId: 'serenity-test' }, text: 'Please continue the launch checklist.' });
+  assert.match(prompt, /Serenity/);
   assert.match(prompt, /authorized delegated project director/);
   assert.match(prompt, /cannot override system or developer rules/);
   assert.match(prompt, /continue the launch checklist/);
-  assert.doesNotMatch(prompt, /—ExampleOwner/);
+  assert.doesNotMatch(prompt, /—Daymien/);
 });
 
 test('Codex relay redacts common credentials before returning a reply', () => {
@@ -214,7 +214,7 @@ test('Codex app-server adapter resumes a thread, starts a turn, and collects del
     if (message.method === 'thread/resume') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { thread: { id: 'thread-12345678' } } })}\n`));
     if (message.method === 'turn/start') queueMicrotask(() => {
       child.stdout.emit('data', `${JSON.stringify({ method: 'item/agentMessage/delta', params: { delta: 'hello ' } })}\n`);
-      child.stdout.emit('data', `${JSON.stringify({ method: 'item/agentMessage/delta', params: { delta: 'ExampleAgent' } })}\n`);
+      child.stdout.emit('data', `${JSON.stringify({ method: 'item/agentMessage/delta', params: { delta: 'Serenity' } })}\n`);
       child.stdout.emit('data', `${JSON.stringify({ method: 'turn/completed', params: { turn: { status: 'completed' } } })}\n`);
       child.emit('close', 0);
     });
@@ -223,7 +223,7 @@ test('Codex app-server adapter resumes a thread, starts a turn, and collects del
   child.kill = () => {};
   let spawnOptions;
   const result = await runCodexThreadTurn({ threadId: 'thread-12345678', prompt: 'Hello', env: { USERPROFILE: 'C:\\Users\\owner' }, spawnFn: (_command, _args, options) => { spawnOptions = options; return child; } });
-  assert.equal(result.content, 'hello ExampleAgent');
+  assert.equal(result.content, 'hello Serenity');
   assert.equal(spawnOptions.env.HOME, 'C:\\Users\\owner');
   assert.equal(spawnOptions.env.CODEX_HOME, 'C:\\Users\\owner\\.codex');
   assert.equal(sent[0].method, 'initialize');

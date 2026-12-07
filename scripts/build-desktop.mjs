@@ -10,6 +10,7 @@ import { extractFile } from '@electron/asar';
 import { prepareLocalRelease } from './prepare-local-release.mjs';
 import { BRAND } from '../lib/brand.mjs';
 import { runtimeSourceDigest } from '../lib/runtime-source.mjs';
+import { attachWindowsVmSource, verifyWindowsVmSource, windowsVmSourceSha256 } from './build-windows-vm-source.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const hexosDirectory = process.env.HEXIGRID_DESKTOP_HEXOS_DIR
@@ -29,22 +30,13 @@ const qemuOpenSslLicensePath = path.join(root, 'integrations', 'hexos', qemuOpen
 const qemuVersions = {};
 const qemuInputs = new Map();
 const qemuFileHashes = {};
+const checkWindowsVmInputs = process.argv.includes('--check-windows-vm-inputs');
+if (checkWindowsVmInputs && process.platform !== 'win32') throw new Error('Windows VM input checks require a Windows host.');
+let vmSourceArchive;
 if (process.platform === 'win32') {
   for (const file of qemuRequiredFiles) {
     try { await fs.access(path.join(qemuRoot, file)); }
     catch (cause) { throw new Error(`QEMU input is missing ${file} in ${qemuRoot}.`, { cause }); }
-  }
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'));
-  env.PATH = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
-  for (const file of qemuExecutables) {
-    try {
-      const { stdout } = await promisify(execFile)(path.join(qemuRoot, file), ['--version'],
-        { cwd: qemuRoot, env, windowsHide: true, timeout: 10000 });
-      qemuVersions[file] = stdout.split(/\r?\n/, 1)[0].trim();
-      if (!qemuVersions[file]) throw new Error('No QEMU version was reported.');
-    } catch (cause) {
-      throw new Error(`QEMU preflight could not launch ${file} in ${qemuRoot}. Check the runtime's bundled DLLs.`, { cause });
-    }
   }
   const rootEntries = await fs.readdir(qemuRoot, { withFileTypes: true });
   for (const entry of rootEntries) {
@@ -66,6 +58,23 @@ if (process.platform === 'win32') {
     qemuInputs.set(qemuOpenSslLicense, qemuOpenSslLicensePath);
   }
   for (const [file, input] of qemuInputs) qemuFileHashes[file] = await fileSha256(input);
+  vmSourceArchive = await verifyWindowsVmSource(process.env.HEXIGRID_DESKTOP_QEMU_SOURCE_TAR, qemuFileHashes, fileSha256);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'));
+  env.PATH = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+  for (const file of qemuExecutables) {
+    try {
+      const { stdout } = await promisify(execFile)(path.join(qemuRoot, file), ['--version'],
+        { cwd: qemuRoot, env, windowsHide: true, timeout: 10000 });
+      qemuVersions[file] = stdout.split(/\r?\n/, 1)[0].trim();
+      if (!qemuVersions[file]) throw new Error('No QEMU version was reported.');
+    } catch (cause) {
+      throw new Error(`QEMU preflight could not launch ${file} in ${qemuRoot}. Check the runtime's bundled DLLs.`, { cause });
+    }
+  }
+  if (checkWindowsVmInputs) {
+    console.log(`Verified ${qemuInputs.size} Windows VM runtime files and the matching source archive.`);
+    process.exit(0);
+  }
 }
 if (process.platform === 'win32' && !hexosImageStat?.isFile()) {
   throw new Error(`Stage the HexOS ISO at ${hexosImage} before packaging Windows.`);
@@ -94,7 +103,7 @@ const stage = path.join(output, 'build');
 await fs.mkdir(stage);
 const shellRoot = path.join(stage, 'shell');
 await fs.mkdir(shellRoot);
-const shellFiles = ['entry.cjs', 'main.cjs', 'preload.cjs', 'engine.cjs', 'policy.cjs', 'autostart.cjs', 'entertainment-games.cjs', 'embedded-browser.cjs', 'browser-worker.cjs', 'package.json'];
+const shellFiles = ['entry.cjs', 'main.cjs', 'preload.cjs', 'engine.cjs', 'policy.cjs', 'autostart.cjs', 'entertainment-games.cjs', 'embedded-browser.cjs', 'browser-worker.cjs', 'guest-workspace.cjs', 'guest-preload.cjs', 'package.json'];
 const browserFiles = ['browser.html', 'browser.js', 'browser.css', 'preload.cjs'];
 const browserSource = 'integrations/hexos/browser';
 const browserStage = path.join(stage, 'hexos-browser');
@@ -121,6 +130,11 @@ if (platform === 'win32') {
 const shellPackage = JSON.parse(await fs.readFile(path.join(shellRoot, 'package.json'), 'utf8'));
 shellPackage.version = pkg.version;
 shellPackage.productName = BRAND.name;
+const googleDesktopClientId = process.env.HEXIGRID_GOOGLE_DESKTOP_CLIENT_ID || '';
+if (googleDesktopClientId) {
+  if (!/^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(googleDesktopClientId)) throw new Error('The desktop Google OAuth client ID has an invalid format.');
+  shellPackage.hexigridAgentDriveClientId = googleDesktopClientId;
+}
 if (platform === 'linux') {
   shellPackage.desktopName = BRAND.name.toLowerCase();
   shellPackage.homepage = 'https://github.com/Hexxis-Studios/HexiGrid';
@@ -270,6 +284,7 @@ async function fileSha256(file) {
   return hash.digest('hex');
 }
 const stagedImage = platform === 'win32' ? path.join(output, 'artifacts', path.basename(hexosImage)) : null;
+let vmSourceCompanion;
 if (stagedImage) {
   const qemuOutput = path.join(unpackedDir, 'resources', 'qemu');
   const packagedFiles = (await fs.readdir(qemuOutput, { recursive: true, withFileTypes: true }))
@@ -292,15 +307,29 @@ if (stagedImage) {
     throw new Error('The HexOS writable storage seed changed during Windows packaging.');
   }
   artifacts.push(stagedImage);
+  const setups = artifacts.filter(file => path.extname(file).toLowerCase() === '.exe');
+  if (setups.length !== 1) throw new Error('Expected one Windows Setup to match the VM source archive.');
+  const sourceOutput = await attachWindowsVmSource(vmSourceArchive, path.dirname(stagedImage), fileSha256);
+  vmSourceCompanion = {
+    file: path.basename(sourceOutput), sha256: windowsVmSourceSha256,
+    setupSha256: await fileSha256(setups[0]), runtimeFiles: qemuInputs.size,
+  };
+  const companionOutput = path.join(path.dirname(stagedImage), 'VM-SOURCE-COMPANION.json');
+  await fs.writeFile(companionOutput, JSON.stringify(vmSourceCompanion, null, 2), { flag: 'wx' });
+  artifacts.push(sourceOutput, companionOutput);
 }
 const report = { version: pkg.version, platform, arch: 'x64', electron: pkg.devDependencies.electron,
   node: NODE_VERSION, browserHelperRuntime: runtimeVersion, nodeArchive: nodeName, nodeArchiveSha256: expected,
   sourceDigest, packagedSourceDigest, desktopInputHashes,
-  ...(stagedImage ? { qemuVersions, qemuFileHashes } : {}),
+  ...(stagedImage ? { qemuVersions, qemuFileHashes, vmSourceCompanion } : {}),
   ...(hexosStorageStat ? { hexosStorageSeed: { file: 'resources/guests/hexos-storage.raw.gz',
     sha256: hexosStorageSha256, bytes: hexosStorageStat.size } } : {}),
   signed: false, published: false,
-  artifacts: await Promise.all(artifacts.map(async file => ({ file: path.relative(root, file).replaceAll('\\', '/'),
-    sha256: file === stagedImage ? hexosImageSha256 : await fileSha256(file), bytes: (await fs.stat(file)).size }))) };
+  artifacts: await Promise.all(artifacts.map(async file => {
+    const priorHash = file === stagedImage ? hexosImageSha256 :
+      path.basename(file) === vmSourceCompanion?.file ? vmSourceCompanion.sha256 : null;
+    return { file: path.relative(root, file).replaceAll('\\', '/'),
+      sha256: priorHash || await fileSha256(file), bytes: (await fs.stat(file)).size };
+  })) };
 await fs.writeFile(path.join(output, 'build-report.json'), JSON.stringify(report, null, 2));
 console.log(JSON.stringify(report, null, 2));

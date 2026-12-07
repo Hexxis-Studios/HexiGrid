@@ -33,6 +33,7 @@ taskRoot.querySelector('#taskPrompt').closest('label').insertAdjacentHTML('after
 const taskWorkbench = taskRoot.querySelector('.task-workbench');
 taskWorkbench.prepend(taskRoot.querySelector('#taskList').closest('.panel'));
 taskRoot.querySelector('#taskList').closest('.panel').querySelector('.panel-heading h3').textContent = 'Work board';
+taskRoot.querySelector('#taskSummary').insertAdjacentHTML('beforebegin', '<p class="panel-copy"><span id="taskBackgroundPolicy"></span> <button type="button" class="text-button" data-view-target="access">Workspace defaults</button></p>');
 taskRoot.querySelector('#taskSummary').insertAdjacentHTML('afterend', `<div class="task-filters"><label><span>Search tasks</span><input id="taskSearch" type="search" placeholder="Search by name, agent or instructions"></label><label><span>Status</span><select id="taskStatusFilter"><option value="all">All statuses</option><option value="running">Running</option><option value="paused">Paused</option><option value="waiting_approval">Awaiting approval</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></label></div><p id="taskFilterResult" class="task-filter-result" aria-live="polite"></p>`);
 taskRoot.querySelector('#taskStatusFilter').insertAdjacentHTML('beforeend', `<option value="offered">Waiting for an agent</option><option value="accepted">Accepted</option><option value="awaiting_review">Awaiting review</option><option value="needs_changes">Changes requested</option><option value="declined">Declined</option><option value="blocked">Blocked</option><option value="failed">Failed</option>`);
 taskRoot.querySelector('#taskList').closest('.panel').querySelector('.panel-heading').insertAdjacentHTML('beforeend', '<button type="button" class="secondary-button" id="jumpToTaskForm">New task</button>');
@@ -103,10 +104,15 @@ settingsGrid.append(releasePanel);
 const syncPanel = document.createElement('div');
 syncPanel.id = 'syncTools';
 syncPanel.className = 'panel security-tools';
-settingsGrid.append(syncPanel);
+const drivePage = document.createElement('section');
+drivePage.id = 'view-google-drive';
+drivePage.className = 'view workspace-view';
+drivePage.append(syncPanel);
+settingsGrid.closest('.view').after(drivePage);
 document.querySelector('.settings-section-nav').addEventListener('click', (event) => {
   const button = event.target.closest('[data-settings-section]');
   if (!button) return;
+  if (button.dataset.settingsSection === 'syncTools') { showView('google-drive'); return; }
   const section = document.getElementById(button.dataset.settingsSection);
   if (!section) return;
   section.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches || document.body.classList.contains('reduce-motion') ? 'auto' : 'smooth' });
@@ -127,8 +133,8 @@ import('/workspace-navigation.mjs').then(({ navigationGroups }) => {
     const makeViewButton = (item, isPrimary = false) => {
       if (item.view === 'providers' && connectionPill) {
         connectionPill.className = 'nav-item connection-pill connection-status-nav';
-        connectionPill.setAttribute('aria-label', 'Open AI connections');
-        connectionPill.title = 'AI connections';
+        connectionPill.setAttribute('aria-label', item.label);
+        connectionPill.title = item.label;
         const status = connectionPill.querySelector('#localStatus');
         status?.classList.add('nav-label');
         nav.append(connectionPill);
@@ -144,7 +150,9 @@ import('/workspace-navigation.mjs').then(({ navigationGroups }) => {
       const label = document.createElement('span');
       label.className = 'nav-label';
       label.textContent = item.label;
-      button.append(makeIcon(item.icon), label);
+      if (item.mark && window.HexiGridProviderMarks) button.insertAdjacentHTML('beforeend', window.HexiGridProviderMarks.render(item.mark, true));
+      else button.append(makeIcon(item.icon));
+      button.append(label);
       if (item.view === 'agents' && agentCount) button.append(agentCount);
       return button;
     };
@@ -165,9 +173,24 @@ import('/workspace-navigation.mjs').then(({ navigationGroups }) => {
       const items = document.createElement('div');
       items.className = 'nav-category-items';
       details.append(summary, items);
+      const subgroups = new Map();
       for (const item of group.views || []) {
         const button = makeViewButton(item);
-        items.append(button);
+        if (!item.subgroup) { items.append(button); continue; }
+        if (!subgroups.has(item.subgroup)) {
+          const definition = group.subgroups.find(entry => entry.id === item.subgroup);
+          const section = document.createElement('details');
+          section.className = 'nav-subgroup';
+          section.dataset.connectionGroup = definition.id;
+          const heading = document.createElement('summary');
+          heading.textContent = definition.label;
+          heading.title = definition.label;
+          const contents = document.createElement('div');
+          section.append(heading, contents);
+          items.append(section);
+          subgroups.set(item.subgroup, contents);
+        }
+        subgroups.get(item.subgroup).append(button);
       }
       for (const item of group.links || []) {
         const link = document.createElement('a');
@@ -192,13 +215,33 @@ import('/workspace-navigation.mjs').then(({ navigationGroups }) => {
         if (active) button.setAttribute('aria-current', 'page');
         else button.removeAttribute('aria-current');
       });
-      const activeGroup = navigationGroups.find(group => group.views.some(item => item.view === view)) ||
+      const currentButton = [...nav.querySelectorAll('[data-view]')].find(button => button.dataset.view === view);
+      const section = currentButton?.closest?.('.nav-subgroup');
+      if (section) section.open = true;
+      const categoryId = currentButton?.closest?.('.nav-category')?.dataset.navCategory;
+      const activeGroup = navigationGroups.find(group => group.id === categoryId || group.views.some(item => item.view === view)) ||
         (/^map-type-[a-f0-9]{32}$/.test(view) ? navigationGroups.find(group => group.id === 'neural') : null);
       nav.querySelectorAll('.nav-category').forEach(group => {
         const active = group === nav.querySelector(`[data-nav-category="${activeGroup?.id || ''}"]`);
         group.classList.toggle('contains-active', active);
         if (activeGroup) group.open = active;
       });
+    }
+
+    function setCustomConnections(items = []) {
+      const list = nav.querySelector('[data-connection-group="providers"] > div');
+      if (!list) return;
+      const existing = new Map([...list.querySelectorAll('[data-custom-connection]')].map(button => [button.dataset.view, button]));
+      for (const item of items) {
+        const button = existing.get(item.view) || makeViewButton({ ...item, icon: 'link' });
+        existing.delete(item.view);
+        button.dataset.customConnection = 'true';
+        button.title = item.label;
+        button.setAttribute('aria-label', item.label);
+        button.querySelector('.nav-label').textContent = item.label;
+        if (!button.parentElement) list.append(button);
+      }
+      for (const obsolete of existing.values()) obsolete.remove();
     }
 
     let mapTypesSignature = '';
@@ -228,7 +271,8 @@ import('/workspace-navigation.mjs').then(({ navigationGroups }) => {
     }
 
     nav.dataset.simpleNavigation = 'true';
-    window.HexiGridNavigation = Object.freeze({ activate, setMapTypes });
+    window.HexiGridNavigation = Object.freeze({ activate, setMapTypes, setCustomConnections });
+    window.renderConnectionDirectory?.();
     activate(window.location.hash.slice(1) || 'room');
     window.dispatchEvent(new Event('hexigrid:navigation-ready'));
   }

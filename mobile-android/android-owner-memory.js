@@ -11,8 +11,11 @@
       : JSON.stringify(value);
   const fail = (status, message) => { throw Object.assign(new Error(message), { status, body: { error: message } }); };
   const skillSchema = () => window.HexiGridSkillSchema || import('/agent-skills.mjs');
-  function newLineage(agentId, at = new Date().toISOString()) {
-    return { id: `lineage-${crypto.randomUUID()}`, generation: 0, activityState: 'active', activeAgentId: agentId,
+  let facts = window.HexiGridLocalMemoryFacts;
+  let loadingFacts;
+  const factMemory = () => facts || (loadingFacts ||= import('/local-memory-facts.mjs').then(module => facts = module));
+  function newLineage(agentId, at = new Date().toISOString(), lineageId = `lineage-${crypto.randomUUID()}`) {
+    return { id: lineageId, generation: 0, activityState: 'active', activeAgentId: agentId,
       createdAt: at, activatedAt: at, suspendedAt: null, lastBackupId: null, restoredFromBackupId: null,
       restoredAt: null, sourceAgentId: null, memorySyncState: 'none', memorySyncId: null, memoryRootDigest: null };
   }
@@ -204,7 +207,29 @@
     return result;
   }
 
-  async function dispatch({ url, method, options, state, save, addActivity, addReceipt }) {
+  async function dispatch({ url, method, options, state, save, addActivity, addReceipt, writeMemory }) {
+    async function persist(memory, previous, action) {
+      const authorize = current => {
+        if (current.settings.workMode === 'plan') fail(403, 'Planning mode cannot change memories.');
+        if (current.localRestoreVersion !== state.localRestoreVersion || !current.agents.some(agent => agent.id === memory.agentId)) {
+          fail(409, 'The workspace or agent changed. Reopen the note before saving.');
+        }
+        if (previous) {
+          const currentNote = current.memories.find(item => item.id === memory.id);
+          if (!currentNote || stable(currentNote) !== stable(previous)) fail(409, 'Owner memory revision conflict; reload the current note.');
+        }
+      };
+      const ownerMemoryVersion = crypto.randomUUID();
+      await writeMemory(current => {
+        current.memories = previous ? current.memories.map(item => item.id === memory.id ? memory : item) : [memory, ...current.memories];
+        current.ownerMemoryVersion = ownerMemoryVersion;
+        return current;
+      }, authorize, {
+        agentId: memory.agentId, action, capability: 'write_workspace', risk: 'medium', source: 'memory',
+        detail: 'The owner saved one private agent memory change. Memory text was excluded from this receipt.',
+      }, previous ? null : { kind: 'memory', detail: 'An owner added a private agent memory.' });
+      return { ok: true, memory };
+    }
     const skillCollection = url.pathname.match(/^\/api\/agents\/([^/]+)\/skills$/);
     if (skillCollection) {
       const agent = state.agents.find(item => item.id === skillCollection[1]);
@@ -323,16 +348,7 @@
       if (method === 'POST') {
         if (state.settings.workMode === 'plan') fail(403, 'Planning mode cannot change memories.');
         const memory = await create(JSON.parse(options.body || '{}'), agent.id, new Date().toISOString());
-        const previous = state.memories;
-        const previousActivity = state.activity;
-        const previousReceipts = state.receipts;
-        try {
-          state.memories = [memory, ...previous];
-          addActivity('memory', `A memory was added for ${agent.name}.`);
-          addReceipt({ agentId: agent.id, action: 'memory:owner-note-create', capability: 'write_workspace', risk: 'medium', detail: 'The owner added one private agent memory. Memory text was excluded from this receipt.', source: 'memory' });
-          await save();
-        } catch (error) { state.memories = previous; state.activity = previousActivity; state.receipts = previousReceipts; throw error; }
-        return { memory };
+        return persist(memory, null, 'memory:owner-note-create');
       }
       return null;
     }
@@ -344,19 +360,19 @@
       const current = state.memories.find(item => item.id === confirmMatch[1]);
       if (!current) fail(404, 'Memory not found.');
       const at = new Date().toISOString();
-      let candidate = current;
+      const normalized = await normalize(current);
+      if (!Number.isInteger(body.expectedRevision) || body.expectedRevision !== normalized.revisions.length) fail(409, 'Owner memory revision conflict; reload the current note.');
+      let candidate = normalized;
       if (Object.hasOwn(body, 'nextVerifyBy')) {
-        const normalized = await normalize(current);
         const nextDate = validDate(body.nextVerifyBy);
-        if (!Number.isInteger(body.expectedRevision) || body.expectedRevision !== normalized.revisions.length) fail(409, 'Owner memory revision conflict; reload the current note.');
         if (normalized.verification !== 'owner-confirmed' || !currentStatuses.has(normalized.status) || !normalized.verify_by || normalized.verify_by >= at.slice(0, 10)) {
           fail(409, 'Reconfirmation requires a current, confirmed note whose review is overdue.');
         }
         if (!nextDate || nextDate <= at.slice(0, 10) || nextDate === normalized.verify_by) fail(400, 'Choose a valid next review date after today.');
         candidate = await revise(normalized, { verify_by: nextDate }, { why: body.why, at });
       }
-      const updated = await confirm(candidate, { expectedRevision: candidate.revisions?.length ?? (await normalize(candidate)).revisions.length, why: body.why, at });
-      return await commit(state, current, updated, save, addReceipt, 'memory:confirm-owner-note');
+      const updated = await confirm(candidate, { expectedRevision: candidate.revisions.length, why: body.why, at });
+      return persist(updated, current, 'memory:confirm-owner-note');
     }
     const itemMatch = url.pathname.match(/^\/api\/memories\/([a-z0-9-]+)$/);
     if (!itemMatch) return null;
@@ -368,7 +384,7 @@
       const normalized = await normalize(current);
       if (!Number.isInteger(body.expectedRevision) || body.expectedRevision !== normalized.revisions.length) fail(409, 'Owner memory revision conflict; reload the current note.');
       const updated = await revise(normalized, body, { why: body.reason, at: new Date().toISOString() });
-      return await commit(state, current, updated, save, addReceipt, 'memory:owner-note-revise');
+      return persist(updated, current, 'memory:owner-note-revise');
     }
     if (method === 'DELETE') {
       if (state.settings.workMode === 'plan') fail(403, 'Planning mode cannot retire memories.');
@@ -376,14 +392,23 @@
       const normalized = await normalize(current);
       if (!Number.isInteger(body.expectedRevision) || body.expectedRevision !== normalized.revisions.length) fail(409, 'Owner memory revision conflict; reload the current note.');
       const updated = await revise(normalized, { status: 'historical' }, { why: 'Owner removed this memory from current recall.', at: new Date().toISOString() });
-      const result = await commit(state, current, updated, save, addReceipt, 'memory:owner-note-retire');
-      return { ok: true, memory: result.memory };
+      return persist(updated, current, 'memory:owner-note-retire');
     }
     return null;
   }
 
   async function request(options) {
-    try { return await dispatch(options); }
+    try {
+      if (/^\/api\/(?:agents\/[^/]+\/memory-(?:facts|commit)|memory-proposals)(?:\/|$)/.test(options.url.pathname)) {
+        let desktopFacts, archiveWarning;
+        if (options.url.pathname.startsWith('/api/agents/')) {
+          try { desktopFacts = await window.HexiGridBrowserVault?.readDesktopFacts?.(options.state); }
+          catch { archiveWarning = 'Windows backup facts could not be read. Local Android facts are still available.'; }
+        }
+        return await (await factMemory()).localFactRequest({ ...options, createLineage: newLineage, desktopFacts, archiveWarning });
+      }
+      return await dispatch(options);
+    }
     catch (error) {
       if (!Number.isInteger(error?.status)) error.status = 400;
       throw error;
@@ -393,22 +418,18 @@
   document.addEventListener('DOMContentLoaded', () => {
     const store = document.querySelector('#memoryRecallStore');
     if (store) {
-      for (const value of ['facts']) {
-        const option = store.querySelector(`option[value="${value}"]`);
-        if (option) { option.disabled = true; option.textContent += ' · computer host required'; }
-      }
       store.value = 'notes';
       store.dispatchEvent(new Event('change', { bubbles: true }));
       const section = store.closest('#humanMemoryRecall');
       const heading = section?.querySelector('.memory-review-heading h3');
       if (heading) heading.textContent = 'Saved context for each agent';
       const description = section?.querySelector('.memory-review-heading p');
-      if (description) description.textContent = 'Private notes and versioned skills stay in this phone’s encrypted vault. Search and review happen on this device.';
+      if (description) description.textContent = 'Dated facts, private notes and versioned skills stay in this phone’s encrypted vault.';
     }
     const help = document.querySelector('#memoryRecallStoreHelp');
-    if (help) help.textContent = 'Your private notes and owner-confirmed skills can be included in direct model context while this vault is unlocked. Agent-owned facts, memory checks and restore points still require the computer host.';
+    if (help) help.textContent = 'Relevant local facts, private notes and owner-confirmed skills can be included in direct model context while this vault is unlocked.';
     const pageDescription = document.querySelector('#view-memory .page-intro p');
-    if (pageDescription) pageDescription.textContent = 'Manage private notes and reusable agent skills. This phone stores them in its encrypted workspace and can use them as context for direct model replies.';
+    if (pageDescription) pageDescription.textContent = 'Manage dated facts, private notes and reusable agent skills in this phone’s encrypted workspace.';
     const quarantineReview = document.querySelector('#skillQuarantineReview');
     if (quarantineReview) quarantineReview.hidden = true;
     const healthCheck = document.querySelector('#memoryHealthCheck');
@@ -421,26 +442,19 @@
     }
     const rollback = document.querySelector('#memoryRollbackPanel');
     if (rollback) rollback.hidden = true;
-    const proposals = document.querySelector('#memory-review');
-    if (proposals) {
-      const description = proposals.querySelector('.memory-review-heading p');
-      if (description) description.textContent = 'Agent memory proposals and their review are available from the HexiGrid computer host.';
-      const refresh = proposals.querySelector('#memoryReviewRefresh');
-      if (refresh) refresh.disabled = true;
-      const status = proposals.querySelector('#memoryReviewStatus');
-      if (status) status.textContent = 'Memory proposal review requires the HexiGrid computer host.';
-    }
   });
 
-  async function commit(state, previousMemory, memory, save, addReceipt, action) {
-    const previous = state.memories;
-    const previousReceipts = state.receipts;
-    state.memories = previous.map(item => item.id === previousMemory.id ? memory : item);
-    addReceipt({ agentId: memory.agentId, action, capability: 'write_workspace', risk: 'medium',
-      detail: 'The owner committed one private agent memory change. Memory text was excluded from this receipt.', source: 'memory' });
-    try { await save(); } catch (error) { state.memories = previous; state.receipts = previousReceipts; throw error; }
-    return { ok: true, memory };
-  }
-
-  window.HexiGridAndroidOwnerMemory = Object.freeze({ request });
+  window.HexiGridAndroidOwnerMemory = Object.freeze({ request,
+    normalizeSyncedNote: normalize,
+    createLineage: newLineage,
+    normalizeRoomProject: async value => (await factMemory()).normalizeLocalMemoryProject(value),
+    roomFactContext: async (state, agent, room, query) => {
+      const desktopFacts = await window.HexiGridBrowserVault?.readDesktopFacts?.(state).catch(() => []);
+      return (await factMemory()).localRoomFactContext(state, agent, room, query, desktopFacts);
+    },
+    proposalInstruction: async (room, agent) => (await factMemory()).localProposalInstruction(room, agent),
+    captureProposal: (state, room, agent, reply, mode) => facts?.captureLocalProposal(state, room, agent, reply, mode, newLineage),
+    validateFactBackup: async facts => (await factMemory()).validateLocalFactBackup(facts),
+    validateProposalBackup: async proposals => (await factMemory()).validateLocalProposalBackup(proposals)
+  });
 })();

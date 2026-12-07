@@ -40,7 +40,7 @@ test('long room history renders the latest page and loads earlier messages witho
   };
   const state = { data: { rooms: [room], agents: [], tasks: [], settings: {} }, activeRoomId: room.id, chatTurn: null };
   const context = vm.createContext({
-    state, $, $$: () => [], window: {},
+    state, $, $$: () => [], window: {}, renderChatPolicyControls() {}, isHostBrowser: () => true,
     document: {
       querySelector: $,
       querySelectorAll: () => [],
@@ -75,4 +75,31 @@ test('long room history renders the latest page and loads earlier messages witho
   assert.doesNotMatch(list.innerHTML, /data-action="load-older-messages"/);
   assert.match(list.innerHTML, /data-message-id="message-1"/);
   assert.match(list.innerHTML, /data-message-id="message-250"/);
+
+  const reply = {
+    id: 'message-251', role: 'agent', author: 'QA agent', content: 'Private reply text',
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, 250)).toISOString()
+  };
+  const announcement = $('#chatReplyAnnouncement');
+  assert.equal(announcement.textContent, '', 'opening and paging through history are silent');
+  room.messages.push(reply);
+  context.renderRooms();
+  assert.equal(announcement.textContent, 'Reply 1 is available from QA agent.');
+  context.agent = id => id === 'responder' ? { id, name: 'Renamed responder' } : null;
+  room.messages.push({ id: 'message-252', role: 'system', agentId: 'responder', author: 'QA agent', delivery: 'failed',
+    content: 'Quota unavailable', createdAt: reply.createdAt });
+  context.renderRooms();
+  const failure = list.innerHTML.match(/<article[^>]+data-message-id="message-252"[^>]*>.*?<\/article>/)?.[0];
+  assert.match(failure, /Reply failed · Renamed responder/);
+  assert.match(failure, /Quota unavailable/);
+  assert.doesNotMatch(failure, /message-avatar-action|call-agent-from-message|data-message-select/);
+  assert.match($('#roomActivity').innerHTML, /Reply failed · Renamed responder/);
+  assert.equal(announcement.textContent, 'Reply failed · Renamed responder.');
+  let writes = 0;
+  Object.defineProperty(announcement, 'textContent', {
+    get: () => 'Reply failed · Renamed responder.',
+    set: () => { writes++; }
+  });
+  context.renderRooms();
+  assert.equal(writes, 0, 'redrawing the room does not repeat the announcement');
 });

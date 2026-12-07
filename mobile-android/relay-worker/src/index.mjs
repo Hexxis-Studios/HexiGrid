@@ -199,9 +199,10 @@ export class PhoneRelay extends DurableObject {
     const result = await this.#serialize(async () => {
       const links = await this.ctx.storage.get('links') || {};
       const nextHash = active ? await digest(connection.tokenHash) : null;
-      const previousHash = links[connection.id];
+      const previous = links[connection.id];
+      const previousHash = typeof previous === 'string' ? previous : previous?.hash;
       if (!active) delete links[connection.id];
-      else links[connection.id] = nextHash;
+      else links[connection.id] = { inviteId, hash: nextHash };
       await this.ctx.storage.put('links', links);
       const notifyPeers = !active || (previousHash && !bytesEqual(previousHash, nextHash));
       const wake = [];
@@ -260,23 +261,23 @@ export class PhoneRelay extends DurableObject {
     if (body.deviceId !== deviceId || !safeId(body.inviteId, INVITE_ID)) return json(403, { error: 'Invitation route is unavailable.', code: 'relay_device_mismatch' });
     const device = this.deviceSocket();
     if (!device) return json(503, { error: 'The phone is offline. Reopen HexiGrid and try again.', code: 'owner_offline' });
-    const invites = await this.ctx.storage.get('invites') || {};
-    const invite = invites[body.inviteId];
-    if (!invite || invite.expiresAt <= Date.now()) return json(401, { error: 'This invitation is invalid, expired, or already used.', code: 'invitation_unavailable' });
     const connectionId = typeof body.connectionId === 'string' ? body.connectionId : '';
-    if (connectionId) {
-      const links = await this.ctx.storage.get('links') || {};
-      if (!safeId(connectionId, LINK_ID) || !links[connectionId] || !body.linkTokenHash || !bytesEqual(links[connectionId], await digest(body.linkTokenHash))) return json(403, { error: 'Saved Link authorization is unavailable.', code: 'connection_unauthorized' });
-    }
     const peerId = `peer.${deviceId}.${crypto.randomUUID()}`;
     const token = crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '');
     const peer = { peerId, deviceId, inviteId: body.inviteId, connectionId, clientDeviceId: String(body.clientDeviceId || '').slice(0, 160), tokenHash: await digest(token), queue: [], queueBytes: 0, createdAt: Date.now() };
     await this.#serialize(async () => {
-      const activeInvite = (await this.ctx.storage.get('invites') || {})[body.inviteId];
-      if (!activeInvite || activeInvite.expiresAt <= Date.now()) throw Object.assign(new Error('This invitation is invalid, expired, or already used.'), { status: 401, code: 'invitation_unavailable' });
       if (connectionId) {
-        const activeLink = (await this.ctx.storage.get('links') || {})[connectionId];
-        if (!activeLink || !body.linkTokenHash || !bytesEqual(activeLink, await digest(body.linkTokenHash))) throw Object.assign(new Error('Saved Link authorization is unavailable.'), { status: 403, code: 'connection_unauthorized' });
+        // A paired peer resumes with its stored Link credential. The one-use
+        // invitation has already been removed by the phone.
+        const link = safeId(connectionId, LINK_ID) && (await this.ctx.storage.get('links') || {})[connectionId];
+        const hash = typeof link === 'string' ? link : link?.hash;
+        const matchesInvite = typeof link === 'string' || link?.inviteId === body.inviteId;
+        if (!hash || !matchesInvite || !safeId(body.linkTokenHash, RANDOM_KEY) || !bytesEqual(hash, await digest(body.linkTokenHash))) {
+          throw Object.assign(new Error('Saved Link authorization is unavailable.'), { status: 403, code: 'connection_unauthorized' });
+        }
+      } else {
+        const invite = (await this.ctx.storage.get('invites') || {})[body.inviteId];
+        if (!invite || invite.expiresAt <= Date.now()) throw Object.assign(new Error('This invitation is invalid, expired, or already used.'), { status: 401, code: 'invitation_unavailable' });
       }
       const active = [];
       for (const currentId of await this.ctx.storage.get('peerIds') || []) {
@@ -290,7 +291,7 @@ export class PhoneRelay extends DurableObject {
       await this.ctx.storage.put(`peer:${peerId}`, peer);
       await this.ctx.storage.put('peerIds', [...active, peerId]);
     }).catch((error) => { peer.statusError = error; });
-    if (peer.statusError) return json(peer.statusError.status || 503, { error: peer.statusError.message, retryAfter: 15 });
+    if (peer.statusError) return json(peer.statusError.status || 503, { error: peer.statusError.message, code: peer.statusError.code, retryAfter: 15 });
     try { device.send(JSON.stringify({ type: 'companion-joined', peerId, inviteId: body.inviteId })); }
     catch { await this.removePeer(peerId); return json(503, { error: 'The phone is temporarily unavailable.', code: 'owner_offline' }); }
     return json(201, { peerId, token, transport: 'outbound-https', channel: 'companion' });

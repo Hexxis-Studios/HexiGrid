@@ -12,6 +12,7 @@ import org.json.JSONObject;
 /** Loopback-only HTTP bridge to the phone's existing Link authority. */
 final class CompanionLocalServer implements Closeable {
     interface Handler { void request(String id, String method, String path, String authorization, String body); }
+    interface OAuthCallback { boolean accept(String target); }
     private static final int MAX_BODY = 96 * 1024;
     private static final Map<String, String> ASSETS = new HashMap<>();
     static {
@@ -21,6 +22,7 @@ final class CompanionLocalServer implements Closeable {
     }
     private final Context context;
     private final Handler handler;
+    private final OAuthCallback oauthCallback;
     private final ServerSocket server;
     private final ExecutorService workers = Executors.newFixedThreadPool(8);
     private final ConcurrentHashMap<String, CompletableFuture<String>> pending = new ConcurrentHashMap<>();
@@ -28,7 +30,13 @@ final class CompanionLocalServer implements Closeable {
     private volatile boolean closed;
 
     CompanionLocalServer(Context context, int port, Handler handler) throws IOException {
-        this.context = context; this.handler = handler;
+        this(context, port, handler, null);
+    }
+    CompanionLocalServer(OAuthCallback callback) throws IOException {
+        this(null, 0, null, callback);
+    }
+    private CompanionLocalServer(Context context, int port, Handler handler, OAuthCallback callback) throws IOException {
+        this.context = context; this.handler = handler; this.oauthCallback = callback;
         server = new ServerSocket();
         server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port));
         Thread listener = new Thread(this::accept, "hexigrid-companion-listener");
@@ -67,6 +75,12 @@ final class CompanionLocalServer implements Closeable {
             byte[] bytes = new byte[length]; int offset = 0;
             while (offset < length) { int read = in.read(bytes, offset, length - offset); if (read < 0) throw new EOFException(); offset += read; }
             String path = request[1]; String pathname = path.split("\\?", 2)[0];
+            if (oauthCallback != null) {
+                boolean accepted = request[0].equals("GET") && oauthCallback.accept(path);
+                String reply = accepted ? "Return to HexiGrid to finish signing in." : "This sign-in callback is unavailable.";
+                write(out, accepted ? 200 : 404, "text/plain", reply.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
             String asset = ASSETS.get(pathname);
             if (asset != null && request[0].equals("GET")) {
                 try (InputStream data = context.getAssets().open("companion/" + asset)) {

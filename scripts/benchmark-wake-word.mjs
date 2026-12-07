@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourcePath = path.join(root, 'public', 'wake-word.js');
-const wakePhrase = 'Hey ExampleAgent';
+const wakePhrase = 'Hey Serenity';
 const negativeText = [
   'The weather should remain calm through the afternoon.',
   'Please put the blue folder beside the kitchen calendar.',

@@ -3,9 +3,9 @@
 ## Use Tailscale
 
 1. Sign in to Tailscale on the Windows host and join its tailnet from the device or agent runtime that will connect.
-2. Open **Connections → Agent connections → Private Tailscale connection** in HexiGrid.
+2. Open **Connections → Tools & destinations → Tailscale** in HexiGrid.
 3. Choose **Open private Tailnet link**. Use the private HTTPS address shown in that section. A browser user still signs in to HexiGrid. An agent needs its own signed Link invitation.
-4. When you no longer need the route, use **Close private Tailnet link**. To revoke a particular agent, remove its Link in **Agent connections**.
+4. When you no longer need the route, use **Close private Tailnet link**. To revoke a particular agent, remove its Link under **Connections → External agents → Paired agents**.
 
 The host stays bound to loopback. Tailscale Serve makes that local service reachable to authorized devices on the tailnet. If Serve already points to a different service, HexiGrid reports the conflict. Public tunnels are disabled for this path.
 

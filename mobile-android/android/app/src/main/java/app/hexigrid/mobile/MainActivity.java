@@ -11,14 +11,18 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VoicePlugin.class);
         registerPlugin(ProviderHttpPlugin.class);
         registerPlugin(ProviderKeyPlugin.class);
+        registerPlugin(ChatGptSignInPlugin.class);
+        registerPlugin(GoogleAccountPlugin.class);
         registerPlugin(AgentLinkVaultPlugin.class);
         registerPlugin(AgentLinkRelayPlugin.class);
         registerPlugin(BackupFilePlugin.class);
         registerPlugin(WorkspaceFilePlugin.class);
         registerPlugin(CallSessionPlugin.class);
+        registerPlugin(ScreenPreviewPlugin.class);
         registerPlugin(AndroidSharePlugin.class);
         registerPlugin(AndroidAgentAppBridgePlugin.class);
         registerPlugin(ComputersOpenUrlPlugin.class);
+        registerPlugin(NavigationPlugin.class);
         super.onCreate(savedInstanceState);
         AgentLinkBootReceiver.startIfEnabled(getApplicationContext());
     }

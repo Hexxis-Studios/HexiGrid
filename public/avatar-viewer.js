@@ -15,6 +15,7 @@
     return vrmLoader;
   }
   function element(source, label, className = '', format = 'glb') {
+    if (window.HexiGridStandalone?.resolveMediaUrl) source = window.HexiGridStandalone.resolveMediaUrl(source);
     if (!source) return '';
     if (format === 'vrm') {
       ensureVrmLoaded().catch(() => {

@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
-import { navigationGroups as groups } from '../public/workspace-navigation.mjs';
+import { connectionProviderGroups, navigationGroups as groups } from '../public/workspace-navigation.mjs';
 
 test('human sidebar groups related destinations and keeps Chat and Connections easy to find', async () => {
   const [navigation, html] = await Promise.all([read('public/control-shell.js'), read('public/index.html')]);
@@ -26,7 +26,9 @@ test('human sidebar groups related destinations and keeps Chat and Connections e
   assert.deepEqual(byId.get('entertainment'), ['games', 'steamos', 'media']);
   assert.ok(byId.get('connections').includes('providers'), 'AI connections and other connections share one category');
   assert.ok(byId.get('connections').includes('integrations'));
-  assert.deepEqual(byId.get('tools'), ['image-generator', 'mcp-servers', 'plugins', 'hexikeys']);
+  assert.deepEqual(byId.get('tools'), ['image-generator', 'hexikeys']);
+  assert.ok(byId.get('connections').includes('mcp-servers'));
+  assert.ok(byId.get('connections').includes('plugins'));
   const navMarkup = html.match(/<nav class="primary-nav"[\s\S]*?<\/nav>/)?.[0];
   assert.ok(navMarkup, 'the human interface provides the sidebar that the categories replace');
   assert.match(navigation, /details\.className = 'nav-category'/);
@@ -44,7 +46,8 @@ test('every secondary navigation target maps to a source page and retains the ex
   assert.equal(new Set(views).size, views.length, 'each route appears once in the consolidated navigation');
   const pageIds = new Set([
     ...[...html.matchAll(/id="view-([a-z-]+)"/g)].map((match) => match[1]),
-    ...[providers, integrations, shell, liveCall].flatMap((source) => [...source.matchAll(/id\s*=\s*['"]view-([a-z-]+)['"]/g)].map((match) => match[1]))
+    ...[providers, integrations, shell, liveCall].flatMap((source) => [...source.matchAll(/id\s*=\s*['"]view-([a-z-]+)['"]/g)].map((match) => match[1])),
+    ...connectionProviderGroups.flatMap(group => group.views.map(item => item.view).filter(view => view.startsWith('connect-')))
   ]);
   for (const view of views) assert.ok(pageIds.has(view), `navigation destination #${view} has a page root`);
   const start = app.indexOf('function customMapTypeForView(');
@@ -58,6 +61,7 @@ test('every secondary navigation target maps to a source page and retains the ex
   assert.match(app, /history\.pushState\(null, '', `#\$\{navigationView\}`\)/);
   assert.match(app, /HexiGridNavigation\?\.activate\(navigationView\)/);
   assert.equal(context.viewFromHash('#not-a-real-page'), 'room', 'an invalid hash returns to the main Chat page');
+  assert.equal(context.viewFromHash('#codex-cli'), 'connect-openai');
   const custom = '#map-type-0123456789abcdef0123456789abcdef';
   assert.equal(context.viewFromHash(custom), custom.slice(1));
   type.archived = true;

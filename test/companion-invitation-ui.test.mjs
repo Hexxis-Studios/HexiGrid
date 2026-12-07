@@ -22,7 +22,9 @@ test('invitation sharing copies the supplied skill and resume instructions, not 
   assert.equal(copied, instructions);
   assert.equal(dialog.fields[0].value, instructions);
   assert.equal(dialog.fields[0].readonly, true);
-  assert.deepEqual(requested.capabilities, ['messages', 'status', 'receipts', 'identity', 'cognition', 'token-metering']);
+  assert.match(dialog.message, /Tailscale sign-in link/);
+  assert.match(dialog.message, /same invitation/);
+  assert.deepEqual(requested.capabilities, ['messages', 'status', 'receipts', 'identity', 'cognition', 'token-metering', 'own-profile-sync']);
   assert.equal(nodes.has('#desktopBridgeCamera'), false);
   assert.equal(button.disabled, false);
 });
@@ -40,7 +42,7 @@ test('an invitation requests conversation access and keeps device sharing separa
     await context.submit({ preventDefault() {}, currentTarget: { querySelector: () => ({}) } });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].route, '/api/agent-links/invites');
-    assert.deepEqual(calls[0].body.capabilities, ['messages', 'status', 'receipts', 'identity', 'cognition', 'token-metering']);
+    assert.deepEqual(calls[0].body.capabilities, ['messages', 'status', 'receipts', 'identity', 'cognition', 'token-metering', 'own-profile-sync']);
     assert.equal(calls[0].body.selfManagementEnabled, undefined);
     assert.equal(calls[0].body.agentId, undefined);
     assert.equal(dialogs[0].fields[0].value, 'PUBLIC-QA-INSTRUCTIONS');

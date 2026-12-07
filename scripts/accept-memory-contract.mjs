@@ -42,7 +42,7 @@ try {
   const startedAt = performance.now();
   const proposal = await invoke('propose-memory', { text: exactText, status: 'conditional', valid_while: 'local wake detection is enabled' });
   assert.equal(proposal.structuredContent.committed, false);
-  await sourceStore.append({ lineageId, agentId: sourceAgentId, createdAt: '2026-09-20T20:00:00.000Z', text: 'ExampleAgent is the orchestrator for the current acceptance work.', id: 'memory-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
+  await sourceStore.append({ lineageId, agentId: sourceAgentId, createdAt: '2026-09-20T20:00:00.000Z', text: 'Serenity is the orchestrator for the current acceptance work.', id: 'memory-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
   await sourceStore.append({ lineageId, agentId: sourceAgentId, createdAt: '2026-09-21T08:00:00.000Z', text: exactText, metadata: { kind: 'decision' }, id: 'memory-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', status: 'conditional', valid_while: 'local wake detection is enabled' });
   await sourceRag.indexRange({ lineageId, from: '2026-09-20', to: '2026-09-21' });
   const read = await invoke('read-log-range', { from: '2026-09-20', to: '2026-09-21' });

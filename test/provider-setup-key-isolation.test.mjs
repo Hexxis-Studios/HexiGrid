@@ -14,7 +14,8 @@ function fixture(overrides = {}) {
   const controls = [{ disabled: false }, { disabled: true }];
   let submitForm;
   const field = id => {
-    if (!fields.has(id)) fields.set(id, { value: '', checked: false, firstChild: {}, open: false, classList: { toggle() {} } });
+    if (!fields.has(id)) fields.set(id, { value: '', checked: false, firstChild: {}, parentElement: {}, open: false,
+      classList: { toggle() {} }, closest: () => ({}), removeAttribute(name) { delete this[name]; } });
     return fields.get(id);
   };
   fields.set('#providerForm', { ...field('#providerForm'), checkValidity: () => true, querySelectorAll: () => controls,
@@ -187,4 +188,9 @@ test('standalone setup refuses a discovery redirect and saves one connection on 
   assert.deepEqual(saved.providers[0].modelIds, ['qa-model']);
   assert.equal(f.field('#providerKey').value, '');
   assert.match(f.field('#providerFeedback').textContent, /Added to this browser with 1 model/);
+  assert.equal((await api('/api/providers/chatgpt-signin')).available, false);
+  await assert.rejects(api('/api/providers/chatgpt-signin', { method: 'POST', body: JSON.stringify({ action: 'start' }) }),
+    /Use the HexiGrid Android app/);
+  assert.equal(saved.providers.length, 1);
+  assert.equal(requests.length, 2);
 });

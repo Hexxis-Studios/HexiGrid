@@ -567,6 +567,7 @@
     if (typeof request === 'function') runtime.request = request;
     if (!runtime.request) throw new Error('The owner session is unavailable.');
     if (agentName) runtime.agentName = agentName;
+    window.HexiGridExpressiveVoice?.preparePlayback();
     const context = getSpeakerAudioContext();
     if (!context) throw new Error('Web Audio playback is unavailable in this browser.');
     // Start both browser-controlled operations synchronously from the user's

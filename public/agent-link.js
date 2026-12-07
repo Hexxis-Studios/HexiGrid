@@ -1,26 +1,48 @@
 (() => {
   let watchTimer = 0, replacingConnection = false, linkRefreshGeneration = 0; const seenMessages = new Set();
   let actionRecords = null, actionVisible = 50;
-  let actionRecordsLoading = false, actionRecordsFailed = false;
+  let actionRecordsRequest = null, actionRecordsFailed = false;
   async function loadActionRecords() {
-    if (actionRecordsLoading || !state.data) return;
-    actionRecordsLoading = true;
+    if (actionRecordsRequest || !state.data) return;
+    const request = new AbortController();
+    actionRecordsRequest = request;
     const button = document.querySelector('#agentActionRefresh');
     if (button) button.disabled = true;
     renderActionRecords();
     try {
-      const result = await api('/api/agent-action-records', { reportConnectivity: false, signal: AbortSignal.timeout(15000) });
+      const result = await api('/api/agent-action-records', { reportConnectivity: false, signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]) });
+      if (actionRecordsRequest !== request) return;
       if (!Array.isArray(result.receipts)) throw new Error('Incomplete record history.');
       actionRecords = result.receipts;
       actionRecordsFailed = false;
     } catch {
-      actionRecordsFailed = true;
+      if (actionRecordsRequest === request) actionRecordsFailed = true;
     } finally {
-      actionRecordsLoading = false;
-      if (button) button.disabled = false;
-      if (state.activeView === 'agent-records') renderActionRecords();
+      if (actionRecordsRequest === request) {
+        actionRecordsRequest = null;
+        if (button) button.disabled = false;
+        if (state.activeView === 'agent-records') renderActionRecords();
+      }
     }
   }
+  function clearActionRecords() {
+    actionRecordsRequest?.abort();
+    actionRecordsRequest = null;
+    actionRecords = null;
+    actionRecordsFailed = false;
+    actionVisible = 50;
+    const list = document.querySelector('#agentActionList');
+    const filter = document.querySelector('#agentActionFilter');
+    const search = document.querySelector('#agentActionSearch');
+    const count = document.querySelector('#agentActionCount');
+    const button = document.querySelector('#agentActionRefresh');
+    if (list) list.replaceChildren();
+    if (filter) filter.replaceChildren();
+    if (search) search.value = '';
+    if (count) count.textContent = '';
+    if (button) button.disabled = false;
+  }
+
   function renderActionRecords() {
     const filter = document.querySelector('#agentActionFilter');
     const list = document.querySelector('#agentActionList');
@@ -67,10 +89,27 @@
     const count = document.querySelector('#agentActionCount');
     count.textContent = firstLoad ? 'Loading records…' :
       `Showing ${Math.min(actionVisible, records.length)} of ${records.length.toLocaleString()} records`;
-    if (!firstLoad && actionRecordsLoading) count.textContent += ' · Refreshing…';
+    if (!firstLoad && actionRecordsRequest) count.textContent += ' · Refreshing…';
     else if (actionRecordsFailed) count.textContent += actionRecords === null
       ? ' · Full history unavailable. Refresh to try again.' : ' · Refresh failed. Showing the last loaded records.';
     const rooms = new Map((state.data.rooms || []).map(room => [room.id, room]));
+    const conversations = new Map();
+    const replyKey = (agentId, turnId) => JSON.stringify([resolveActor(agentId), turnId]);
+    function conversationFor(room) {
+      if (!room) return null;
+      if (!conversations.has(room.id)) {
+        const messages = new Map();
+        const replies = new Map();
+        for (const message of room.messages || []) {
+          if (message.id) messages.set(message.id, message);
+          if (message.role !== 'agent' || !message.agentId || !message.turnRequestId || typeof message.content !== 'string') continue;
+          const key = replyKey(message.agentId, message.turnRequestId);
+          replies.set(key, replies.has(key) ? null : message);
+        }
+        conversations.set(room.id, { messages, replies });
+      }
+      return conversations.get(room.id);
+    }
     const expanded = new Set(Array.from(list.querySelectorAll?.('details[open][data-record-key]') || [], item => item.dataset.recordKey));
     list.innerHTML = records.slice(0, actionVisible).map(record => {
       const date = new Date(record.createdAt);
@@ -78,10 +117,11 @@
       const run = runs.get(record.taskRunId);
       const task = run && tasks.get(run.taskId);
       const room = rooms.get(record.roomId);
-      const request = room?.messages?.find(message => message.id === record.parentMessageId);
-      const matchingReplies = record.turnRequestId && record.agentId && room?.messages
-        ? room.messages.filter(message => message.role === 'agent' && resolveActor(message.agentId) === resolveActor(record.agentId) && message.turnRequestId === record.turnRequestId && typeof message.content === 'string') : [];
-      const reply = matchingReplies.length === 1 ? matchingReplies[0] : null;
+      const conversation = (record.parentMessageId || record.turnRequestId) ? conversationFor(room) : null;
+      const request = record.parentMessageId && conversation?.messages.get(record.parentMessageId);
+      const reply = record.turnRequestId && record.agentId && conversation?.replies.get(replyKey(record.agentId, record.turnRequestId));
+      const chatLink = request && request.delivery !== 'completed-link' && !room.archived
+        ? `<button type="button" class="text-button" data-action="open-agent-record-message" data-room-id="${escapeHtml(room.id)}" data-message-id="${escapeHtml(request.id)}">Open in Chat</button>` : '';
       const summary = String((record.action === 'room:reply' && reply?.content) || record.detail || task?.name || record.action || 'Recorded action').replace(/\s+/g, ' ').trim();
       const shortSummary = summary.length > 160 ? summary.slice(0, 157).trimEnd() + '…' : summary;
       const output = run?.output || run?.error || '';
@@ -90,14 +130,14 @@
       const actorId = record.agentId && !agents.has(record.agentId)
         ? `<p><strong>Recorded actor ID</strong> ${escapeHtml(record.agentId)}</p>` : '';
       const key = `${record.source}:${record.id}`;
-      return `<details class="agent-work-log-entry" data-record-key="${escapeHtml(key)}"${expanded.has(key) ? ' open' : ''}><summary><span class="agent-work-log-summary"><strong>${escapeHtml(actorLabel(record.agentId))}</strong><span>${escapeHtml(shortSummary)}</span><small>${escapeHtml(when)} · ${escapeHtml(record.status || 'Recorded')}</small></span></summary><div class="agent-work-log-detail"><p><strong>Action</strong> ${escapeHtml(record.action || 'Recorded action')}</p><p><strong>Details</strong> ${escapeHtml(record.detail || 'No additional details recorded.')}</p><p><strong>Request</strong> ${escapeHtml(request?.content || task?.prompt || 'No linked request recorded.')}</p>${outputDetail}${replyDetail}${actorId}<small>${escapeHtml(record.source || 'HexiGrid')} · ${escapeHtml(record.id || '')}</small></div></details>`;
+      return `<details class="agent-work-log-entry" data-record-key="${escapeHtml(key)}"${expanded.has(key) ? ' open' : ''}><summary><span class="agent-work-log-summary"><strong>${escapeHtml(actorLabel(record.agentId))}</strong><span>${escapeHtml(shortSummary)}</span><small>${escapeHtml(when)} · ${escapeHtml(record.status || 'Recorded')}</small></span></summary><div class="agent-work-log-detail"><p><strong>Action</strong> ${escapeHtml(record.action || 'Recorded action')}</p><p><strong>Details</strong> ${escapeHtml(record.detail || 'No additional details recorded.')}</p><p><strong>Request</strong> ${escapeHtml(request?.content || task?.prompt || 'No linked request recorded.')}</p>${chatLink}${outputDetail}${replyDetail}${actorId}<small>${escapeHtml(record.source || 'HexiGrid')} · ${escapeHtml(record.id || '')}</small></div></details>`;
     }).join('') || (firstLoad ? '' : actionRecordsFailed
       ? '<p class="empty-state">No matches in the available records.</p>'
       : '<p class="empty-state">No records match.</p>');
     document.querySelector('#agentActionMore').hidden = records.length <= actionVisible;
   }
   const selectedLiveAgent = () => window.HexiGridLiveCall?.selectedAgent?.();
-  const connectionFor = (agentId) => (state.data?.agentLinks || []).find((item) => item.agentId === agentId && (item.authorizationStatus || item.status) === 'connected') || null;
+  const connectionFor = (agentId) => window.HexiGridViewRenderers.currentAgentLinks(state.data || {}).find(item => item.agentId === agentId) || null;
   const feedback = (message, error = false) => { const node = document.querySelector('#agentLinkFeedback') || document.querySelector('#agentLinkStatus'); if (node) { node.textContent = message; node.classList.toggle('error', error); } };
   const profileFeedback = (message, error = false) => { const node = document.querySelector('#agentProfileImportFeedback'); if (node) { node.textContent = message; node.classList.toggle('error', error); } };
 
@@ -251,9 +291,15 @@
 
   async function disconnect(linkId) {
     const connection = (state.data.agentLinks || []).find((item) => item.id === linkId); if (!connection) return;
-    const accepted = await modalRequest({ title: 'Remove this connection?', message: `This immediately revokes ${connection.identity.name}’s token and removes the saved connection from this list. The Hexonaut profile stays available until you remove it from Agents.`, accept: 'Remove connection', danger: true });
+    const phone = Boolean(window.HexiGridAndroidProviderHttp && isStandaloneBrowser());
+    const accepted = await modalRequest({ title: phone ? 'Revoke this connection?' : 'Remove this connection?',
+      message: phone ? `This ends ${connection.identity.name}’s access through this Link. The profile and saved Link history stay on this phone.`
+        : `This immediately revokes ${connection.identity.name}’s token and removes the saved connection from this list. The Hexonaut profile stays available until you remove it from Agents.`,
+      accept: phone ? 'Revoke connection' : 'Remove connection', danger: true });
     if (!accepted) return;
-    await approvedRequest(`/api/agent-links/${linkId}`, { method: 'DELETE', body: JSON.stringify({ purge: true, approved: true }) }, `Revoke and remove ${connection.identity.name}’s connection?`); feedback(`${connection.identity.name} connection removed.`); await refreshLinks(false);
+    const result = await approvedRequest(`/api/agent-links/${encodeURIComponent(linkId)}`, { method: 'DELETE', body: JSON.stringify({ purge: !phone, approved: true }) }, `Revoke ${connection.identity.name}’s connection?`);
+    feedback(phone ? `Connection revoked on this phone.${result.relayNotified === false ? ' The relay will be notified when it reconnects.' : ''}` : `${connection.identity.name} connection removed.`);
+    await refreshLinks(false);
   }
 
   async function copyReconnectInstructions(linkId) {
@@ -308,6 +354,10 @@
       const live = link.status === 'online'; const paired = (link.authorizationStatus || link.status) === 'connected'; const presence = window.HexiGridViewRenderers.linkPresence(link); const reason = link.heartbeat?.reason || 'Connection state unavailable.';
       const profile = paired && link.agentId ? agent(link.agentId) : null;
       const displayName = profile ? agentListLabel(profile) : link.identity.name;
+      if (link.purpose === 'profile-return') {
+        const status = !paired ? 'Revoked' : link.capabilities.includes('own-profile-sync') ? 'Authorized' : 'Paused';
+        return `<article class="runner-profile" data-agent-link-id="${escapeHtml(link.id)}" tabindex="-1"><div class="connection-line"><div><strong>${escapeHtml(displayName)}</strong><small>iLands work return · ${escapeHtml(shortId)}</small></div><span class="status-badge">${status}</span></div><div class="provider-actions">${paired ? `<button class="secondary-button" data-link-manage="${escapeHtml(link.id)}">Manage access</button>` : ''}<button class="ghost-button" data-link-disconnect="${escapeHtml(link.id)}">Remove connection</button></div></article>`;
+      }
       const badge = paired
         ? (profile ? (live ? 'CONNECTED' : 'PAIRED') : 'NO LOCAL PROFILE')
         : link.authorizationStatus === 'revoked' ? 'ACCESS REVOKED' : String(link.status || 'offline').toUpperCase();
@@ -315,7 +365,7 @@
       const replacementButton = paired && link.agentId ? `<button class="secondary-button" data-link-replace="${escapeHtml(link.id)}">Replace connection</button>` : '';
       return `<article class="runner-profile" data-agent-link-id="${escapeHtml(link.id)}" tabindex="-1"><div class="connection-line"><span class="connection-pulse ${live ? 'online' : ''}"></span><div>${profile ? window.HexiGridAvatarMarkup?.(profile, "agent-avatar link-profile-avatar") || "" : ""}<strong>${escapeHtml(displayName)}</strong><small>${escapeHtml(link.identity.framework)}</small></div><span class="status-badge ${paired ? '' : 'warn'}">${escapeHtml(badge)}</span></div>${paired && !live ? '<p class="microcopy">Ready for requests when the agent runs. No new invitation needed.</p>' : ''}<details${openDetails.has(link.id) ? " open" : ""}><summary>Connection details</summary><p class="microcopy">Paired identity: ${escapeHtml(link.identity.name)}</p><p class="microcopy">Connected ${escapeHtml(when)} · ${escapeHtml(shortId)}<br>${escapeHtml(reason)}</p><p class="microcopy">${link.capabilities.map(escapeHtml).join(' · ')}</p>${continuity ? `<p class="microcopy">Continuity: ${complete ? 'all required categories complete' : `${continuity.missingRequired.length} required categories missing`}</p>` : ''}${replacementButton}</details><div class="provider-actions">${paired ? `<button class="secondary-button" data-link-manage="${escapeHtml(link.id)}">Manage access</button>` : ''}${resumeButton}${complete ? `<button class="secondary-button" data-link-export="${link.id}">Export continuity</button>` : ''}${transfer?.status === 'imported' ? `<button class="secondary-button" data-transfer-verify="${transfer.id}">Verify continuation</button>` : ''}<button class="ghost-button icon-action-button" data-link-disconnect="${link.id}" title="Remove this connection" aria-label="Remove ${escapeHtml(displayName)} connection"><span data-icon="remove" aria-hidden="true"></span></button></div></article>`;
     };
-    const activeLinks = window.HexiGridViewRenderers.currentAgentLinks(state.data);
+    const activeLinks = window.HexiGridViewRenderers.currentAgentLinks(state.data, { includeProfileReturn: true });
     const activeIds = new Set(activeLinks.map(link => link.id));
     const history = (state.data?.agentLinks || []).filter(link => !activeIds.has(link.id));
     const linkCards = activeLinks.map(renderLink).join('');
@@ -424,6 +474,11 @@
   document.addEventListener('input', event => { if (event.target.matches('#agentActionSearch')) { actionVisible = 50; renderActionRecords(); } });
   window.addEventListener('hexigrid:view-change', event => { if (event.detail?.view === 'agent-records') void loadActionRecords(); });
   window.addEventListener('hexigrid:refresh-agent-records', () => { void loadActionRecords(); });
+  window.addEventListener('hexigrid:temporary-workspace-closed', clearActionRecords);
+  window.addEventListener('hexigrid:workspace-unlocked', () => {
+    clearActionRecords();
+    if (state.activeView === 'agent-records') void loadActionRecords();
+  });
   const appRendered = () => {
     render();
     startWatch();

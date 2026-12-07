@@ -285,15 +285,7 @@ async function openWorkspaceSearchResult(target) {
   const { resultKind: kind, resultId: id, resultAgent: agentId, resultStore: store, resultMessage: messageId, resultQuery: query } = target.dataset;
   closeWorkspaceSearch();
   if (kind === 'chat') {
-    state.activeRoomId = id;
-    setMobileRoomView('chat');
-    renderRooms();
-    showView('room');
-    if (messageId) requestAnimationFrame(() => {
-      const message = document.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
-      message?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      message?.classList.add('search-match');
-    });
+    if (!openChatMessage(id, messageId) && !openChatMessage(id)) notify('That chat is no longer available.', true);
   } else if (kind === 'agent') {
     showView('agents');
     const search = $('#agentSearch');
@@ -332,23 +324,75 @@ function agentListLabel(item) {
   const duplicates = state.data.agents.filter((candidate) => candidate.name.trim().toLowerCase() === item.name.trim().toLowerCase());
   return duplicates.length > 1 ? `${item.name} · ${String(item.id).slice(-6)}` : item.name;
 }
+function providerUsesAccountSignIn(item) {
+  return ['chatgpt-plan', 'grok-oauth', 'huggingface-oauth'].includes(item.apiStyle);
+}
 function providerCanAnswer(item) {
+  if (item.invalid || item.requiresLocalApproval) return false;
+  if (providerUsesAccountSignIn(item)) return item.hasKey === true;
   if (item.kind === 'browser-webllm' || item.local || item.hasKey) return true;
-  try { return !['opencode.ai', 'api.openai.com', 'api.anthropic.com', 'generativelanguage.googleapis.com', 'router.huggingface.co'].includes(new URL(item.baseUrl).hostname.toLowerCase()); }
+  try { return !['opencode.ai', 'api.openai.com', 'api.anthropic.com', 'generativelanguage.googleapis.com', 'router.huggingface.co', 'api.deepseek.com', 'api.z.ai', 'api.x.ai'].includes(new URL(item.baseUrl).hostname.toLowerCase()); }
   catch { return false; }
 }
 function activeRoom() { return state.data.rooms.find((room) => room.id === state.activeRoomId && !room.archived) || state.data.rooms.find((room) => !room.archived); }
 function approvalProfile(profileId) { return state.data.policyCatalog.approvalProfiles.find((profile) => profile.id === profileId); }
 function workMode(modeId) { return state.data.policyCatalog.workModes.find((mode) => mode.id === modeId); }
-function availableModels() { return [...(state.data?.modelCatalog || []), ...(state.data?.providers || []).filter(p=>p.enabled && (!p.capabilities || p.capabilities.includes('chat')) && providerCanAnswer(p)).flatMap(p=>p.modelIds.map(model=>{const modelMeta=p.modelMeta?.find((item)=>item.id===model)||null;const androidApp=modelMeta?.kind==='android-app';return{id:`provider:${p.id}:${model}`,label:`${androidApp?'Phone app':p.kind==='browser-webllm'?'This device':p.name} / ${modelMeta?.label||model}`,free:p.local,provider:p.name,providerId:p.id,remoteModel:model,browser:p.kind==='browser-webllm',androidApp,packageName:modelMeta?.packageName||'',cloud:!p.local,local:p.local,modelMeta};}))]; }
+function providerConnectionLabel(provider, providers = state.data?.providers || []) {
+  const label = providerAccountLabel(provider);
+  const identicalLabel = providers.some(other => other.id !== provider.id && other.apiStyle === provider.apiStyle && providerAccountLabel(other) === label);
+  return identicalLabel ? `${label} · ${provider.id.slice(-8)}` : label;
+}
+function chatGPTAccountPlan(provider) {
+  if (provider.apiStyle !== 'chatgpt-plan') return { name: '', reportedAt: null };
+  const reportedAt = Date.parse(provider.chatGPTPlanReportedAt || '');
+  if (typeof provider.chatGPTReportedPlan === 'string' && provider.chatGPTReportedPlan && Number.isFinite(reportedAt)) return { name: provider.chatGPTReportedPlan, reportedAt };
+  return { name: typeof provider.chatGPTPlanAtSignIn === 'string' ? provider.chatGPTPlanAtSignIn : '', reportedAt: null };
+}
+function providerAccountLabel(provider) {
+  const { name } = chatGPTAccountPlan(provider);
+  const plan = name.replace(/[-_]/g, ' ').replace(/^./, letter => letter.toUpperCase());
+  return plan ? `${provider.name} · ${plan}` : provider.name;
+}
+function availableModels() {
+  const providers = (state.data?.providers || []).filter(provider =>
+    provider.enabled && (!provider.capabilities || provider.capabilities.includes('chat')) && providerCanAnswer(provider));
+  const connectedModels = providers.flatMap(provider => {
+    const providerName = providerConnectionLabel(provider);
+    return provider.modelIds.map(model => {
+      const modelMeta = provider.modelMeta?.find(item => item.id === model) || null;
+      const androidApp = modelMeta?.kind === 'android-app';
+      const browser = provider.kind === 'browser-webllm';
+      const name = androidApp ? 'Phone app' : browser ? 'This device' : providerName;
+      return { id: `provider:${provider.id}:${model}`, label: `${name} / ${modelMeta?.label || model}`, free: provider.local,
+        provider: providerName, providerId: provider.id, remoteModel: model, browser, androidApp, lowestCost: modelMeta?.lowestCost === true,
+        supportedReasoningEfforts: modelMeta?.supportedReasoningEfforts, defaultReasoningEffort: modelMeta?.defaultReasoningEffort,
+        packageName: modelMeta?.packageName || '', cloud: !provider.local, local: provider.local, modelMeta };
+    });
+  });
+  const harnessModels = (state.data?.modelCatalog || []).map(model => model.harnessId === 'opencode'
+    ? { ...model, label: /^OpenCode\b/i.test(model.label) ? model.label : `OpenCode · ${model.label}` }
+    : model);
+  return [...harnessModels, ...connectedModels];
+}
 function modelInfo(modelId) { return availableModels().find((model) => model.id === modelId); }
 function modelAllowedByPreference(model) { return state.data.settings.modelPolicy !== 'free-only' || model.free; }
+function modelCostLabel(meta) {
+  const reference = meta?.planCreditReference;
+  if (Number.isFinite(reference?.multiplier)) {
+    const ratio = Number(reference.multiplier.toFixed(2));
+    return `${ratio}× credit ref.${meta.lowestCost ? ' · lowest reference rate' : ''}`;
+  }
+  if (!meta?.lowestCost) return '';
+  return meta.lowestCostBasis === 'combined' ? 'lowest combined text rate' : 'lowest standard rates';
+}
 function modelOptions(selected, choices = availableModels()) {
   const groups = new Map();
   for (const model of choices) {
-    const group = model.harnessId === 'codex' ? 'Codex CLI' : model.provider || 'Connected models';
+    const group = model.harnessId === 'codex' ? 'Codex CLI'
+      : model.harnessId === 'opencode' ? 'OpenCode' : model.provider || 'Connected models';
     const options = groups.get(group) || [];
-    options.push(`<option value="${escapeHtml(model.id)}" ${model.id === selected ? "selected" : ""} ${modelAllowedByPreference(model) ? '' : 'disabled'}>${escapeHtml(model.label)}${model.free ? ' · no cost' : ''}</option>`);
+    const cost = modelCostLabel(model.modelMeta);
+    options.push(`<option value="${escapeHtml(model.id)}" ${model.id === selected ? "selected" : ""} ${modelAllowedByPreference(model) ? '' : 'disabled'}>${escapeHtml(model.label)}${model.free ? ' · no cost' : ''}${cost ? ` · ${cost}` : ''}</option>`);
     groups.set(group, options);
   }
   return [...groups].map(([label, options]) => `<optgroup label="${escapeHtml(label)}">${options.join('')}</optgroup>`).join("") || '<option value="">No model connected</option>';
@@ -358,21 +402,25 @@ function renderChatPolicyControls() {
   const mode = $('#chatWorkModeSelect');
   const approvals = $('#chatApprovalChoices');
   if (!mode || !approvals || !state.data) return;
+  const room = activeRoom();
   const options = state.data.policyCatalog.workModes
     .map(({ id, label }) => `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`)
     .join('');
   if (mode.innerHTML !== options) mode.innerHTML = options;
-  mode.value = state.data.settings.workMode;
+  mode.value = window.HexiGridChatWorkMode?.chatWorkMode(room) || 'converse';
+  mode.disabled = !room || room.archived || !window.HexiGridChatWorkMode || mode.dataset.saving === 'true';
   const profiles = state.data.policyCatalog.approvalProfiles;
   const label = profile => profile.id === 'full' ? 'Full access' : profile.label;
   const catalogKey = JSON.stringify(profiles);
   if (approvals.dataset.catalog !== catalogKey) {
-    approvals.innerHTML = '<legend class="sr-only">Workspace approval level</legend>' + profiles.map(profile =>
+    approvals.innerHTML = '<legend class="sr-only">Approval level for this chat</legend>' + profiles.map(profile =>
       `<label class="composer-approval-choice"><input type="radio" name="composerApproval" value="${escapeHtml(profile.id)}"><span><strong>${escapeHtml(label(profile))}</strong><small>${escapeHtml(profile.description)}</small></span><i aria-hidden="true">✓</i></label>`).join('');
     approvals.dataset.catalog = catalogKey;
   }
-  const active = profiles.find(profile => profile.id === state.data.settings.approvalPolicy);
+  const selected = window.HexiGridChatWorkMode?.chatApprovalPolicy(room, state.data.settings.approvalPolicy);
+  const active = profiles.find(profile => profile.id === selected);
   $('#chatApprovalLabel').textContent = active ? label(active) : 'Approvals';
+  approvals.disabled = !room || room.archived || !window.HexiGridChatWorkMode || approvals.dataset.saving === 'true';
   for (const input of approvals.querySelectorAll('input')) input.checked = input.value === active?.id;
 }
 
@@ -406,7 +454,7 @@ const guideTopics = window.HEXIGRID_GUIDES || {};
 
 
 function renderOverview() {
-  window.HexiGridViewRenderers.renderOverview({ state, $, escapeHtml, timeAgo, workMode, approvalProfile, renderAgentCard, avatarMarkup });
+  window.HexiGridViewRenderers.renderOverview({ state, $, escapeHtml, timeAgo, workMode, approvalProfile, renderAgentCard, avatarMarkup, agentRosterConnectionState });
 }
 
 
@@ -418,7 +466,14 @@ function renderUsage() {
 
 function renderModels() {
   window.HexiGridViewRenderers.renderModels({ state, $, escapeHtml, availableModels, modelOptions, modelAllowedByPreference, avatarMarkup, selectionPending: modelSelectionPending });
-  const selected = modelInfo(state.data.settings.assistantModel ?? state.data.settings.model);
+  const saved = state.data.settings.assistantModel;
+  const model = modelInfo(saved ?? state.data.settings.model);
+  const selected = model && !model.androidApp && modelAllowedByPreference(model) ? model : null;
+  if (!selected && saved) {
+    $("#assistantModelBadge").textContent = 'Saved model unavailable';
+    $("#assistantModelDetail").textContent = `${model?.label || saved} is your saved choice. Check AI connections and model availability on this device.`;
+    return;
+  }
 
   $("#assistantModelBadge").textContent = !selected ? "Choose a model" : selected.browser ? "On this device" : selected.androidApp ? "Phone app" : selected.cloud ? "Cloud model" : "Default model";
   $("#assistantModelDetail").textContent = !selected ? "Choose a default model to ask HexiGrid a question."
@@ -445,6 +500,100 @@ function renderSettings() {
   renderOwnerPhoto();
 }
 
+function agentMediaStatus(message) {
+  return Object.assign(document.createElement('p'), { className: 'media-library-empty', textContent: message });
+}
+
+async function renderLinkedKnowledge(agentId, category, root) {
+  const isMedia = category === 'Agent media';
+  const loadId = crypto.randomUUID();
+  root.dataset.loadId = loadId;
+  root.replaceChildren();
+  if (isMedia) root.append(agentMediaStatus(agentId ? 'Loading agent media…' : 'No agents available.'));
+  if (!agentId) return;
+  const content = document.createDocumentFragment();
+  try {
+    let after = '';
+    const mediaItems = isMedia && !isStandaloneBrowser()
+      ? (await api(`/api/media/linked?agentId=${encodeURIComponent(agentId)}`)).items || []
+      : [];
+    do {
+      const params = new URLSearchParams({ category, limit: '30', ...(after ? { after } : {}) });
+      const result = await api(`/api/agents/${encodeURIComponent(agentId)}/memory-facts?${params}`);
+      if (root.dataset.loadId !== loadId || !root.isConnected) return;
+      const saved = after ? [] : mediaItems.map(item => ({ id:item.id, text:item.text, metadata:{ linkedProfile:item } }));
+      for (const fact of [...saved, ...(result.facts || []).filter(fact => !mediaItems.some(item =>
+        item.sourceId === fact.metadata?.linkedProfile?.sourceId))]) {
+        const record = fact.metadata?.linkedProfile;
+        if (typeof record?.title !== 'string' || typeof fact.text !== 'string') continue;
+        const section = document.createElement('section');
+        const title = document.createElement('h3');
+        const description = document.createElement('p');
+        title.textContent = record.goalStatus ? `${record.title} · ${record.goalStatus}` : record.title;
+        let summary = fact.text.startsWith(record.title + '\n\n') ? fact.text.slice(record.title.length + 2) : fact.text;
+        const fileName = typeof record.file === 'string' ? record.file.split('/').at(-1) : '';
+        const hasSource = typeof record.url === 'string' && record.url.startsWith('https://');
+        const actions = isMedia ? document.createElement('div') : section;
+        if (isMedia) {
+          for (const suffix of [fileName && `Workspace file: ${record.file}`, record.url && `Source: ${record.url}`].filter(Boolean)) {
+            if (summary === suffix) summary = '';
+            else if (summary.endsWith('\n\n' + suffix)) summary = summary.slice(0, -suffix.length - 2);
+          }
+          section.className = 'agent-media-card';
+          actions.className = 'agent-media-actions';
+          const format = fileName.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase() || (fileName ? 'FILE' : 'LINK');
+          const badge = Object.assign(document.createElement('span'), { className: 'media-kind-badge', textContent: format });
+          const details = Object.assign(document.createElement('div'), { className: 'agent-media-details' });
+          details.append(title);
+          if (summary) details.append(description);
+          if (fileName) details.append(Object.assign(document.createElement('small'), { textContent: fileName }));
+          if (fileName || hasSource) section.append(badge);
+          section.append(details);
+        } else {
+          section.append(title, description);
+        }
+        description.textContent = summary;
+        if (fileName) {
+          const url = `/api/workspace/file?download=1&path=${encodeURIComponent(record.file)}`;
+          const download = Object.assign(document.createElement('a'), { href: url, download: fileName, textContent: 'Download file' });
+          if (isMedia) download.className = 'secondary-button';
+          actions.append(download);
+          if (record.kind === 'media' && window.HexiGridPlayAgentMedia) {
+            const play = Object.assign(document.createElement('button'), { type: 'button', className: isMedia ? 'secondary-button' : 'text-button', textContent: 'Play' });
+            play.addEventListener('click', () => window.HexiGridPlayAgentMedia({ id: fact.id, title: record.title, fileName, url }));
+            if (window.HexiGridPlayAgentMedia.supports(fileName)) actions.prepend(play);
+          }
+        }
+        if (hasSource) {
+          actions.append(Object.assign(document.createElement('a'), { href: record.url, target: '_blank', rel: 'noopener noreferrer', className: isMedia ? 'secondary-button' : '', textContent: 'Open source' }));
+        }
+        if (isMedia && actions.childElementCount) section.append(actions);
+        content.append(section);
+      }
+      after = result.nextCursor || '';
+    } while (after);
+  } catch (error) {
+    if (root.dataset.loadId === loadId && root.isConnected) {
+      if (isMedia) root.replaceChildren(agentMediaStatus(error.message));
+      else root.textContent = error.message;
+    }
+    return;
+  }
+  if (isMedia && !content.childElementCount) content.append(agentMediaStatus('No media saved for this agent.'));
+  if (root.dataset.loadId === loadId && root.isConnected) root.replaceChildren(content);
+}
+
+function renderAgentKnowledgeCollection(picker, category, root) {
+  if (!state.data || !picker) return;
+  const agents = state.data.agents || [];
+  const selected = picker.value || neuralMapActiveAgentId;
+  picker.innerHTML = agents.map(agent => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agentListLabel(agent))}</option>`).join('');
+  if (agents.some(agent => agent.id === selected)) picker.value = selected;
+  void renderLinkedKnowledge(picker.value, category, root);
+}
+const renderLinkedAgentGoals = () => renderAgentKnowledgeCollection($('#linkedGoalsAgent'), 'Agent goal', $('#linkedAgentGoals'));
+const renderLinkedAgentMedia = () => renderAgentKnowledgeCollection($('#linkedMediaAgent'), 'Agent media', $('#linkedAgentMedia'));
+
 function renderAgentRules(preferredAgentId = '') {
   const picker = $('#rulesAgent');
   if (!picker || !state.data) return;
@@ -466,7 +615,7 @@ function renderAgentRules(preferredAgentId = '') {
     section.append(heading, text);
     content.append(section);
   }
-  if (!entries.length) content.textContent = agent ? 'No personal rules or instructions saved for this agent.' : 'Choose an agent to see its rules.';
+  if (!agent) content.textContent = 'Choose an agent to see its rules.';
   const communication = state.data.settings?.communicationGuide || state.data.communicationDefaults;
   if (agent && agent.useGlobalCommunication !== false && communication?.enabled !== false) {
     const examples = (communication?.examples || []).map(example =>
@@ -483,6 +632,11 @@ function renderAgentRules(preferredAgentId = '') {
     }
   }
   $('#editSelectedAgentRules').disabled = !agent;
+  if (state.activeView === 'rules' && agent) {
+    const linked = document.createElement('div');
+    content.append(linked);
+    void renderLinkedKnowledge(agent?.id, 'Agent rule', linked);
+  }
 }
 
 function ownerPhotoCrop(image, zoom, horizontal, vertical) {
@@ -563,10 +717,18 @@ function renderNetwork() {
 }
 
 const desktopThemes = window.HexiGridPreferences.themes;
-function applyTheme(theme) {
+function workspaceUsesGoogleAccount() {
+  return Boolean(state.data?.settings?.auth?.googleLinked || currentAuthStatus?.googleWorkspace);
+}
+function applyWorkspaceTheme() {
+  const saved = state.data?.settings?.workspaceTheme;
+  const deviceTheme = workspaceUsesGoogleAccount() ? null : window.HexiGridPreferences.getItem('hexigrid-theme');
+  applyTheme(saved || deviceTheme);
+}
+function applyTheme(theme, { remember = !workspaceUsesGoogleAccount() } = {}) {
   const selected = window.HexiGridPreferences.resolveTheme(theme);
   document.documentElement.dataset.theme = selected;
-  window.HexiGridPreferences.setItem("hexigrid-theme", selected);
+  if (remember) window.HexiGridPreferences.setItem("hexigrid-theme", selected);
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
   syncNeuralMapTheme();
   // Changing appearance must not reset an unsaved profile form.
@@ -575,6 +737,15 @@ function applyTheme(theme) {
     card.classList.toggle('active', active);
     card.setAttribute('aria-pressed', String(active));
   });
+}
+
+async function chooseWorkspaceTheme(theme) {
+  applyTheme(theme);
+  if (!state.data?.settings) return;
+  const selected = document.documentElement.dataset.theme;
+  if (state.data.settings.workspaceTheme !== selected) {
+    await updateSettings({ workspaceTheme: selected }, '', true);
+  }
 }
 
 function applyDevicePreferences() {
@@ -604,7 +775,7 @@ function memoryLearningPauseState(data = state.data) {
   const learning = data?.memoryLearning;
   if (typeof learning?.paused === 'boolean') return {
     known: true, paused: learning.paused, pauseReason: learning.pauseReason,
-    workerStarted: learning.workerStarted
+    workerStarted: learning.workerStarted, policyBlock: learning.policyBlock
   };
   const settings = data?.settings;
   if (typeof settings?.memoryLearningPaused === 'boolean') return {
@@ -630,15 +801,20 @@ function renderMemoryLearningNotice() {
   if (!notice) return;
   const status = memoryLearningPauseState();
   const paused = status.known && status.paused;
+  const blocked = status.known && !paused && Boolean(status.policyBlock);
   const button = $('#memoryLearningResume');
-  notice.classList.toggle('hidden', !paused);
+  notice.classList.toggle('hidden', !paused && !blocked);
+  const title = $('#memoryLearningPausedTitle');
+  if (title) title.textContent = paused ? 'Automatic learning is paused' : 'Automatic learning is waiting';
+  const policyLink = $('#memoryLearningPolicyLink');
+  if (policyLink) policyLink.hidden = !blocked;
   if (button) {
     button.hidden = !paused;
     button.disabled = !paused || memoryLearningResumePending;
   }
-  if (paused) {
-    $('#memoryLearningPausedReason').textContent = memoryLearningPauseReason(status.pauseReason);
-    $('#memoryLearningPausedMessage').textContent = memoryLearningResumeMessage;
+  if (paused || blocked) {
+    $('#memoryLearningPausedReason').textContent = paused ? memoryLearningPauseReason(status.pauseReason) : status.policyBlock;
+    $('#memoryLearningPausedMessage').textContent = paused ? memoryLearningResumeMessage : '';
   }
 }
 
@@ -687,7 +863,8 @@ async function resumeMemoryLearning() {
     renderMemoryLearningNotice();
     const refreshConfirmed = await refresh();
     const latest = memoryLearningPauseState();
-    if (latest.known && !latest.paused && latest.workerStarted === true) notify('Automatic memory learning resumed.');
+    if (latest.known && !latest.paused && latest.policyBlock) notify(latest.policyBlock);
+    else if (latest.known && !latest.paused && latest.workerStarted === true) notify('Automatic memory learning resumed.');
     else if (latest.known && latest.paused) {
       memoryLearningResumeMessage = refreshConfirmed || returnedStatus
         ? 'The server still reports learning paused. Review the status above and try again when ready.'
@@ -724,7 +901,6 @@ function renderAll({ preserveCommunication = false } = {}) {
   if (typeof renderSecurity === 'function') renderSecurity();
   renderGuide();
   renderSettings();
-  renderChatPolicyControls();
   renderNetwork();
   if (!preserveCommunication) renderCommunication();
   syncNeuralMapTypes();
@@ -732,18 +908,22 @@ function renderAll({ preserveCommunication = false } = {}) {
   scheduleNeuralRecordRefresh();
   const hasModels = availableModels().length > 0;
   const connectionButton = $("#localStatus").closest('.connection-pill');
-  $("#localStatus").textContent = "AI connections";
+  $("#localStatus").textContent = "Add connection";
   connectionButton.classList.toggle('has-models', hasModels);
-  connectionButton.setAttribute('aria-label', hasModels ? 'Open AI connections. Models are available.' : 'Open AI connections to choose a model.');
-  connectionButton.title = hasModels ? 'AI connections · models available' : 'AI connections · choose a model';
+  connectionButton.setAttribute('aria-label', 'Add connection');
+  connectionButton.title = 'Add connection';
   window.dispatchEvent(new CustomEvent("hexigrid:rendered"));
 }
 
-function setMobileNavigation(open, { restoreFocus = true } = {}) {
+let mobileNavigationTrigger = null;
+
+function setMobileNavigation(open, { restoreFocus = true, trigger } = {}) {
   const mobile = window.matchMedia('(max-width: 900px)').matches;
   const visible = mobile && open;
   const sidebar = document.querySelector('#workspaceNavigation');
   const toggle = document.querySelector('.mobile-menu');
+  const wasVisible = document.body.classList.contains('nav-open');
+  if (visible) mobileNavigationTrigger = trigger || toggle;
   document.body.classList.toggle('nav-open', visible);
   sidebar.inert = mobile && !visible;
   sidebar.setAttribute('aria-hidden', String(mobile && !visible));
@@ -751,11 +931,22 @@ function setMobileNavigation(open, { restoreFocus = true } = {}) {
   if (visible) { sidebar.setAttribute('role', 'dialog'); sidebar.setAttribute('aria-modal', 'true'); }
   else { sidebar.removeAttribute('role'); sidebar.removeAttribute('aria-modal'); }
   for (const element of document.querySelectorAll('.main-content,.mobile-header,.mobile-bottom-nav')) element.inert = visible;
-  toggle.setAttribute('aria-expanded', String(visible));
+  for (const button of document.querySelectorAll('[data-action="toggle-mobile-nav"]')) {
+    button.setAttribute('aria-expanded', String(visible));
+  }
   toggle.setAttribute('aria-label', visible ? 'Close navigation' : 'Open navigation');
-  if (visible) sidebar.querySelector('.sidebar-close').focus();
-  else if (mobile && restoreFocus) toggle.focus({ preventScroll: true });
+  if (visible) {
+    sidebar.querySelector('.sidebar-close').focus();
+  } else {
+    if (mobile && wasVisible && restoreFocus) (mobileNavigationTrigger || toggle).focus({ preventScroll: true });
+    mobileNavigationTrigger = null;
+  }
+  if (wasVisible !== visible) {
+    window.Capacitor?.Plugins?.HexiNavigation?.setDrawerOpen?.({ open: visible })?.catch(() => {});
+  }
 }
+
+window.addEventListener('hexigrid:android-close-drawer', () => setMobileNavigation(false));
 
 function setSidebarCollapsed(collapsed, { persist = true } = {}) {
   const mobile = window.matchMedia('(max-width: 900px)').matches;
@@ -795,8 +986,9 @@ function customMapTypeForView(view) {
 
 function viewFromHash(hash) {
   const candidate = String(hash || '').replace(/^#/, '');
+  if (candidate === 'codex-cli' && document.getElementById('view-connect-openai')) return 'connect-openai';
   if (/^map-type-[a-f0-9]{32}$/.test(candidate)) return customMapTypeForView(candidate) ? candidate : 'memory';
-  return /^[a-z][a-z-]*$/.test(candidate) && document.getElementById(`view-${candidate}`)
+  return /^[a-z][a-z0-9-]*$/.test(candidate) && document.getElementById(`view-${candidate}`)
     ? candidate : 'room';
 }
 
@@ -930,8 +1122,12 @@ async function loadNeuralMapSources(agentId = neuralMapActiveAgentId) {
   const warnings = [];
   const preserveSources = [];
   const configuredTypes = new Map((state.data.settings?.neuralMapTypes?.types || []).map(type => [type.id, type]));
-  const memoryType = fact => configuredTypes.has(fact?.metadata?.neuralMapType) &&
-    String(fact.metadata.neuralMapType).startsWith('CUSTOM_') ? fact.metadata.neuralMapType : 'MEMORY';
+  const memoryType = fact => {
+    const type = fact.metadata?.linkedProfile?.kind;
+    if (type === 'rule' || type === 'goal') return type.toUpperCase();
+    const mapType = fact.metadata?.neuralMapType;
+    return configuredTypes.has(mapType) && String(mapType).startsWith('CUSTOM_') ? mapType : 'MEMORY';
+  };
   const add = (type, source, id, label, summary = '', detail = '', extra = {}) => {
     if (!['AGENT','MEMORY','RULE','SKILL','GOAL'].includes(type) && !configuredTypes.has(type)) return;
     if (!String(label || summary || detail).trim()) return;
@@ -1008,8 +1204,9 @@ async function loadNeuralMapSources(agentId = neuralMapActiveAgentId) {
       warnings.push(`${label}: ${result.reason?.message || 'Could not load records.'}`);
       return [];
     });
-    const currentFacts = facts.filter((fact) => ['active', 'conditional'].includes(fact.status));
-    const historicalFacts = facts.filter((fact) => !['active', 'conditional'].includes(fact.status));
+    const mapFacts = facts.filter(fact => fact.metadata?.linkedProfile?.kind !== 'media');
+    const currentFacts = mapFacts.filter((fact) => ['active', 'conditional'].includes(fact.status));
+    const historicalFacts = mapFacts.filter((fact) => !['active', 'conditional'].includes(fact.status));
     const factsById = new Map(facts.map((fact) => [fact.id, fact]));
     const completeConflictFacts = new Map();
     const truncatedConflictIds = facts.filter((fact) => fact.conflictsTruncated === true).map((fact) => fact.id);
@@ -1033,9 +1230,10 @@ async function loadNeuralMapSources(agentId = neuralMapActiveAgentId) {
     if (generation !== neuralMapSyncGeneration || controller.signal.aborted) return;
     for (const fact of currentFacts) {
       const text = fact.text || '';
+      const linked = fact.metadata?.linkedProfile;
       const category = configuredTypes.get(memoryType(fact))?.label || fact.metadata?.category || fact.category || 'Memory';
       const firstLine = text.replace(/\s+/g, ' ').trim();
-      const label = `${category} · ${firstLine.slice(0, 34)}${firstLine.length > 34 ? '…' : ''}`;
+      const label = linked?.title || `${category} · ${firstLine.slice(0, 34)}${firstLine.length > 34 ? '…' : ''}`;
       const scopeLabel = fact.contextScope ? [fact.contextScope.projectId, fact.contextScope.topicId].filter(Boolean).join(' / ') : 'General memory';
       const relationFacts = completeConflictFacts.get(fact.id) || fact;
       const activeConflicts = (relationFacts.conflicts || []).filter((link) => link.active !== false);
@@ -1052,9 +1250,12 @@ async function loadNeuralMapSources(agentId = neuralMapActiveAgentId) {
       const supersedesEdges = activeConflicts.filter((link) => link.relation === 'supersedes' &&
         link.role === 'source' && factsById.has(link.otherId))
         .map((link) => ({ kind: 'memory-fact', id: link.otherId, type: 'SUPERSEDES' }));
-      add(memoryType(fact), 'memory-fact', fact.id, label, firstLine.slice(0, 420), `${text}\n\n${metadata}`,
-        conflictEdges.length || supersedesEdges.length
-          ? { relatedTo: [...conflictEdges, ...supersedesEdges] } : {});
+      const linkedEdges = (Array.isArray(linked?.related) ? linked.related : []).filter(item => typeof item?.id === 'string')
+        .map(item => ({ kind: item.kind === 'skill' ? 'agent-skill' : 'memory-fact', id: item.id, type: 'RELATED' }));
+      add(memoryType(fact), 'memory-fact', fact.id, label, firstLine.slice(0, 420), `${text}\n\n${metadata}`, {
+        ...(linked?.goalStatus ? { status: linked.goalStatus, progress: linked.goalStatus === 'complete' ? 1 : undefined } : {}),
+        relatedTo: [...conflictEdges, ...supersedesEdges, ...linkedEdges]
+      });
     }
     for (const fact of historicalFacts) {
       const text = fact.text || '';
@@ -1544,6 +1745,7 @@ window._nmImport = () => {
 };
 
 function showView(view, { updateHistory = true, refreshMapSnapshot = true } = {}) {
+  const openCodexPool = view === 'codex-cli' || (!updateHistory && window.location.hash === '#codex-cli');
   const previousView = state.activeView;
   if (['memory', 'skills'].includes(previousView) && $('#memoryRecallAgent')?.value) {
     neuralMapActiveAgentId = $('#memoryRecallAgent').value;
@@ -1564,30 +1766,35 @@ function showView(view, { updateHistory = true, refreshMapSnapshot = true } = {}
     neuralMapSyncGeneration++;
     neuralMapSyncController?.abort();
   }
-  window.dispatchEvent(new CustomEvent('hexigrid:view-change', { detail: { view, previousView } }));
+  window.dispatchEvent(new CustomEvent('hexigrid:view-change', { detail: { view, previousView, openCodexPool } }));
   setMobileNavigation(false, { restoreFocus: false });
   $$(".view").forEach((section) => section.classList.toggle("active-view", section.id === `view-${view}`));
   $$('[data-view]').forEach((button) => button.classList.toggle("active", button.dataset.view === navigationView));
+  for (const button of document.querySelectorAll('.mobile-bottom-nav [data-view]')) {
+    if (button.dataset.view === navigationView) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
   window.HexiGridNavigation?.activate(navigationView);
   const titles = {
     overview: 'Dashboard', agents: 'Agents', neural: 'Neural Map', memory: 'Memory', skills: 'Skills', rules: 'Rules', goals: 'Goals', room: 'Chat', live: 'Calls',
     communication: 'Conversation style', models: 'Available models', workspace: 'Workspace', dimensions: 'Dimensions',
     browser: 'HexOS Browser', 'virtual-computer': 'HexOS', games: 'Games', steamos: 'SteamOS', media: 'Media',
     assistant: 'Assistant', access: 'Workspace permissions', setup: 'Accounts and devices',
-    activity: 'Activity', usage: 'AI usage', providers: 'AI connections', 'codex-cli': 'Codex CLI', tasks: 'Tasks',
-    integrations: 'Agent connections', 'agent-records': 'Agent records', 'ilands-runner': 'iLands Runner', 'setup-prompts': 'Setup prompts',
+    activity: 'Activity', usage: 'AI usage', providers: 'Add connection', tasks: 'Tasks',
+    integrations: 'Paired agents', 'agent-records': 'Agent records', 'ilands-runner': 'iLands Runner', 'setup-prompts': 'Setup prompts',
+    'connected-browsers': 'Connected browsers', 'device-sharing': 'Device sharing', tailscale: 'Tailscale', 'google-drive': 'Google Drive',
     'image-generator': 'Image generator', 'mcp-servers': 'MCP servers', plugins: 'Plugins', hexikeys: 'HexiKeys',
     guide: 'Help', settings: 'Settings'
   };
-  if (view === 'codex-cli') void refreshModelPool();
-  $("#viewTitle").textContent = selectedMapType?.label || titles[view] || PRODUCT.name;
+  const viewTitle = selectedMapType?.label || titles[view] || document.getElementById(`view-${view}`)?.dataset.connectionTitle || PRODUCT.name;
+  $("#viewTitle").textContent = viewTitle;
   const refreshButton = $('#refreshBtn');
   if (refreshButton) {
     refreshButton.hidden = view === 'browser' || (isStandaloneBrowser() &&
       (view === 'steamos' || (view === 'games' && !window.hexigridDesktop?.games)));
     const refreshLabel = view === 'overview' ? 'Refresh dashboard'
       : view === 'neural' ? 'Refresh Neural Map and linked sources'
-        : `Refresh ${selectedMapType?.label || titles[view] || 'HexiGrid'} data`;
+        : `Refresh ${viewTitle} data`;
     refreshButton.setAttribute('aria-label', refreshLabel);
     refreshButton.title = refreshLabel;
   }
@@ -1609,6 +1816,18 @@ function showView(view, { updateHistory = true, refreshMapSnapshot = true } = {}
   if (view === "workspace" && !state.workspaceLoaded) loadWorkspace("/", true);
   if (view === 'tasks') void checkTaskScheduleCapabilities();
   if (view === 'rules') renderAgentRules(['neural', 'memory', 'skills'].includes(previousView) ? neuralMapActiveAgentId : '');
+  if (view === 'goals') renderLinkedAgentGoals();
+  if (view === 'media') {
+    const mediaAgent = new URL(location.href).searchParams.get('agentMedia');
+    if (state.data?.agents?.some(agent => agent.id === mediaAgent)) {
+      const library = $('#linkedAgentMediaLibrary');
+      library.open = true;
+      const picker = $('#linkedMediaAgent');
+      if (![...picker.options].some(option => option.value === mediaAgent)) picker.add(new Option(agentListLabel(agent(mediaAgent)), mediaAgent));
+      picker.value = mediaAgent;
+    }
+    if ($('#linkedAgentMediaLibrary').open) renderLinkedAgentMedia();
+  }
   if (view === 'memory' || view === 'skills') {
     const recall = $('#humanMemoryRecall');
     const skills = view === 'skills';
@@ -1667,7 +1886,7 @@ function openAgentLinkInvite() {
 
 function continueConnectAction() {
   const returnStep = document.body.classList.contains('onboarding-connect-open') ? state.onboardingStep : null;
-  if (returnStep !== null) $("#onboarding").classList.add("hidden");
+  if (returnStep !== null) setOnboardingVisible(false);
   closeConnectModal();
   return returnStep;
 }
@@ -1774,11 +1993,48 @@ async function askAssistant(event) {
 
 
 let lastRenderedOnboardingStep = null;
+function focusOnboardingStep() {
+  const wizard = $('#onboarding');
+  const heading = wizard.querySelector('.onboarding-step:not(.hidden) :is(h1,h2)');
+  if (!heading) return;
+  heading.id ||= `onboarding-heading-${state.onboardingStep}`;
+  heading.tabIndex = -1;
+  wizard.querySelector('[role="dialog"]').setAttribute('aria-labelledby', heading.id);
+  if (!wizard.classList.contains('hidden')) heading.focus({ preventScroll: true });
+}
+
+function setOnboardingModalScope() {
+  const wizard = $('#onboarding');
+  const visible = !wizard.classList.contains('hidden');
+  const activeOverlay = document.body.classList.contains('onboarding-connect-open') ? $('#connectModal') : wizard;
+  window.HexiGridInertScopes?.set('onboarding', visible, [activeOverlay, $('#offlineState'), $('#hexigridModal')]);
+}
+
+function setOnboardingVisible(visible) {
+  $('#onboarding').classList.toggle('hidden', !visible);
+  document.body.classList.toggle('overlay-open', visible);
+  setOnboardingModalScope();
+  if (visible) focusOnboardingStep();
+}
+
+$('#onboarding').addEventListener('keydown', event => {
+  if (event.key !== 'Tab') return;
+  const controls = [...event.currentTarget.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),a[href],summary')]
+    .filter(control => control.getClientRects().length);
+  const first = controls[0], last = controls.at(-1);
+  const active = document.activeElement;
+  if ((event.shiftKey && (active === first || !controls.includes(active))) || (!event.shiftKey && active === last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
+});
+
 function renderOnboarding() {
   const step = Math.max(0, Math.min(5, state.onboardingStep));
   $$('[data-onboarding-step]').forEach((section) => section.classList.toggle("hidden", Number(section.dataset.onboardingStep) !== step));
   if (lastRenderedOnboardingStep !== step) {
     lastRenderedOnboardingStep = step;
+    focusOnboardingStep();
     requestAnimationFrame(() => {
       const onboarding = $("#onboarding");
       const shell = onboarding.querySelector(".onboarding-shell");
@@ -1819,8 +2075,7 @@ function showOnboarding(start = 0, { resume = false } = {}) {
   $("#returnFromSetupPrompts")?.classList.add("hidden");
   state.onboardingStep = start;
   renderOnboarding();
-  $("#onboarding").classList.remove("hidden");
-  document.body.classList.add("overlay-open");
+  setOnboardingVisible(true);
 }
 
 let onboardingSaving = false;
@@ -1837,9 +2092,8 @@ async function finishOnboarding(destination = null) {
     state.onboardingReturnStep = null;
     $("#returnToOnboarding")?.classList.add("hidden");
     $("#returnFromSetupPrompts")?.classList.add("hidden");
-    wizard.classList.add("hidden");
-    document.body.classList.remove("overlay-open");
-    if (destination) showView(destination);
+    setOnboardingVisible(false);
+    showView(destination || state.activeView);
   } finally {
     onboardingSaving = false;
     wizard.removeAttribute('aria-busy');
@@ -1929,7 +2183,10 @@ async function refreshWorkspace() {
       }
       state.data = await api("/api/bootstrap", bootstrapOptions);
     }
-    window.hideAuthGate?.();
+    if (!googleSetupInProgress) {
+      applyWorkspaceTheme();
+      window.hideAuthGate?.();
+    }
     if (!memoryLearningResumePending) memoryLearningResumeMessage = '';
     window.HexiGridConnectivity?.markOnline();
     document.body.classList.toggle('standalone-browser', isStandaloneBrowser());
@@ -1940,15 +2197,20 @@ async function refreshWorkspace() {
     window.hexigridBoot?.complete();
     await loadNetwork();
     startRoomEvents();
-    if (window.hexigridAuthInitialized && !state.data.settings.setupAcknowledged
-      && state.onboardingReturnStep === null && state.agentOnboardingStep == null
-      && $("#onboarding").classList.contains("hidden") && $("#authGate").classList.contains("hidden")) showOnboarding(0);
+    maybeShowOnboarding();
     return true;
   } catch (error) {
-    window.HexiGridConnectivity?.markOffline();
+    if (isStandaloneBrowser()) window.HexiGridConnectivity?.markWorkspaceError();
+    else window.HexiGridConnectivity?.markOffline();
     notify(`HexiGrid could not load: ${error.message}`, true);
     return false;
   } finally { window.hexigridBoot?.complete(); }
+}
+
+function maybeShowOnboarding() {
+  if (!googleSetupInProgress && window.hexigridAuthInitialized && state.data && !state.data.settings.setupAcknowledged
+    && state.onboardingReturnStep === null && state.agentOnboardingStep == null
+    && $("#onboarding").classList.contains("hidden") && $("#authGate").classList.contains("hidden")) showOnboarding(0);
 }
 
 document.addEventListener("click", async (event) => {
@@ -1969,6 +2231,10 @@ document.addEventListener("click", async (event) => {
   if (action === 'open-workspace-search') { openWorkspaceSearch(); return; }
   if (action === 'close-workspace-search') { closeWorkspaceSearch(); return; }
   if (action === 'open-workspace-search-result') { await openWorkspaceSearchResult(target); return; }
+  if (action === 'open-agent-record-message') {
+    if (!openChatMessage(target.dataset.roomId, target.dataset.messageId)) notify('That message is no longer available in Chat.', true);
+    return;
+  }
   if (action === 'open-agent-message-actions') { window.HexiGridChatActions?.toggleAgentMessageActions(target); return; }
   if (action === 'message-agent-individually') {
     try { await window.HexiGridChatActions?.openDirectChatWithAgent(target.dataset.agentId); }
@@ -1980,6 +2246,14 @@ document.addEventListener("click", async (event) => {
     openAgentModal(target.dataset.agentId);
     return;
   }
+  if (action === 'agent-voice-from-chat') {
+    window.HexiGridLiveVoice?.openFromChat?.(target.dataset.agentId, target, { custom: target.hasAttribute('data-custom-voice') });
+    return;
+  }
+  if (action === 'agent-profile-draft-from-chat') {
+    void reviewChatProfileDraft(target.dataset.agentId, target.dataset.messageId);
+    return;
+  }
   if (action === 'call-agent-from-message') {
     const destination = target.closest('[data-agent-message-actions]')?.querySelector('input[name^="call-transcript-"]:checked')?.value || 'this-chat';
     window.HexiGridChatActions?.closeAgentMessageActions();
@@ -1989,9 +2263,13 @@ document.addEventListener("click", async (event) => {
   }
   if (action === "resume-memory-learning") { await resumeMemoryLearning(); return; }
   if (action === "open-add-agent") openAgentModal();
-  if (action === "open-connect-agent") openConnectModal();
+  if (action === "open-connect-agent") openConnectModal({ trigger: target });
   if (action === "close-connect-modal") closeConnectModal();
   if (action === "open-agent-link-invite") openAgentLinkInvite();
+  if (action === "open-ilander-sync") {
+    continueConnectAction();
+    window.HexiGridOpenIlanderSync();
+  }
   if (action === "choose-agent-source" && target.dataset.source === "ilands") { continueConnectAction(); showView("ilands-runner"); }
   if (action === "choose-agent-source" && target.dataset.source === "local") {
     const onboardingStep = continueConnectAction();
@@ -2057,6 +2335,7 @@ document.addEventListener("click", async (event) => {
   if (action === "archive-room") setRoomArchived(activeRoom()?.id, true);
   if (action === "restore-room") setRoomArchived(target.dataset.roomId, false);
   if (action === "stop-chat") stopChat();
+  if (action === 'move-room-reply') moveRoomReply();
   if (action === 'resume-room-reply') resumeRoomReply();
   if (action === 'refresh-room') refreshRoomReplies();
   if (action === 'save-local-reply') saveLocalReply(target.dataset.replyId);
@@ -2085,7 +2364,6 @@ document.addEventListener("click", async (event) => {
     showView('room');
     return;
   }
-  if (action === "choose-mode") updateSettings({ workMode: target.dataset.mode }, `${workMode(target.dataset.mode)?.label} mode is active.`, true);
   if (action === "choose-approval") updateSettings({ approvalPolicy: target.dataset.approval }, `${approvalProfile(target.dataset.approval)?.label} is active.`, true);
   if (action === "save-subagents") updateSettings({ subagents: { enabled: $("#subagentsEnabled").checked, maxConcurrent: Number($("#subagentLimit").value) } }, "Subagent limits saved.", true);
   if (action === "clear-goal") updateSettings({ activeGoal: { title: "" } }, "Goal archived. Its task links and history are kept.", true);
@@ -2109,7 +2387,7 @@ document.addEventListener("click", async (event) => {
     if (goal) updateSettings({ activeGoal: { ...goal, status: 'active' } }, 'Goal restored and reopened. Its prior task links remain attached.', true);
   }
   if (action === "focus-composer") { showView("room"); $("#chatInput").focus(); }
-  if (action === "open-computer-access") showView("integrations");
+  if (action === "open-computer-access") showView("device-sharing");
   if (action === "refresh-bridge") { await refresh(); notify("Local connections checked."); }
   if (action === "refresh-models") refreshModels();
   if (action === "choose-model") chooseModel(target.dataset.model);
@@ -2130,9 +2408,9 @@ document.addEventListener("click", async (event) => {
   }
   if (action === "save-workspace-file") saveWorkspaceFile();
   if (action === "reload-workspace-file") openWorkspaceFile($('#workspacePathInput').value);
-  if (action === "configure-google") { showView("settings"); document.querySelector('#syncTools')?.scrollIntoView({ behavior: 'smooth' }); }
-  if (action === "future-provider") { showView("plugins"); notify("Install a connector or tool from a local plugin bundle."); }
-  if (action === "toggle-mobile-nav") setMobileNavigation(!document.body.classList.contains('nav-open'));
+  if (action === "configure-google") showView('google-drive');
+  if (action === "future-provider") { continueConnectAction(); showView("plugins"); notify("Install a connector or tool from a local plugin bundle."); }
+  if (action === "toggle-mobile-nav") setMobileNavigation(!document.body.classList.contains('nav-open'), { trigger: target });
   if (action === "close-mobile-nav") setMobileNavigation(false);
   if (action === "toggle-sidebar-collapse") { setSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed')); return; }
   if (action === "dismiss-device-notice") { sessionStorage.setItem("hexigrid-device-notice", "hidden"); $("#deviceNotice").classList.add("hidden"); }
@@ -2147,21 +2425,19 @@ document.addEventListener("click", async (event) => {
   }
   if (action === "open-connections-from-onboarding") {
     if (!$("#onboarding").classList.contains("hidden")) state.onboardingReturnStep = state.onboardingStep;
-    $("#onboarding").classList.add("hidden");
-    document.body.classList.remove("overlay-open");
+    setOnboardingVisible(false);
     $("#returnToOnboarding")?.classList.toggle("hidden", state.onboardingReturnStep === null);
     showView("providers");
     const setupConnectionKind = target.dataset.setupConnectionKind;
     if (['device', 'local', 'api', 'harness'].includes(setupConnectionKind)) {
-      setConnectionKind(setupConnectionKind);
+      openConnectionSetup(setupConnectionKind);
       $(`[data-connection-kind="${setupConnectionKind}"]`)?.focus();
     }
   }
   if (action === "resume-onboarding") showOnboarding(state.onboardingReturnStep ?? 2, { resume: true });
   if (action === "open-prompt-center") {
     if (!$("#onboarding").classList.contains("hidden")) state.onboardingReturnStep = state.onboardingStep;
-    $("#onboarding").classList.add("hidden");
-    document.body.classList.remove("overlay-open");
+    setOnboardingVisible(false);
     showView("setup-prompts");
     $("#returnFromSetupPrompts")?.classList.toggle("hidden", state.onboardingReturnStep === null);
     setTimeout(() => document.querySelector('#setupPromptCenter')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
@@ -2261,15 +2537,35 @@ document.addEventListener("change", (event) => {
   if (event.target.matches("[data-message-select]")) setSelectedRoomMessage(event.target.dataset.messageSelect, event.target.checked);
   if (event.target.id === 'messageMoveDestination') updateMessageSelectionToolbar();
   if (event.target.matches("[data-agent-model]")) assignAgentModel(event.target.dataset.agentModel, event.target.value);
-  if (event.target.matches("[data-theme-choice]")) applyTheme(event.target.dataset.themeChoice);
 });
 
 document.addEventListener("click", (event) => {
   const themeCard = event.target.closest("[data-theme-choice]");
-  if (themeCard) applyTheme(themeCard.dataset.themeChoice);
+  if (themeCard) void chooseWorkspaceTheme(themeCard.dataset.themeChoice);
 });
 
-$("#chatWorkModeSelect").addEventListener("change", (event) => updateSettings({ workMode: event.target.value }, "Work mode changed.", true));
+$("#chatWorkModeSelect").addEventListener("change", async ({ target }) => {
+  const room = activeRoom();
+  const modes = window.HexiGridChatWorkMode;
+  if (!room || !modes) return;
+  target.dataset.saving = 'true';
+  target.disabled = true;
+  try {
+    const result = await api(`/api/rooms/${encodeURIComponent(room.id)}/work-mode`, {
+      method: 'PATCH',
+      body: JSON.stringify({ mode: target.value, expectedMode: modes.chatWorkMode(room) })
+    });
+    const current = state.data?.rooms.find(item => item.id === room.id);
+    if (current) {
+      current.workMode = result.workMode;
+      window.dispatchEvent(new CustomEvent('hexigrid:rooms-synced'));
+    }
+  } catch (error) { notify(error.message, true); }
+  finally {
+    delete target.dataset.saving;
+    renderChatPolicyControls();
+  }
+});
 $('#agentAppearanceDisclosure').addEventListener('toggle', () => {
   const item = state.editingAgentId ? agent(state.editingAgentId) : null;
   renderAgentPhoto($('#agentName').value || 'Agent', item?.color || '#8d7dff');
@@ -2277,18 +2573,35 @@ $('#agentAppearanceDisclosure').addEventListener('toggle', () => {
 $("#chatApprovalChoices").addEventListener("change", async (event) => {
   const choices = event.currentTarget;
   const menu = choices.closest('details');
+  const room = activeRoom();
+  const modes = window.HexiGridChatWorkMode;
+  if (!room || room.archived || !modes || choices.dataset.saving === 'true') return;
+  choices.dataset.saving = 'true';
   choices.disabled = true;
   menu.open = false;
   menu.querySelector('summary').focus();
-  try { await updateSettings({ approvalPolicy: event.target.value }, "Approval level changed.", true); }
-  finally { choices.disabled = false; renderChatPolicyControls(); }
+  try {
+    const result = await api(`/api/rooms/${encodeURIComponent(room.id)}/approval-policy`, {
+      method: 'PATCH', body: JSON.stringify({
+        approvalPolicy: event.target.value,
+        expectedApprovalPolicy: modes.chatApprovalPolicy(room, state.data.settings.approvalPolicy)
+      })
+    });
+    const current = state.data?.rooms.find(item => item.id === room.id);
+    if (current) {
+      current.approvalPolicy = result.approvalPolicy;
+      window.dispatchEvent(new CustomEvent('hexigrid:rooms-synced'));
+    }
+    notify('Approvals changed for this chat.');
+  } catch (error) { notify(error.message, true); }
+  finally { delete choices.dataset.saving; renderChatPolicyControls(); }
 });
 $("#globalModelSelect").addEventListener("change", (event) => chooseModel(event.target.value));
 $("#defaultModelSelect").addEventListener("change", (event) => chooseModel(event.target.value));
 $("#modelCatalogSearch").addEventListener("input", () => renderModels());
 $("#modelPolicySelect").addEventListener("change", (event) => updateSettings({ modelPolicy: event.target.value }, event.target.value === 'free-only' ? 'Only models reported as no-cost can now be selected.' : 'All models from your connected services can now be selected.', true));
 $("#refreshBtn").addEventListener("click", async () => {
-  const refreshPool = state.data && document.querySelector('#view-codex-cli.active-view');
+  const refreshPool = state.data && document.querySelector('#view-connect-openai.active-view .connection-extra[open] #view-codex-cli');
   const view = state.activeView;
   if (view === 'workspace') { await refreshWorkspaceFiles(); return; }
   if (view === 'virtual-computer' && window.Capacitor?.getPlatform?.() !== 'android') {
@@ -2369,19 +2682,54 @@ $("#deleteAgentBtn").addEventListener("click", deleteAgent);
 $("#chatForm").addEventListener("submit", sendChat);
 $("#chatInput").addEventListener("keydown", handleChatComposerKeydown);
 $("#chatInput").addEventListener("input", rememberChatDraftProject);
-function keepChatComposerVisible() {
-  if (document.activeElement !== $('#chatInput') || !window.matchMedia('(max-width:700px) and (max-height:550px) and (orientation:portrait)').matches) return;
-  requestAnimationFrame(() => { if (document.activeElement === $('#chatInput')) $('#chatForm').scrollIntoView({ block: 'end' }); });
+let mobileEditorFrame = 0;
+function syncMobileEditorViewport() {
+  if (mobileEditorFrame) return;
+  mobileEditorFrame = requestAnimationFrame(() => {
+    mobileEditorFrame = 0;
+    const root = document.documentElement;
+    const viewport = window.visualViewport;
+    const mobile = window.matchMedia('(max-width:900px)').matches;
+    const height = viewport?.height ?? root.clientHeight;
+    const unzoomed = !viewport || Math.abs(viewport.scale - 1) < 0.02;
+    const visuallyResized = mobile && unzoomed && height < root.clientHeight - 1;
+    const keyboard = visuallyResized && root.clientHeight - height >= 80;
+    document.body.classList.toggle('mobile-editor-viewport', visuallyResized);
+    document.body.classList.toggle('mobile-editor-keyboard', keyboard);
+    document.body.classList.toggle('mobile-editor-short-keyboard', mobile && unzoomed && height < 160);
+    if (visuallyResized) {
+      root.style.setProperty('--mobile-editor-height', `${Math.floor(height)}px`);
+      root.style.setProperty('--mobile-editor-top', `${Math.max(0, Math.round(viewport.offsetTop))}px`);
+    } else {
+      root.style.removeProperty('--mobile-editor-height');
+      root.style.removeProperty('--mobile-editor-top');
+    }
+    const field = document.activeElement;
+    const scrollPane = field?.closest('#agentModal:not(.hidden) .agent-profile-body');
+    if (!mobile || !unzoomed || height > 550 || !scrollPane) return;
+    const bounds = field.getBoundingClientRect();
+    const pane = scrollPane.getBoundingClientRect();
+    const margin = Math.max(0, Math.min(8, (pane.height - bounds.height) / 2));
+    if (bounds.top < pane.top + margin) scrollPane.scrollTop -= pane.top + margin - bounds.top;
+    else if (bounds.bottom > pane.bottom - margin) scrollPane.scrollTop += Math.min(bounds.bottom - pane.bottom + margin, bounds.top - pane.top - margin);
+  });
 }
-window.addEventListener('resize', keepChatComposerVisible);
-window.visualViewport?.addEventListener('resize', keepChatComposerVisible);
-$('#chatInput').addEventListener('focus', keepChatComposerVisible);
+window.addEventListener('resize', syncMobileEditorViewport);
+window.visualViewport?.addEventListener('resize', syncMobileEditorViewport);
+window.visualViewport?.addEventListener('scroll', syncMobileEditorViewport);
+$('#agentModal').addEventListener('focusin', syncMobileEditorViewport);
+syncMobileEditorViewport();
 $("#assistantForm").addEventListener("submit", askAssistant);
 $("#terminalForm").addEventListener("submit", runTerminal);
 $("#goalForm").addEventListener("submit", (event) => { event.preventDefault(); updateSettings({ activeGoal: { title: $("#goalInput").value, status: "active" } }, "Goal saved as active. Existing task links are preserved.", true); });
 $('#rulesAgent').addEventListener('change', () => {
   neuralMapActiveAgentId = $('#rulesAgent').value;
   renderAgentRules(neuralMapActiveAgentId);
+});
+$('#linkedGoalsAgent').addEventListener('change', renderLinkedAgentGoals);
+$('#linkedMediaAgent').addEventListener('change', renderLinkedAgentMedia);
+$('#linkedAgentMediaLibrary').addEventListener('toggle', event => {
+  if (event.currentTarget.open) renderLinkedAgentMedia();
 });
 $('#editSelectedAgentRules').addEventListener('click', () => {
   if ($('#rulesAgent').value) openAgentModal($('#rulesAgent').value, { section: 'instructions' });
@@ -2463,15 +2811,25 @@ window.addEventListener('hexigrid:skills-changed', () => {
 function refreshChangedMemory(preserveStatus = false) {
   refreshChangedMemoryList('memory', preserveStatus);
 }
+let linkedKnowledgeRefreshTimer;
 window.addEventListener('hexigrid:memory-changed', () => {
   scheduleNeuralRecordRefresh();
   if (state.activeView === 'memory') { pendingMemoryListRefresh = true; refreshChangedMemory(); }
+  if (['rules', 'goals', 'media'].includes(state.activeView)) {
+    clearTimeout(linkedKnowledgeRefreshTimer);
+    linkedKnowledgeRefreshTimer = setTimeout(() => {
+      if (state.activeView === 'rules') renderAgentRules();
+      if (state.activeView === 'goals') renderLinkedAgentGoals();
+      if (state.activeView === 'media' && $('#linkedAgentMediaLibrary').open) renderLinkedAgentMedia();
+    }, 350);
+  }
 });
 document.addEventListener('visibilitychange', () => { refreshChangedSkills(); refreshChangedMemory(); });
 document.addEventListener('focusout', () => { if (pendingSkillListRefresh || pendingMemoryListRefresh) setTimeout(() => { refreshChangedSkills(); refreshChangedMemory(); }, 0); });
 window.addEventListener('pagehide', () => {
   clearTimeout(memoryListRefreshRetryTimer); memoryListRefreshRetryTimer = 0;
   clearTimeout(neuralRecordRefreshTimer); neuralRecordRefreshTimer = 0;
+  clearTimeout(linkedKnowledgeRefreshTimer);
 });
 window.addEventListener('pageshow', () => {
   if (state.data) startRoomEvents();
@@ -2503,14 +2861,17 @@ $('#globalSearchDialog').addEventListener('close', () => { clearTimeout(workspac
 
 async function initialize() {
   await prepareDevelopmentSession();
-  $('#view-goals').append($('#goalForm').closest('.panel'));
+  await connectionDirectoryReady.catch(error => console.error('Could not load the Connections directory.', error));
+  $('#view-goals').prepend($('#goalForm').closest('.panel'));
   migrateLocalPreferences();
-  applyTheme(window.HexiGridPreferences.getItem("hexigrid-theme") || "aurora-dark");
+  applyTheme(undefined, { remember: false });
   applyDevicePreferences();
   setMobileNavigation(false, { restoreFocus: false });
   setSidebarCollapsed(window.HexiGridPreferences.getItem('hexigrid-sidebar-collapsed') === 'on', { persist: false });
   initializeChatControls();
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  if ("serviceWorker" in navigator && !window.Capacitor?.isNativePlatform?.()) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
   await refresh();
 }
 

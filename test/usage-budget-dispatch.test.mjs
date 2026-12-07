@@ -18,8 +18,8 @@ assert.ok(routeGuardStart >= 0 && routeGuardEnd > routeGuardStart);
 const now = Date.now();
 const record = (inputTokens, outputTokens, createdAt = new Date(now).toISOString()) => ({ inputTokens, outputTokens, createdAt });
 
-function fixture(route, { used = 100, limit = 100, fail = false, holdProvider = false } = {}) {
-  const state = { settings: { model: 'model', tokenBudget7d: limit }, providers: [{ id: 'p', hasKey: false }], usage: [record(used, 0)], taskRuns: [] };
+function fixture(route, { used = 100, limit = 100, fail = false, holdProvider = false, apiStyle = 'openai-chat' } = {}) {
+  const state = { settings: { model: 'model', tokenBudget7d: limit }, providers: [{ id: 'p', hasKey: false, apiStyle }], usage: [record(used, 0)], taskRuns: [] };
   let dispatches = 0;
   const outputCaps = [];
   const receipts = [];
@@ -36,13 +36,13 @@ function fixture(route, { used = 100, limit = 100, fail = false, holdProvider = 
     return { content: 'answer', inputTokens: 5, outputTokens: 7 };
   };
   const reserve = vm.runInNewContext(`${source.slice(reservationStart, reservationEnd)}; reserveProviderTokenBudget`, {
-    state, usageBudgetFeedback, estimateTaskInputTokens,
+    state, usageBudgetFeedback, estimateTaskInputTokens, CHATGPT_PLAN_STYLE: 'chatgpt-plan',
     taskTokenReservations: createTokenBudgetReservations(), globalTokenReservations: createTokenBudgetReservations()
   });
   const routeGuard = vm.runInNewContext(`${source.slice(routeGuardStart, routeGuardEnd)}; assertUsageBudgetRouteSupported`, { state });
   const ask = vm.runInNewContext(`${source.slice(start, end)}; askModel`, {
     state, MODEL: 'model', allowedModel: () => route, modelCatalog: [],
-    credentialVault: { get: async () => 'unused' }, assertUsageBudgetAvailable, assertUsageBudgetRouteSupported: routeGuard,
+    modelProviderSecret: async () => 'unused', assertUsageBudgetAvailable, assertUsageBudgetRouteSupported: routeGuard,
     reserveProviderTokenBudget: reserve,
     recordUnconfirmedProviderUsage: async ({ reservation, model, source }) => {
       if (!reservation) return;
@@ -51,7 +51,7 @@ function fixture(route, { used = 100, limit = 100, fail = false, holdProvider = 
       reservation.release();
     },
     completeWithProvider: execute, executeOpenCode: execute, executeTextHarness: execute,
-    resolveOpenCode: () => ({ command: 'synthetic', args: [] }), WORKSPACE_DIR: 'synthetic',
+    harnessCommand: () => ({ command: 'synthetic', prefixArgs: [] }), WORKSPACE_DIR: 'synthetic',
     recordUsage(data) { receipts.push(data); state.usage.push(record(data.inputTokens, data.outputTokens)); },
     saveState: async () => {}
   });
@@ -67,6 +67,17 @@ for (const [name, route] of [
   await assert.rejects(() => f.ask('harmless'), { code: 'LOCAL_TOKEN_BUDGET_EXHAUSTED', status: 429 });
   assert.equal(f.dispatches(), 0);
   assert.equal(f.receipts.length, 0);
+});
+
+test('ChatGPT plan respects a configured hard limit before reserving usage or dispatching', async () => {
+  const fixtureWithLimit = fixture({ providerId: 'p' }, { used: 0, apiStyle: 'chatgpt-plan' });
+  await assert.rejects(fixtureWithLimit.ask('harmless'), { code: 'LOCAL_TOKEN_BUDGET_ROUTE_UNSUPPORTED', status: 422 });
+  assert.equal(fixtureWithLimit.dispatches(), 0);
+  assert.equal(fixtureWithLimit.receipts.length, 0);
+  const unbounded = fixture({ providerId: 'p' }, { limit: null, apiStyle: 'chatgpt-plan' });
+  assert.equal(await unbounded.ask('harmless'), 'answer');
+  assert.equal(unbounded.dispatches(), 1);
+  assert.deepEqual(unbounded.outputCaps, [undefined]);
 });
 
 test('crossing response is returned and accounted once; the following preview stops', async () => {

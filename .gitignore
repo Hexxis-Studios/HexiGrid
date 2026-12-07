@@ -42,10 +42,13 @@ token*.json
 serviceAccount*.json
 service-account*.json
 *-firebase-adminsdk-*.json
+mobile-android/android/app/**/google-services.json
 *.pem
 *.key
 *.p12
 *.pfx
+*.jks
+*.keystore
 .sites-runtime/
 releases/
 qa-artifacts/

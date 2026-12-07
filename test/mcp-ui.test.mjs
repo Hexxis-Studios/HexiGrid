@@ -3,8 +3,15 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 
-async function run(values, fail = false, action = null) {
+async function loadIntegrationClickHandler(context) {
   const source = await readFile(new URL('../public/integrations.js', import.meta.url), 'utf8');
+  const start = source.indexOf("document.addEventListener('click'");
+  const end = source.indexOf('window.HexiGridOpenAgentInvitation =', start);
+  assert.ok(start >= 0 && end > start, 'integration click handler is present');
+  vm.runInContext(source.slice(start, end), context);
+}
+
+async function run(values, fail = false, action = null) {
   const calls = [], notifications = [], dialogs = []; let handler, refreshed = 0;
   const context = vm.createContext({
     window: {},
@@ -15,13 +22,12 @@ async function run(values, fail = false, action = null) {
     notify(message, error) { notifications.push({ message, error }); },
     async refresh() { refreshed++; }
   });
-  vm.runInContext(source.slice(source.indexOf("document.addEventListener('click'")), context);
+  await loadIntegrationClickHandler(context);
   await handler({ target: { closest(selector) { if (action) return selector === '[data-mcp-action]' ? { dataset: { mcpId: 'synthetic', mcpAction: action } } : null; return selector === '[data-mcp-use]' ? { dataset: { mcpUse: 'synthetic', mcpTool: 'echo' } } : null; } } });
   return { calls, notifications, dialogs, refreshed };
 }
 
 async function runTaskAction({ action = 'check', snapshot, values = ['QA owner reply by Codex'], cancelReply = false } = {}) {
-  const source = await readFile(new URL('../public/integrations.js', import.meta.url), 'utf8');
   const calls = [], approvals = [], notifications = [], dialogs = [];
   let handler, refreshed = 0;
   const context = vm.createContext({
@@ -41,7 +47,7 @@ async function runTaskAction({ action = 'check', snapshot, values = ['QA owner r
     notify(message, error) { notifications.push({ message, error }); },
     async refresh() { refreshed++; }
   });
-  vm.runInContext(source.slice(source.indexOf("document.addEventListener('click'")), context);
+  await loadIntegrationClickHandler(context);
   await handler({ target: { closest(selector) {
     return selector === '[data-mcp-task-action]' ? { dataset: { mcpId: 'synthetic', mcpTaskId: 'mcp-task-qa', mcpTaskAction: action } } : null;
   } } });

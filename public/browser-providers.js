@@ -39,6 +39,10 @@
     }
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
+      if (response.status === 429 && new URL(url).origin === 'https://api.x.ai') {
+        const { grokRateLimitError } = await import('/grok-oauth.mjs');
+        throw grokRateLimitError(response.status, body);
+      }
       throw new Error(response.status === 401 || response.status === 403 ? 'The provider rejected this key or its permissions.' : `The provider returned HTTP ${response.status}. Check that provider's status page and API address, then try again.`);
     }
     return body;
@@ -106,22 +110,23 @@
     const conversation = messages.filter((item) => item.role !== 'system');
     if (provider.apiStyle === 'anthropic') return { url: `${baseUrl}/messages`, body: { model, max_tokens: provider.maxOutputTokens ?? 4096, system, messages: conversation.map((item) => { const parts = visionParts(item.content); return { role: item.role, content: parts.image ? [{ type: 'text', text: parts.text }, { type: 'image', source: { type: 'base64', media_type: parts.image.mimeType, data: parts.image.base64 } }] : parts.text }; }) } };
     if (provider.apiStyle === 'google-gemini') return { url: `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`, body: { systemInstruction: system ? { parts: [{ text: system }] } : undefined, contents: conversation.map((item) => { const parts = visionParts(item.content); return { role: item.role === 'assistant' ? 'model' : 'user', parts: parts.image ? [{ text: parts.text }, { inlineData: { mimeType: parts.image.mimeType, data: parts.image.base64 } }] : [{ text: parts.text }] }; }), generationConfig: { maxOutputTokens: provider.maxOutputTokens ?? 4096 } } };
-    if (provider.apiStyle === 'openai-responses') return { url: `${baseUrl}/responses`, body: { model, instructions: system || undefined, input: conversation.map((item) => { const parts = visionParts(item.content); return { role: item.role, content: parts.image ? [{ type: 'input_text', text: parts.text }, { type: 'input_image', image_url: parts.image.url }] : parts.text }; }), ...(provider.maxOutputTokens === undefined ? {} : { max_output_tokens: provider.maxOutputTokens }) } };
+    if (['openai-responses', 'grok-oauth'].includes(provider.apiStyle)) return { url: `${baseUrl}/responses`, body: { model, instructions: system || undefined, input: conversation.map((item) => { const parts = visionParts(item.content); return { role: item.role, content: parts.image ? [{ type: 'input_text', text: parts.text }, { type: 'input_image', image_url: parts.image.url }] : parts.text }; }), ...(provider.apiStyle === 'grok-oauth' ? { store: false } : {}), ...(provider.maxOutputTokens === undefined ? {} : { max_output_tokens: provider.maxOutputTokens }) } };
     return { url: `${baseUrl}/chat/completions`, body: { model, messages, stream: false, ...(provider.maxOutputTokens === undefined ? {} : { max_tokens: provider.maxOutputTokens }) } };
   }
 
   function parseCompletion(provider, body) {
     if (provider.apiStyle === 'anthropic') return { content: (body.content || []).filter((item) => item?.type === 'text').map((item) => item.text).join('\n'), inputTokens: body.usage?.input_tokens, outputTokens: body.usage?.output_tokens };
     if (provider.apiStyle === 'google-gemini') return { content: (body.candidates?.[0]?.content?.parts || []).map((item) => item?.text || '').join('\n'), inputTokens: body.usageMetadata?.promptTokenCount, outputTokens: body.usageMetadata?.candidatesTokenCount };
-    if (provider.apiStyle === 'openai-responses') return { content: body.output_text || (body.output || []).flatMap((item) => item?.content || []).filter((item) => item?.type === 'output_text').map((item) => item.text).join('\n'), inputTokens: body.usage?.input_tokens, outputTokens: body.usage?.output_tokens };
+    if (['openai-responses', 'grok-oauth'].includes(provider.apiStyle)) return { content: body.output_text || (body.output || []).flatMap((item) => item?.content || []).filter((item) => item?.type === 'output_text').map((item) => item.text).join('\n'), inputTokens: body.usage?.input_tokens, outputTokens: body.usage?.output_tokens };
     return { content: body.choices?.[0]?.message?.content, inputTokens: body.usage?.prompt_tokens, outputTokens: body.usage?.completion_tokens };
   }
 
-  async function complete(provider, secret, model, messages, { signal, maxOutputTokens } = {}) {
+  async function complete(provider, secret, model, messages, { signal, maxOutputTokens, reasoningEffort } = {}) {
     if (maxOutputTokens !== undefined && (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 32768)) throw new Error('Per-request output token limit must be an integer from 1 to 32768.');
     const effectiveProvider = maxOutputTokens === undefined ? provider : { ...provider, maxOutputTokens };
     enforceInputContextLimit(effectiveProvider, messages);
     const request = completionRequest(effectiveProvider, secret, model, messages);
+    if (reasoningEffort) Object.assign(request.body, (await import('/provider-reasoning.mjs')).providerReasoningFields(effectiveProvider, model, reasoningEffort));
     const body = await requestJson(request.url, { method: 'POST', signal, headers: headers(provider, secret, true), body: JSON.stringify(request.body) }, 120000);
     const result = parseCompletion(provider, body);
     if (typeof result.content !== 'string' || !result.content.trim()) throw new Error('The provider returned no text. Choose a chat-capable model.');
@@ -137,7 +142,7 @@
     if (!model || !voice || !text) throw new Error('Choose a speech model and voice, then enter preview text.');
     let response;
     try {
-      response = await fetch(`${baseUrl}/audio/speech`, { method: 'POST', mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(180000), headers: headers(provider, secret, true), body: JSON.stringify({ model, voice, input: text, response_format: 'mp3' }) });
+      response = await fetch(`${baseUrl}/audio/speech`, { method: 'POST', mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(180000), headers: headers(provider, secret, true), body: JSON.stringify({ model, voice: /^voice_[A-Za-z0-9_-]+$/.test(voice) ? { id: voice } : voice, input: text, response_format: 'mp3' }) });
     } catch { throw new Error('This speech provider did not allow a direct browser request. Use the local HexiGrid host or a provider that permits browser calls.'); }
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? 'The speech provider rejected this key or voice permission.' : `Speech generation failed (${response.status}).`);
     const length = Number(response.headers.get('content-length') || 0);

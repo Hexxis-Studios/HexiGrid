@@ -54,6 +54,7 @@ test('standalone provider creation preserves a numeric output limit and uses it 
     lock: () => { unlocked = false; },
     read: () => { if (!unlocked) throw new Error('Unlock this browser first.'); return structuredClone(saved); },
     write: async (next) => { saved = structuredClone(next); },
+    writeProjection: async (project, authorize) => { authorize(saved); saved = structuredClone(project(structuredClone(saved))); },
     replaceFromBackup: async (next) => { saved = structuredClone(next); }
   };
   const requests = [];

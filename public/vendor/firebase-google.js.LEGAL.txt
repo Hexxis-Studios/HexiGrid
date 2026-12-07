@@ -105,7 +105,6 @@ Bundled license information:
    */
 
 @firebase/util/dist/index.esm.js:
-firebase/app/dist/esm/index.esm.js:
 @firebase/auth/dist/esm/index-4NFEPWkC.js:
 @firebase/auth/dist/esm/index-4NFEPWkC.js:
 @firebase/auth/dist/esm/index-4NFEPWkC.js:

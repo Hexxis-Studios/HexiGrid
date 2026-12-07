@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import { evaluatePolicy } from '../public/policy.mjs';
 import {
   captureDesktopFrame,
   coordinateDesktopRequest,
@@ -30,6 +33,24 @@ test.beforeEach(() => resetBrowserDesktopFrameForTests());
 test.beforeEach(() => clearDesktopUiaTargets());
 test.beforeEach(() => { resetDesktopMediaForTests(); resetVoiceCallForTests(); });
 test.afterEach(() => { resetDesktopMediaForTests(); resetVoiceCallForTests(); });
+
+test('signed desktop observation and control check their own grants and policy', async () => {
+  const source = await readFile(new URL('../lib/agent-link-routes.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('function currentDesktopLinkAuthority(');
+  const end = source.indexOf('\nfunction desktopAuthorityGuard(', start);
+  const authorize = vm.runInNewContext(`(${source.slice(start, end).trim()})`, { desktopBridgeAuthorized });
+  const connection = { id: 'link', tokenHash: 'fixture', agentId: 'agent', status: 'connected', capabilities: ['desktop-view', 'desktop-control'] };
+  const state = { agentLinks: [connection], settings: { desktopBridge: startDesktopBridge(null,
+    { linkId: connection.id, viewGranted: true, controlGranted: true }) } };
+  const ctx = { state, connectorPolicy(capability, risk) {
+    const policy = evaluatePolicy({ workMode: 'research', approvalPolicy: 'full', capability, risk });
+    return policy.decision === 'deny' ? { denied: true } : null;
+  } };
+  assert.equal(authorize(ctx, connection).viewGranted, true);
+  assert.throws(() => authorize(ctx, connection, { control: true }), { status: 403 });
+  connection.capabilities = ['desktop-control'];
+  assert.throws(() => authorize(ctx, connection), { status: 403 });
+});
 
 test('owner desktop bridge start honors the effective policy and start/stop produce receipts', async () => {
   const connection = {
@@ -121,9 +142,9 @@ test('saved media grants survive normalization but stop and owner-pause remain e
 });
 
 test('legacy media grants migrate only from the same connected owner-approved Link policy', () => {
-  const bridge = { enabled: true, ownerApproved: true, viewGranted: true, linkId: 'exampleagent-link' };
+  const bridge = { enabled: true, ownerApproved: true, viewGranted: true, linkId: 'serenity-link' };
   const link = {
-    id: 'exampleagent-link', status: 'connected', trustLevel: 'owner',
+    id: 'serenity-link', status: 'connected', trustLevel: 'owner',
     capabilities: ['desktop-view', 'camera-view', 'microphone-listen', 'speaker-output'],
     ownerGrantedCapabilities: ['desktop-view', 'camera-view', 'microphone-listen', 'speaker-output']
   };

@@ -236,7 +236,7 @@ test('offline UI hides live state until a fresh bootstrap succeeds', async () =>
     'connectivity hints trigger a local bootstrap probe instead of an extra full-screen loading state');
   assert.match(connectivity, /scope\.addEventListener\('online',[\s\S]*if \(isStandaloneLocal\(\)\) return/,
     'device internet changes must not hide a local standalone workspace');
-  assert.ok(androidStart.includes("window.HexiGridStandalone.activate();\\nwindow.HexiGridConnectivity?.markOnline();\\n"),
+  assert.match(androidStart, /window\.HexiGridStandalone\.activate\(\);\r?\nwindow\.HexiGridConnectivity\?\.markOnline\(\);/,
     'Android starts the local workspace as online without a PC or internet connection');
   assert.match(connectivity, /href="\/offline-help\.html"/, 'the fail-closed screen must offer cached help');
   const refresh = app.slice(app.indexOf('function refresh()'), app.indexOf('document.addEventListener("click"'));

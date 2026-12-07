@@ -1,4 +1,19 @@
+import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import com.google.gms.googleservices.GoogleServicesTask
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+
 apply plugin: 'com.android.application'
+apply plugin: 'com.google.gms.google-services'
+
+def packageVersionCode = providers.gradleProperty('hexigridAndroidVersionCode').orElse('1').get()
+def packageVersionName = providers.gradleProperty('hexigridAndroidVersionName').orElse('1.0').get()
+if (!(packageVersionCode ==~ /[1-9][0-9]{0,9}/) || packageVersionCode.toLong() > 2100000000L) {
+    throw new GradleException('hexigridAndroidVersionCode must be an integer from 1 to 2100000000.')
+}
+if (!(packageVersionName ==~ /[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}/)) {
+    throw new GradleException('hexigridAndroidVersionName must be 1–64 letters, digits, dots, plus signs, dashes or underscores.')
+}
 
 android {
     namespace = "app.hexigrid.mobile"
@@ -12,8 +27,8 @@ android {
         applicationId "app.hexigrid.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode packageVersionCode.toInteger()
+        versionName packageVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -62,6 +77,11 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation 'androidx.credentials:credentials:1.3.0'
+    implementation 'androidx.credentials:credentials-play-services-auth:1.3.0'
+    implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'
+    implementation 'com.google.android.gms:play-services-auth:22.0.0'
+    implementation 'com.google.firebase:firebase-auth:25.0.0'
     // OkHttp is the Android-owned, low-overhead WebSocket transport for Agent Link.
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation project(':capacitor-android')
@@ -73,11 +93,48 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
-try {
-    def servicesJSON = file('google-services.json')
-    if (servicesJSON.text) {
-        apply plugin: 'com.google.gms.google-services'
+// A packaged workspace can always open locally. Use the Google plugin for
+// variant-specific configuration and to invalidate removed config resources.
+def googleSigningSha1 = providers.gradleProperty('hexigridGoogleSigningSha1')
+googleServices {
+    missingGoogleServicesStrategy = googleSigningSha1.isPresent()
+        ? MissingGoogleServicesStrategy.ERROR : MissingGoogleServicesStrategy.WARN
+}
+
+def expectedGoogleSha1 = googleSigningSha1.orElse('').get().replace(':', '').toLowerCase(Locale.ROOT)
+if (googleSigningSha1.isPresent() && !(expectedGoogleSha1 ==~ /[0-9a-f]{40}/)) {
+    throw new GradleException('hexigridGoogleSigningSha1 must be the package signing certificate SHA-1.')
+}
+tasks.withType(GoogleServicesTask).configureEach { task ->
+    task.inputs.property('hexigridGoogleSigningSha1', expectedGoogleSha1)
+    task.doFirst {
+        def configFile = task.googleServicesJsonFiles.get().find { it.isFile() }
+        def packageId = task.applicationId.get()
+        if (!configFile) {
+            if (expectedGoogleSha1) throw new GradleException("Add the Google configuration for ${packageId} before checking sign-in.")
+            // Google Services 4.4.4 exits early on missing config and can
+            // otherwise leave resources from a previous configured build.
+            Files.deleteIfExists(task.outputDirectory.file('values/values.xml').get().asFile.toPath())
+            Files.deleteIfExists(task.gmpAppId.get().asFile.toPath())
+            return
+        }
+        if (!expectedGoogleSha1) return
+        def config
+        try {
+            config = new JsonSlurper().parse(configFile)
+        } catch (Exception error) {
+            throw new GradleException('The selected Google configuration is not valid JSON.')
+        }
+        def client = config.client?.find { it.client_info?.android_client_info?.package_name == packageId }
+        if (config.project_info?.project_id != 'hexigrid' || !client) {
+            throw new GradleException("The Google configuration must register ${packageId} in the HexiGrid Firebase project.")
+        }
+        if (!client.oauth_client?.any { it.client_type == 3 && it.client_id }) {
+            throw new GradleException('The selected Google configuration is missing its web OAuth client.')
+        }
+        if (!client.oauth_client?.any { it.client_type == 1 && it.android_info?.package_name == packageId &&
+                it.android_info?.certificate_hash?.replace(':', '')?.toLowerCase(Locale.ROOT) == expectedGoogleSha1 }) {
+            throw new GradleException("The Google configuration does not register the signing certificate for ${packageId}.")
+        }
     }
-} catch(Exception e) {
-    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
 }

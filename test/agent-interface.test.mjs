@@ -302,6 +302,7 @@ test('conversation learning preferences support local and paired profiles withou
   const state = { editingAgentId: 'local-agent' };
   const context = {
     document: { addEventListener: (type, handler) => { if (type === 'change') changeHandler = handler; } },
+    window: { addEventListener() {} },
     $: (selector) => elements[selector],
     state
   };

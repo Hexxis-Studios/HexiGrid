@@ -9,12 +9,13 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import vm from 'node:vm';
 import { requiresProviderKey } from '../lib/providers.mjs';
+import { providerReasoningForModel } from '../public/provider-reasoning.mjs';
 const source = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
 const from = source.indexOf('function allowedModel('), to = source.indexOf('\nfunction isSafeMemoryLearningModelId(', from);
 assert.ok(from >= 0 && to > from);
 function fixture(policy, overrides = {}) {
   const provider = { id: 'synthetic', baseUrl: 'https://api.openai.com/v1', local: false, enabled: true, hasKey: true, modelIds: ['known'], ...overrides };
-  const context = vm.createContext({ state: { providers: [provider], settings: { modelPolicy: policy } }, modelCatalog: [{ id: 'native-free', free: true }, { id: 'native-paid', free: false }], requiresProviderKey, isOnDeviceProvider: () => false });
+  const context = vm.createContext({ state: { providers: [provider], settings: { modelPolicy: policy } }, modelCatalog: [{ id: 'native-free', free: true }, { id: 'native-paid', free: false }], requiresProviderKey, isOnDeviceProvider: () => false, accountSessionsByStyle: new Map(), providerReasoningForModel });
   vm.runInContext(source.slice(from, to), context);
   return context;
 }
