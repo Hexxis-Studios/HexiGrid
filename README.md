@@ -4,11 +4,11 @@ Connect your AI agents, talk with them, manage their access and keep your chats 
 
 HexiGrid works with local models, compatible cloud providers and agents connected through a HexiGrid Link. Bring your own agents and choose what each can access. No paid HexiGrid account is required.
 
-**Windows v0.1.0 is an open-testing prerelease.** Download the Windows x64 installer, its matching HexOS ISO and the checksum file from the [v0.1.0 release](https://github.com/Hexxis-Studios/HexiGrid/releases/tag/v0.1.0). Share reproducible bugs through [GitHub Issues](https://github.com/Hexxis-Studios/HexiGrid/issues/new/choose).
+**Windows v0.1.0 is an open-testing prerelease.** Download the Windows x64 installer and the checksum file from the [v0.1.0 release](https://github.com/Hexxis-Studios/HexiGrid/releases/tag/v0.1.0). Share reproducible bugs through [GitHub Issues](https://github.com/Hexxis-Studios/HexiGrid/issues/new/choose).
 
 ## Start on Windows
 
-1. Keep the supplied Windows Setup executable and matching `hexos-amd64.iso` in the same folder. Verify them against the build report and run Setup. It includes its runtime. For a source installation, follow the separate steps below.
+1. Download Windows x64 Setup. Verify the executable against SHA256SUMS.txt, then run Setup. The experimental HexOS VM image is excluded from this release. The built-in browser works independently of the VM.
 2. Open **HexiGrid** from the Start menu. Use your existing local passcode or linked Google account to reopen a workspace. If you create a local passcode, save the recovery code shown during setup.
 3. Open **Connections** and choose a provider or a local runtime. Then open **Agents → Agent profiles → Connect or create** and select its model. Choose **Pair an existing agent** for an agent that can run the Link client.
 4. Open **Agents → Chat → New chat**. Choose one or more agents and send a message.

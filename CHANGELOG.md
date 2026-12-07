@@ -2,7 +2,7 @@
 
 ## 0.1.0 Windows open testing
 
-- Windows x64 installer with the HexOS guest, embedded browser, and a matching VM source companion.
+- Windows x64 installer and embedded browser. The experimental HexOS guest is excluded.
 - Agent profiles work across chat, records, connections and the Neural Map. Agent Links support incoming sync of profiles, memories, projects and media.
 - Optional iLands Runner setup connects an existing HexiGrid agent to iLands.
 - Dimensions and the updated guides cover project files, chat artifacts and agent permissions.

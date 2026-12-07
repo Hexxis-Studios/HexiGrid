@@ -13,12 +13,13 @@ import { runtimeSourceDigest } from '../lib/runtime-source.mjs';
 import { attachWindowsVmSource, verifyWindowsVmSource, windowsVmSourceSha256 } from './build-windows-vm-source.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+const includeWindowsGuest = process.platform === 'win32' && process.argv.includes('--with-experimental-hexos');
 const hexosDirectory = process.env.HEXIGRID_DESKTOP_HEXOS_DIR
   ? path.resolve(process.env.HEXIGRID_DESKTOP_HEXOS_DIR)
   : path.join(root, 'releases', 'hexos');
 const hexosImage = path.join(hexosDirectory, 'hexos-amd64.iso');
 const hexosStorageSeed = path.join(hexosDirectory, 'hexos-storage.raw.gz');
-const hexosImageStat = process.platform === 'win32' ? await fs.stat(hexosImage).catch(() => null) : null;
+const hexosImageStat = includeWindowsGuest ? await fs.stat(hexosImage).catch(() => null) : null;
 const qemuRoot = process.env.HEXIGRID_DESKTOP_QEMU_DIR
   ? path.resolve(process.env.HEXIGRID_DESKTOP_QEMU_DIR)
   : path.join(process.env.ProgramFiles || 'C:\\Program Files', 'qemu');
@@ -33,7 +34,7 @@ const qemuFileHashes = {};
 const checkWindowsVmInputs = process.argv.includes('--check-windows-vm-inputs');
 if (checkWindowsVmInputs && process.platform !== 'win32') throw new Error('Windows VM input checks require a Windows host.');
 let vmSourceArchive;
-if (process.platform === 'win32') {
+if (includeWindowsGuest || checkWindowsVmInputs) {
   for (const file of qemuRequiredFiles) {
     try { await fs.access(path.join(qemuRoot, file)); }
     catch (cause) { throw new Error(`QEMU input is missing ${file} in ${qemuRoot}.`, { cause }); }
@@ -76,14 +77,14 @@ if (process.platform === 'win32') {
     process.exit(0);
   }
 }
-if (process.platform === 'win32' && !hexosImageStat?.isFile()) {
+if (includeWindowsGuest && !hexosImageStat?.isFile()) {
   throw new Error(`Stage the HexOS ISO at ${hexosImage} before packaging Windows.`);
 }
 if (hexosImageStat && (hexosImageStat.size === 0 || hexosImageStat.size > 0x7fffffff)) {
   throw new Error('The Windows installer needs a nonempty HexOS ISO below 2 GiB for its image size check.');
 }
-const hexosStorageStat = process.platform === 'win32' ? await fs.stat(hexosStorageSeed).catch(() => null) : null;
-if (process.platform === 'win32' && (!hexosStorageStat?.isFile() || hexosStorageStat.size === 0)) {
+const hexosStorageStat = includeWindowsGuest ? await fs.stat(hexosStorageSeed).catch(() => null) : null;
+if (includeWindowsGuest && (!hexosStorageStat?.isFile() || hexosStorageStat.size === 0)) {
   throw new Error('Stage a nonempty HexOS writable storage seed beside the guest ISO before packaging Windows.');
 }
 const NODE_VERSION = '24.14.0';
@@ -123,9 +124,10 @@ for (const file of browserFiles) {
 const [toastInput, nsisInput] = windowsInputs.map(file => path.join(stage, path.basename(file)));
 if (platform === 'win32') {
   await fs.writeFile(toastInput, shellInputs.get(windowsInputs[0]));
-  await fs.writeFile(nsisInput, `!define HEXOS_ISO_BYTES ${hexosImageStat.size}\n` +
+  const guestDefines = includeWindowsGuest ? `!define HEXOS_ISO_BYTES ${hexosImageStat.size}\n` +
     `!define HEXOS_ISO_SHA256 "${hexosImageSha256}"\n` +
-    `!define HEXOS_ISO_KIB ${Math.ceil(hexosImageStat.size / 1024)}\n${shellInputs.get(windowsInputs[1])}`);
+    `!define HEXOS_ISO_KIB ${Math.ceil(hexosImageStat.size / 1024)}\n` : '';
+  await fs.writeFile(nsisInput, guestDefines + shellInputs.get(windowsInputs[1]));
 }
 const shellPackage = JSON.parse(await fs.readFile(path.join(shellRoot, 'package.json'), 'utf8'));
 shellPackage.version = pkg.version;
@@ -216,7 +218,7 @@ const artifacts = await build({ projectDir: shellRoot, targets: target, publish:
   electronVersion: pkg.devDependencies.electron, npmRebuild: false, asar: true,
   files: shellFiles,
   extraResources: [
-    ...(platform === 'win32' ? [
+    ...(includeWindowsGuest ? [
       { from: qemuRoot, to: 'qemu', filter: [...qemuInputs]
         .filter(([, input]) => input !== qemuOpenSslLicensePath).map(([file]) => file) },
       ...(qemuInputs.get(qemuOpenSslLicense) === qemuOpenSslLicensePath
@@ -283,7 +285,7 @@ async function fileSha256(file) {
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest('hex');
 }
-const stagedImage = platform === 'win32' ? path.join(output, 'artifacts', path.basename(hexosImage)) : null;
+const stagedImage = includeWindowsGuest ? path.join(output, 'artifacts', path.basename(hexosImage)) : null;
 let vmSourceCompanion;
 if (stagedImage) {
   const qemuOutput = path.join(unpackedDir, 'resources', 'qemu');

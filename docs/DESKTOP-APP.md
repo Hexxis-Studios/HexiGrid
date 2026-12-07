@@ -2,16 +2,16 @@
 
 ## Install and open
 
-1. Keep the Windows x64 Setup executable and its matching `hexos-amd64.iso` in the same folder. Verify both SHA-256 values against the supplied `build-report.json` before running Setup. In PowerShell, use `Get-FileHash -Algorithm SHA256` with the path to each file.
+1. Download Windows x64 Setup and verify the executable against SHA256SUMS.txt with PowerShell’s Get-FileHash -Algorithm SHA256.
 2. Run the installer and install for your Windows account.
 3. Open **HexiGrid** from the desktop or Start menu.
 4. Complete setup, then connect your own agent or model.
 
-The Windows x64 installer includes its runtime. The v0.1.0 open-testing installer is unsigned, so Windows may identify its publisher as unknown.
+The Windows x64 installer includes its runtime. The experimental HexOS VM image and bundled VM runtime are excluded. Open Work → HexOS Browser to browse without a VM. The v0.1.0 open-testing installer is unsigned, so Windows may identify its publisher as unknown.
 
 ## Prepare a Windows package from source
 
-Set `HEXIGRID_DESKTOP_QEMU_DIR` to the reviewed portable Windows runtime and `HEXIGRID_DESKTOP_QEMU_SOURCE_TAR` to its matching source archive. Run `npm run desktop:build -- --check-windows-vm-inputs` to verify the pair without creating a package. A Windows build checks the archive checksum and the complete runtime inventory before launching the QEMU version probes. Keep the generated source archive and `VM-SOURCE-COMPANION.json` with the installer, matching ISO and build report. The receipt identifies the exact installer and source archive by SHA-256.
+The default Windows build does not require a guest image or QEMU. For an experimental local VM build, run `npm run desktop:build -- --with-experimental-hexos`. Set `HEXIGRID_DESKTOP_QEMU_DIR` to the reviewed portable Windows runtime and `HEXIGRID_DESKTOP_QEMU_SOURCE_TAR` to its matching source archive. Run `npm run desktop:build -- --check-windows-vm-inputs` to verify the pair without creating a package. The experimental VM build checks the archive checksum and the complete runtime inventory before launching the QEMU version probes. Keep the generated source archive and `VM-SOURCE-COMPANION.json` with the installer, matching ISO and build report. The receipt identifies the exact installer and source archive by SHA-256.
 
 ## Sign in or recover access
 

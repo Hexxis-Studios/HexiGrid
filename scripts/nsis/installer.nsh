@@ -1,4 +1,5 @@
 !macro customInit
+  !ifdef HEXOS_ISO_BYTES
   StrCpy $1 ""
   ClearErrors
   FileOpen $0 "$EXEDIR\hexos-amd64.iso" r
@@ -17,6 +18,7 @@
     SetErrorLevel 1
     Quit
   ${endif}
+  !endif
 !macroend
 
 !macro customCheckAppRunning
@@ -33,6 +35,7 @@
 !macroend
 
 !macro customInstall
+  !ifdef HEXOS_ISO_BYTES
   AddSize ${HEXOS_ISO_KIB}
   StrCpy $0 "$EXEDIR\hexos-amd64.iso"
   StrCpy $1 "$INSTDIR\resources\guests\hexos-amd64.iso.pending"
@@ -54,6 +57,7 @@
     SetErrorLevel 1
     Quit
   ${endif}
+  !endif
 
   ${if} ${FileExists} "$newStartMenuLink"
     nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\notification\Set-HexiGridToastShortcut.ps1" -ShortcutPath "$newStartMenuLink" -AppUserModelId "Hexxis.Studios.HexiGrid" -ToastActivatorClsid "eb1fdd5b-8f70-4b5a-b230-998a2dc19303"`

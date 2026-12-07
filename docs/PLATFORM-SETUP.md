@@ -30,7 +30,7 @@ confident reply is not proof that an action happened or that advice is correct.
 
 ## 1. Open your copy
 
-**Windows:** keep the supplied Setup executable and its matching `hexos-amd64.iso` together. Verify their hashes against the matching build report. Run Setup, open HexiGrid and finish first-run setup. The installer includes the runtime. [Windows installation](DESKTOP-APP.md)
+**Windows:** download Setup, verify its SHA-256, then run it and finish first-run setup. The built-in browser runs without the experimental HexOS VM. [Windows installation](DESKTOP-APP.md)
 
 **Browser:** open the address of your HexiGrid installation. The browser archive
 needs a web server; double-clicking `index.html` is not supported. On another

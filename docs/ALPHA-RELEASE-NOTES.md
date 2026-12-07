@@ -9,7 +9,7 @@ basic terms, separate platform paths, image/voice setup and common errors.
 
 The Windows candidate is for private QA. For a supplied build, verify its files against the matching build report before installing.
 
-- **Windows x64** includes the runtime. Keep the Setup executable and its matching `hexos-amd64.iso` together. See [Windows installation](DESKTOP-APP.md).
+- **Windows x64** includes the runtime and built-in browser. The experimental HexOS guest is excluded from v0.1.0. [Windows installation](DESKTOP-APP.md)
 - **Browser archive:** static files for your own web server. HTTPS is required on another device. Desktop tools require a paired host.
 - **Source:** Node.js 22.13 or newer. Follow the [README](../README.md).
 
