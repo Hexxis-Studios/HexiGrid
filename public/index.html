@@ -1326,10 +1326,19 @@ HexiGrid safe terminal. Type help to see available commands.</pre
             <button type="button" data-settings-section="settingsFeel">Motion &amp; sound</button>
             <button type="button" data-settings-section="settingsInstall" hidden>Browser shortcut</button>
             <button type="button" data-settings-section="securityTools">Security</button>
+            <button type="button" data-settings-section="settingsAppUpdate" hidden>Updates</button>
             <button type="button" data-settings-section="localReleaseRecovery">Versions</button>
             <button type="button" data-settings-section="syncTools">Backup</button>
           </nav>
           <div class="settings-grid">
+            <section id="settingsAppUpdate" class="panel security-tools" aria-labelledby="settingsAppUpdateHeading" hidden>
+              <h3 id="settingsAppUpdateHeading">App updates</h3>
+              <div class="provider-actions">
+                <button type="button" id="checkAppUpdate" class="secondary-button">Check for updates</button>
+                <button type="button" id="installAppUpdate" class="primary-button" hidden>Update and restart</button>
+              </div>
+              <p id="appUpdateStatus" class="microcopy" role="status" hidden></p>
+            </section>
             <div id="settingsProfile" class="panel settings-profile-panel">
               <div class="owner-profile-intro">
                 <div id="ownerPhotoPreview" class="owner-photo-preview"></div>

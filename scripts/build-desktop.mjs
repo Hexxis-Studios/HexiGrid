@@ -104,7 +104,7 @@ const stage = path.join(output, 'build');
 await fs.mkdir(stage);
 const shellRoot = path.join(stage, 'shell');
 await fs.mkdir(shellRoot);
-const shellFiles = ['entry.cjs', 'main.cjs', 'preload.cjs', 'engine.cjs', 'policy.cjs', 'autostart.cjs', 'entertainment-games.cjs', 'embedded-browser.cjs', 'browser-worker.cjs', 'guest-workspace.cjs', 'guest-preload.cjs', 'package.json'];
+const shellFiles = ['entry.cjs', 'main.cjs', 'preload.cjs', 'engine.cjs', 'policy.cjs', 'autostart.cjs', 'entertainment-games.cjs', 'embedded-browser.cjs', 'browser-worker.cjs', 'guest-workspace.cjs', 'guest-preload.cjs', 'app-update.cjs', 'package.json'];
 const browserFiles = ['browser.html', 'browser.js', 'browser.css', 'preload.cjs'];
 const browserSource = 'integrations/hexos/browser';
 const browserStage = path.join(stage, 'hexos-browser');

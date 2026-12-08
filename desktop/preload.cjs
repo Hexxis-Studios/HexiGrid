@@ -1,5 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+if (process.argv.includes('--hexigrid-app-update')) {
+  contextBridge.exposeInMainWorld('hexigridAppUpdate', action => ipcRenderer.invoke('hexigrid:app-update', action));
+}
+
 contextBridge.exposeInMainWorld('hexigridDesktop', Object.freeze({
   chooseVmImage: () => ipcRenderer.invoke('hexigrid:choose-vm-image'),
   chooseProjectDirectory: () => ipcRenderer.invoke('hexigrid:choose-project-directory'),

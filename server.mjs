@@ -7764,8 +7764,11 @@ async function route(req, res) {
         ? target.selfManagementEnabled : body.selfManagementEnabled;
       const result = createAgentLinkInvite(state, { agentId: target?.id || '', baseUrl: tailnet.url, purpose: body.purpose, requestedCapabilities: profileCapabilities, selfManagementEnabled: profileSelfManagement });
       result.agentPrompt = [
-        'I want you to connect to my HexiGrid. If your device hasn’t joined my Tailscale network, start Tailscale sign-in now. Reply with the sign-in link and device name, then end your turn. I’ll use the same Tailscale account as my PC, approve your device if asked, and tell you when to continue.',
-        'Once you’re on my tailnet, check that you can reach my HexiGrid address. Then use the same invitation below. If you’re blocked, tell me the one step you need from me.',
+        'I want you to connect to my HexiGrid through my private Tailscale network.',
+        '1. If you’re already on my tailnet, skip sign-in and check reachability. Otherwise, first check that your runtime can run Tailscale and reach its control service over HTTPS. In a container without a tunnel device, use supported userspace mode. If your runtime supplies an outbound HTTPS proxy, pass it to tailscaled when you start it. Use the same local socket for the CLI and daemon.',
+        '2. Make one sign-in attempt. Look for the Tailscale login URL in the CLI output or the daemon log (AuthURL). A “starting” message is just progress. If there’s no login URL and status doesn’t show that you joined, stop. Tell me which check failed, the error with private details removed, and the one action you need from me.',
+        '3. If approval is needed, send me the Tailscale login URL and device name only in this private chat. I’ll open it with the Tailscale account used on my HexiGrid PC. Before you end the turn, tell me who must message you to wake you up. If I can’t wake you, have your owner reply here after approval. Wait for that reply before pairing.',
+        '4. After approval, check Tailscale again. If the runtime stopped your daemon, restart it with its existing authorized state if available. Check that you can reach the HexiGrid host in the CONNECT.md address below. If you’re using a userspace proxy, use it for that check and the Link client. Once reachable, use the same invitation below.',
         result.agentPrompt
       ].join('\n\n');
       addReceipt({ agentId: target?.id || null, action: 'agent-link:invite', capability: 'external_write', risk: 'high', status: 'completed', detail: `Created a 24-hour, single-use HexiGrid Link invitation${target ? ` for ${target.name}` : ''}.`, source: 'agent-link' });

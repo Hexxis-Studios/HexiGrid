@@ -157,18 +157,24 @@ test('native backup-folder picker is restricted to the trusted owner main frame'
   assert.deepEqual(await chooseBackupDirectory(cancelDialog, { sender: contents, senderFrame: frame }, window, isAppUrl, origin), { canceled: true });
 });
 
-test('desktop preload exposes only the reviewed file picker, games, guest workspace and browser channels', async () => {
+test('desktop preload exposes reviewed channels and enables updates only in the packaged Windows app', async () => {
   const preload = await fs.readFile(path.join(root, 'desktop/preload.cjs'), 'utf8');
   const main = await fs.readFile(path.join(root, 'desktop/main.cjs'), 'utf8');
   const build = await fs.readFile(path.join(root, 'scripts/build-desktop.mjs'), 'utf8');
   const invoked = []; let exposed;
-  vm.runInNewContext(preload, { require(name) {
+  let update;
+  const context = { process: { argv: [] }, require(name) {
     assert.equal(name, 'electron');
     return {
-      contextBridge: { exposeInMainWorld(name, api) { assert.equal(name, 'hexigridDesktop'); exposed = api; } },
+      contextBridge: { exposeInMainWorld(name, api) {
+        if (name === 'hexigridAppUpdate') update = api;
+        else { assert.equal(name, 'hexigridDesktop'); exposed = api; }
+      } },
       ipcRenderer: { invoke: (...args) => { invoked.push(args); return Promise.resolve({ canceled: true }); } }
     };
-  } });
+  } };
+  vm.runInNewContext(preload, context);
+  assert.equal(update, undefined);
   assert.deepEqual(Object.keys(exposed).sort(), ['browserAction', 'browserBounds', 'chooseBackupDirectory', 'chooseProjectDirectory', 'chooseVmImage', 'games', 'openGuestWorkspace']);
   assert.deepEqual(await exposed.chooseBackupDirectory(), { canceled: true });
   assert.deepEqual(await exposed.chooseProjectDirectory(), { canceled: true });
@@ -180,6 +186,9 @@ test('desktop preload exposes only the reviewed file picker, games, guest worksp
   await exposed.openGuestWorkspace();
   assert.deepEqual(invoked, [['hexigrid:choose-backup-directory'], ['hexigrid:choose-project-directory'], ['hexigrid:choose-vm-image'],
     ['hexigrid:games', 'play', options], ['hexigrid:browser-bounds', null], ['hexigrid:browser-action', 'browser.tabs', {}], ['hexigrid:open-guest-workspace']]);
+  vm.runInNewContext(preload, { ...context, process: { argv: ['--hexigrid-app-update'] } });
+  await update('check');
+  assert.deepEqual(invoked.at(-1), ['hexigrid:app-update', 'check']);
   assert.match(main, /preload: path\.join\(__dirname, 'preload\.cjs'\)/);
   assert.match(main, /ipcMain\.handle\('hexigrid:choose-backup-directory'/);
   assert.match(main, /ipcMain\.handle\('hexigrid:choose-project-directory'/);

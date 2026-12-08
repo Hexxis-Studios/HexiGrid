@@ -42,9 +42,12 @@ test('a replacement invite stays bound to the existing profile and its current g
   assert.deepEqual(response.body.invite.requestedCapabilities, ['messages']);
   assert.equal(response.body.invite.selfManagementEnabled, true);
   assert.equal(new URL(response.body.invitationUrl).origin, 'https://qa.example.ts.net');
-  assert.match(response.body.agentPrompt, /Reply with the sign-in link and device name, then end your turn.*same Tailscale account as my PC/);
-  assert.match(response.body.agentPrompt, /Once you’re on my tailnet, check that you can reach my HexiGrid address\. Then use the same invitation below\./);
-  assert.match(response.body.agentPrompt, /Follow CONNECT\.md.*storage-check and pair/);
+  const prompt = response.body.agentPrompt;
+  assert.match(prompt, /Make one sign-in attempt.*daemon log \(AuthURL\).*joined, stop/);
+  assert.match(prompt, /tell me who must message you to wake you up.*have your owner reply here/);
+  assert.match(prompt, /Once reachable, use the same invitation below/);
+  assert.match(prompt, /Follow CONNECT\.md from https:\/\/qa\.example\.ts\.net\/agent-link\/skill.*storage-check and pair.*#secret=/);
+  assert.ok(prompt.endsWith(response.body.invitationUrl));
   assert.equal(f.receipts[0].agentId, f.target.id);
 });
 

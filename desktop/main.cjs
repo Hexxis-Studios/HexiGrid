@@ -8,6 +8,7 @@ const { linuxAutostartEnabled, setLinuxAutostart } = require('./autostart.cjs');
 const { createGameLibrary } = require('./entertainment-games.cjs');
 const { installEmbeddedBrowser } = require('./embedded-browser.cjs');
 const { createGuestWorkspace } = require('./guest-workspace.cjs');
+const { createAppUpdate } = require('./app-update.cjs');
 
 function resolveUserDataPath(explicit, environment = process.env) {
   const requested = explicit || environment.HEXIGRID_ELECTRON_USER_DATA_DIR;
@@ -76,6 +77,7 @@ async function startDesktop(options = {}) {
     app.setToastActivatorCLSID('eb1fdd5b-8f70-4b5a-b230-998a2dc19303');
   }
   const userDataPath = resolveUserDataPath(options.userData);
+  const canUpdate = app.isPackaged && process.platform === 'win32' && process.arch === 'x64';
   if (userDataPath) app.setPath('userData', userDataPath);
   if (!app.requestSingleInstanceLock()) { app.quit(); return null; }
   await app.whenReady();
@@ -148,6 +150,7 @@ async function startDesktop(options = {}) {
   window = new BrowserWindow({ title: BRAND.name, width: 1320, height: 900, minWidth: 780, minHeight: 560,
     show: false, backgroundColor: '#101618', icon: path.join(root, 'public/icon-512.png'),
     webPreferences: { partition, preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true,
+      additionalArguments: canUpdate ? ['--hexigrid-app-update'] : [],
       webSecurity: true, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' } });
   window.setMenuBarVisibility(false);
   const show = () => { window.show(); if (window.isMinimized()) window.restore(); window.focus(); };
@@ -205,6 +208,34 @@ async function startDesktop(options = {}) {
     return owner;
   }
   installEmbeddedBrowser({ window, root, origin: engine.origin, isTrusted, authorize });
+  if (canUpdate) {
+    const updateDirectory = path.join(app.getPath('userData'), 'app-update');
+    const update = createAppUpdate({ currentVersion: app.getVersion(), directory: updateDirectory,
+      launch: installer => {
+        app.once('quit', () => {
+          const child = require('node:child_process').spawn(installer, ['/S', '--updated', '--force-run'], {
+            detached: true, stdio: 'ignore', windowsHide: true
+          });
+          child.on('error', () => dialog.showErrorBox(BRAND.name, 'The update could not start. Reopen HexiGrid and try again.'));
+          child.unref();
+        });
+        app.quit();
+      }
+    });
+    if (process.argv.includes('--updated')) {
+      void fs.rm(path.join(updateDirectory, 'HexiGrid-Update.exe'), { force: true }).catch(() => {});
+    }
+    ipcMain.handle('hexigrid:app-update', async (event, action) => {
+      try {
+        const owner = await authorize(event, 'update HexiGrid');
+        return await update(action, async () => {
+          const current = await authorize(event, 'update HexiGrid');
+          // The updater may finish long after the original app window closed or locked.
+          if (current.sessionId && current.sessionId !== owner.sessionId) throw new Error('Check for updates again from the current session.');
+        });
+      } catch (error) { return { error: error.message }; }
+    });
+  }
   const gameLibrary = createGameLibrary({
     dataDirectory: app.getPath('userData'),
     chooseFile: async (event, options) => (await chooseLocalPath(dialog, event, window, isAppUrl, engine.origin, options, 'filePath')).filePath,

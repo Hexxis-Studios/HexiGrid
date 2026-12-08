@@ -24,8 +24,16 @@
 !macro customCheckAppRunning
   ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
     ; Test write access to this installation's image without modifying it.
+    StrCpy $1 0
+  hexigrid_check_app:
     System::Call 'kernel32::CreateFileW(w "$INSTDIR\${APP_EXECUTABLE_FILENAME}", i 0x40000000, i 7, p 0, i 3, i 0x80, p 0) p.r0'
     ${if} $0 == -1
+      ${if} ${isUpdated}
+      ${andIf} $1 < 20
+        IntOp $1 $1 + 1
+        Sleep 250
+        Goto hexigrid_check_app
+      ${endif}
       MessageBox MB_OK|MB_ICONEXCLAMATION "Setup cannot update or remove the selected HexiGrid installation. Quit that copy from the notification area and check write access to its installation folder, then try again." /SD IDOK
       SetErrorLevel 1
       Quit

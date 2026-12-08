@@ -59,3 +59,30 @@ test('tailnet adapter refuses to overwrite another Serve target', async () => {
   const link = new TailnetLink({ port: 4318, candidates: ['tailscale-test'], runner });
   await assert.rejects(() => link.start(), /different configuration/);
 });
+
+test('Windows service access denied is reported separately from sign-in', async () => {
+  const link = new TailnetLink({ port: 4318, candidates: ['tailscale-test'], runner: async (_command, args) => {
+    if (args[0] === 'version') return '1.106.4';
+    throw new Error('Access is denied');
+  } });
+  const status = await link.inspect();
+  assert.equal(status.statusUnavailable, true);
+  assert.match(status.error, /denied HexiGrid access/);
+  await assert.rejects(() => link.start(), /denied HexiGrid access/);
+});
+
+test('Serve status failures preserve the online state and block route changes', async () => {
+  let output = 'No serve config';
+  const link = new TailnetLink({ port: 4318, candidates: ['tailscale-test'], runner: async (_command, args) => {
+    if (args[0] === 'version') return '1.106.4';
+    if (args[0] === 'status') return '{"BackendState":"Running","Self":{"Online":true,"DNSName":"test.example.ts.net."}}';
+    assert.deepEqual(args, ['serve', 'status', '--json']);
+    return output;
+  } });
+  assert.equal((await link.inspect()).error, '');
+  output = 'Unexpected output';
+  const status = await link.inspect();
+  assert.equal(status.online, true);
+  assert.equal(status.statusUnavailable, true);
+  await assert.rejects(() => link.start(), /Serve\) status/);
+});

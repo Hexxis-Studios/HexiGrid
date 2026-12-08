@@ -570,18 +570,18 @@ function renderTailnetLink() {
   const status = document.querySelector('#tailnetLinkStatus');
   const toggle = document.querySelector('#tailnetLinkToggle');
   const copy = document.querySelector('#tailnetLinkCopy');
-  if (badge) { badge.textContent = tailnet.running ? 'PRIVATE HTTPS' : tailnet.available ? 'OFF' : 'UNAVAILABLE'; badge.classList.toggle('warn', !tailnet.running); }
+  if (badge) { badge.textContent = tailnet.running ? 'PRIVATE HTTPS' : tailnet.available && !tailnet.statusUnavailable ? 'OFF' : 'UNAVAILABLE'; badge.classList.toggle('warn', !tailnet.running); }
   if (status) status.textContent = tailnet.running ? `${tailnet.url} is available only inside this Tailscale tailnet.` : (tailnet.error || 'Open a private Tailscale route before inviting a remote agent.');
-  if (toggle) { toggle.textContent = tailnet.running ? 'Close private Tailnet link' : 'Open private Tailnet link'; toggle.disabled = !tailnet.available || tailnet.conflict; }
+  if (toggle) { toggle.textContent = tailnet.running ? 'Close private Tailnet link' : 'Open private Tailnet link'; toggle.disabled = !tailnet.online || !tailnet.url || tailnet.conflict || tailnet.statusUnavailable; }
   if (copy) copy.disabled = !tailnet.running || !tailnet.url;
   const setup = document.querySelector('#ilanderTailnetSetup');
   if (setup && !setup.hidden) {
     document.querySelector('#ilanderInstallTailscale').hidden = Boolean(tailnet.available);
     document.querySelector('#ilanderContinueSync').hidden = !tailnet.running;
-    if (status && !tailnet.running && !tailnet.conflict) {
+    if (status && !tailnet.running && !tailnet.conflict && !tailnet.statusUnavailable) {
       if (!tailnet.available) status.textContent = 'Install Tailscale, sign in, then choose Check Tailscale.';
       else if (!tailnet.online) status.textContent = 'Sign in to Tailscale on this computer, then choose Check Tailscale.';
-      else status.textContent = 'Choose Open private Tailnet link, then continue to pairing.';
+      else if (tailnet.url) status.textContent = 'Choose Open private Tailnet link, then continue to pairing.';
     }
   }
 }
@@ -1092,7 +1092,7 @@ async function inviteDesktopAgent(button, feedback) {
     if (!instructions) throw new Error('Connection instructions were not returned. Try again before sharing the invitation.');
     const copied = await copyPlainText(instructions).catch(() => false);
     feedback.textContent = copied ? 'Connection instructions copied. Give them to your agent. It pairs once and reuses its saved connection afterward.' : 'Copy the connection instructions from the dialog.';
-    await modalRequest({ title: 'Give this to your agent', message: '1. Paste the instructions in the agent’s private chat.\n2. If it sends a Tailscale sign-in link, open it using the Tailscale account on your HexiGrid host. If the device shows Needs approval in Tailscale Machines, approve the named device.\n3. Tell the agent to continue with this same invitation. Devices already on your Tailscale network can skip step 2. The saved connection works on later turns. This invitation expires in 24 hours.', accept: 'Done', fields: [{ label: 'Connection instructions', value: instructions, multiline: true, readonly: true, rows: 10 }] });
+    await modalRequest({ title: 'Give this to your agent', message: '1. Paste all the instructions into the agent’s private chat.\n2. If the agent sends a Tailscale sign-in link and device name, open the link using the Tailscale account on your HexiGrid PC. Approve the named device in Tailscale Machines if asked.\n3. Reply in the same chat and tell the agent to continue with the same invitation. If only its owner can wake it, have the owner send that reply.\nIf the agent can’t get a sign-in link and isn’t connected, use the error it reports before retrying. Devices already on your tailnet can skip approval. The invitation expires in 24 hours.', accept: 'Done', fields: [{ label: 'Connection instructions', value: instructions, multiline: true, readonly: true, rows: 10 }] });
   } catch (error) { feedback.textContent = error.message; }
   finally { desktopBridgeActionBusy = false; button.disabled = false; renderDesktopBridge(); }
 }

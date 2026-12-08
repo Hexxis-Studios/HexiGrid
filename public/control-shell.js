@@ -101,6 +101,34 @@ releasePanel.id = 'localReleaseRecovery';
 releasePanel.className = 'panel security-tools local-release-tools';
 releasePanel.setAttribute('aria-labelledby', 'localReleaseHeading');
 settingsGrid.append(releasePanel);
+if (window.hexigridAppUpdate) {
+  const section = document.querySelector('#settingsAppUpdate');
+  const check = document.querySelector('#checkAppUpdate');
+  const install = document.querySelector('#installAppUpdate');
+  const status = document.querySelector('#appUpdateStatus');
+  section.hidden = false;
+  document.querySelector('[data-settings-section="settingsAppUpdate"]').hidden = false;
+  async function updateApp(action) {
+    check.disabled = install.disabled = true;
+    status.hidden = false;
+    if (action === 'check') install.hidden = true;
+    status.textContent = action === 'check' ? 'Checking for updates…' : 'Downloading the update. HexiGrid will restart when it’s ready.';
+    try {
+      const result = await window.hexigridAppUpdate(action);
+      if (result.error) throw new Error(result.error);
+      if (result.installing) return;
+      install.hidden = !result.availableVersion;
+      status.textContent = result.availableVersion
+        ? `HexiGrid ${result.availableVersion} is available. You have ${result.currentVersion}.`
+        : `You’re up to date. HexiGrid ${result.currentVersion} is installed.`;
+    } catch (error) {
+      status.textContent = error.message || 'The update could not be completed. Try again.';
+    }
+    check.disabled = install.disabled = false;
+  }
+  check.addEventListener('click', () => void updateApp('check'));
+  install.addEventListener('click', () => void updateApp('install'));
+}
 const syncPanel = document.createElement('div');
 syncPanel.id = 'syncTools';
 syncPanel.className = 'panel security-tools';
