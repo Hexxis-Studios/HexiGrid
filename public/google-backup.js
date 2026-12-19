@@ -257,7 +257,7 @@ function renderGoogleSummary() {
       !enabled ? 'Off' : waiting ? `${waiting} pending` : lastWorkspaceSyncAt ? 'Synced' : 'On';
   }
   const summary = connected && enabled && waiting && !offline && !conflicting && !issue
-    ? `${waiting} saved ${waiting === 1 ? 'record is' : 'records are'} waiting for the matching agent profile. ${partialSyncDetail}HexiGrid will retry automatically.`
+    ? `${waiting} saved ${waiting === 1 ? 'record is' : 'records are'} waiting for the matching agent profile. ${partialSyncDetail}HexiGrid will retry automatically when the original profile returns. A new profile with the same name cannot receive these records.`
     : status;
   const message = connected && lastWorkspaceSyncAt
     ? `${summary} Last successful sync on this device: ${new Date(lastWorkspaceSyncAt).toLocaleString()}.` : summary;

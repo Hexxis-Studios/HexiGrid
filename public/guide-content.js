@@ -251,10 +251,10 @@
     ], [['Connection test fails', 'Check the key, internet connection, account access, and API address. A chat-app subscription often does not include API usage.'], ['A computer tool is missing', 'Sign in to the tool outside HexiGrid, return to Connections → Models & providers, choose the provider page, and open its computer tool, and choose Scan tools.']], 'Use Refresh models to update the models available through a connection.'),
 
     chatgpt: topic('Connect a ChatGPT account', 'Sign in to an account and use its available workspaces in HexiGrid.', '', 'link', 'Open Connections → Models & providers → ChatGPT / OpenAI and select Account sign-in.', [
-      ['Authorize in your browser', 'Choose Continue with ChatGPT and follow the provider’s prompts for the account and workspace you want to use. Return to HexiGrid when sign-in finishes.'],
+      ['Authorize in your browser', 'Choose Continue with ChatGPT and follow the provider’s prompts for the account and workspace you want to use. On Android, switch back to HexiGrid when the browser asks. Wait for the account to show Connected. A personal device keeps the sign-in in protected storage. On a shared device it lasts for the session.'],
       ['Check the saved connection', 'Review the accounts and workspaces shown on the provider page. Repeat Continue with ChatGPT for another account or workspace you want to connect.'],
       ['Plan and model access', 'Plan label names an account when ChatGPT does not report the plan. The authorized workspace supplies its models. To use a different account or workspace, choose Continue with ChatGPT and authorize it, then select one of its models on the agent profile. Choose Manage usage for that workspace’s allowance.'],
-      ['Reconnect or remove an account', 'Expand its row. Use Reconnect when it says Sign-in needed, and choose the same account and workspace in your browser. Use Remove connection to clear a saved row. Agent profiles and chats stay, and affected agents can be assigned another model.'],
+      ['Reconnect or remove an account', 'Expand its row. Choose Sign in again when it says Sign-in needed, or Reconnect if it is already connected. Choose the same account and workspace in your browser. Use Remove connection to clear a saved row. Agent profiles and chats stay, and affected agents can be assigned another model.'],
       ['Assign a HexiGrid profile', 'In Agents → Agent profiles, create or edit a profile. Choose the connected account and workspace, then a model it offers. Save the profile. You can assign that connection to more than one agent.']
     ], [['The workspace or model is missing', 'Check which account and workspace you approved. Refresh the saved connection, then reopen the profile’s picker.']], 'For API billing use OpenAI API key. For an installed terminal tool use Direct Codex CLI.'),
 
@@ -429,6 +429,7 @@
       ['Choose participants', 'Select one agent for a private chat or multiple agents for a group. You can change participants later.'],
       ['Give roles in plain language', 'Ask one agent to propose ideas, another to check facts and a third to summarize. When choosing between suggestions, name the agent and option. Choosing an option does not approve a tool action.'],
       ['Check how this chat works', 'Choose + → Chat mode for all agents in this chat. Use the menu beside + to choose when they ask for approval. Follow defaults lets each agent use its profile or workspace setting.'],
+      ['Attach a file or image', 'Open the chat and check Responders. Choose + beside the message box → Attach file or image. Pick the original, confirm the filename, then send. Remove a mistaken attachment before sending. A model must support images to see their contents.'],
       ['Send and wait', 'Later turns can read earlier replies in that chat. Use Cancel request under a waiting agent to cancel just that reply. Stop reply interrupts the group and cancels pending replies in this chat.'],
       ['Set a memory project', 'Open Conversation options → Memory project. Use the same name for related chats or leave it blank for general memory. This applies to future turns. Copied and moved messages retain their original project attribution.'],
       ['Resume after an interruption', 'If Chat offers Resume reply, you can continue without the uncertain reply or choose Retry uncertain agent, which may repeat the request.'],
@@ -451,7 +452,7 @@
       ['Does a chat mode affect other work?', 'Other chats, background tasks, actions you take yourself and independent profile sync do not use this chat’s mode.']
     ], 'Emergency stop remains available even in Full access.'),
 
-    tasks: topic('Autonomous tasks', 'Schedule work and turn it off when you want.', '7 minutes', 'tasks', 'Ask your agent in chat or use Work → Tasks. Saving a schedule turns it on. Each run follows the agent’s permissions.', [
+    tasks: topic('Autonomous tasks', 'Schedule work and turn it off when you want.', '7 minutes', 'tasks', 'On desktop, ask your agent in chat or use Work → Tasks. Keep HexiGrid running and the computer awake. Standalone mobile cannot run scheduled tasks. Saving a schedule turns it on. Each run follows the agent’s permissions.', [
       ['Set an assignment outcome', 'For an Agent assignment, use What counts as done to describe the deliverable and the evidence you expect. Both the assigned agent and the reviewer use it. Open Outcome & review on the task to see the submission and any requested changes.'],
       ['Create a narrow task', 'Open Work → Tasks, choose New task, and select Scheduled automation under Work type. Write one measurable outcome.'],
       ['Ask in chat', 'Try “Remind me tomorrow at 9 AM to call the office” or “Set a shared goal to finish the website.” Check the time the agent confirms. A goal tracks an outcome across the workspace. Ask separately to start ongoing work. Scheduled runs need HexiGrid open and can wait for quiet hours or approval.'],
@@ -475,6 +476,7 @@
 
     backup: topic('Backup, restore, and recovery', 'Keep an encrypted copy locally or in your own Google Drive.', '8 minutes', 'cloud', 'Backups are encrypted on your device before they leave it. Google sign-in does not turn backup on by itself.', [
       ['Sync a workspace between devices', 'Choose Continue with Google on the device with your work. Approve Drive access if prompted. Check Connections → Accounts & devices → Google Drive for a successful sync, then sign in with the same account on the other device. If you previously turned sync off, choose Enable workspace sync. Only manual backups need a backup password.'],
+      ['Why are some records pending?', 'If Drive says records are waiting for the matching agent profile, other records can still sync. HexiGrid keeps those records in Drive and retries when the original profile returns. A new profile with the same name cannot receive them. Keep the original profile and its data.'],
       ['Check sync status', 'If sync is paused, reconnect to the internet and use Retry workspace sync. If both devices edited a record, choose Review workspace changes. Keep both copies until you have checked them.'],
       ['Different Neural Map counts', 'Compare the same profile on both devices. Source coverage lists record types on each device. Check the account and last successful sync on each device in Connections → Google Drive. If a memory is missing everywhere, check whether the original agent sent it. Keep the original profile.'],
       ['Google storage full', 'Free space in the linked account and retry, or choose Connections → Google Drive → Change Google account on desktop. Keep your local passcode handy. Check sync succeeds before changing the phone. Old Drive backups stay in the old account. Cancel any prompt to discard unsynced changes.'],
@@ -514,7 +516,7 @@
       ["Keep your work together","When saving a revised artifact to a project, review which existing entry page the change will replace."]
     ], [["A project has no preview","Check that it has an index.html entry. Native project files can live in Workspace and use their own runtime."]], "Previews run in a sandbox."),
 
-    browser: topic("Use HexOS Browser", "Browse inside HexiGrid and help agents with their pages.", "", "browser", "Open Work → HexOS Browser in your local HexiGrid workspace. The browser works without starting HexOS.", [
+    browser: topic("Use HexOS Browser", "Browse inside HexiGrid and help agents with their pages.", "", "browser", "On a computer, open Work → HexOS Browser. The standalone phone app cannot host this browser. The browser works without starting HexOS.", [
       ["Open a site","Type an address or search term in the browser toolbar. Use the tab bar to switch between pages."],
       ["Set agent access","On desktop, go to Agents → Agent profiles → Edit profile → Permissions → Devices & system → Choose individually. Check “Read its HexOS Browser tabs and page text” and “Open, click in, and close its HexOS Browser tabs”. A tick means that permission is selected. To allow browsing, select both and choose Save permissions. Leave the whole Devices & system group unchecked unless you want all its other permissions too. Chat approvals still apply."],
       ["Follow an agent’s work","In Chat, choose Chat browser beside Conversation options. An agent can share its current tab in this panel for you to use. Show artifact returns to an open artifact."],
@@ -634,6 +636,29 @@
     const [file, alt, caption] = pictures[name];
     return { src: `/help/${file}.webp`, alt, caption };
   }
+  // Keep the same answers in Help search and the agent's product guidance.
+  const questions = [
+    [/\b(?:in[ -]?app|hexos|chat) browser\b|\bbrowser (?:permissions?|access|control)\b|\baccess (?:to )?(?:the )?browser\b/i, 'browser', 'Set agent access'],
+    [/\b(?:conversation learning|learn from conversations|automatic learning|manage (?:their |your |my )?(?:own )?memories)\b/i, 'memory', 'Can my agent remember things?'],
+    [/\b(?:records? (?:are )?(?:pending|waiting)|pending records?|matching agent profile)\b/i, 'backup', 'Why are some records pending?'],
+    [/\b(?:neural map|brain|records?|memories)\b.*\b(?:fewer|less|different|phone|mismatch)\b/i, 'backup', 'Different Neural Map counts'],
+    [/\b(?:google|drive)\b.*\b(?:storage full|out of storage|change owner|not the owner)\b/i, 'backup', 'Google storage full'],
+    [/\b(?:reconnect profile|missing days|sync records only|ilander.*switching|reconnect.*ilands)\b/i, 'ilands', 'Recover missing days after switching'],
+    [/\b(?:deep rest|continue independently)\b/i, 'ilands', 'Continue after Deep Rest'],
+    [/\b(?:chatgpt|openai)\b.*\b(?:sign[ -]?in|log[ -]?in|reconnect|authorization)\b/i, 'chatgpt', 'Authorize in your browser'],
+    [/\b(?:attach|send|upload)\b.{0,32}\b(?:files?|images?|attachments?)\b/i, 'rooms', 'Attach a file or image'],
+    [/\b(?:grok|xai)\b.*\b(?:imag\w+|video)\b/i, 'images', 'Use Grok Imagine'],
+    [/\b(?:image|video) (?:generator|provider|generation)\b/i, 'images', 'Open the image form']
+  ];
+  window.HexiGridGuideAnswer = query => {
+    const match = questions.find(([pattern]) => pattern.test(String(query || '').slice(0, 1024)));
+    if (!match) return;
+    const [, key, label] = match;
+    const topic = window.HEXIGRID_GUIDES[key];
+    const step = topic.steps.find(([title]) => title === label);
+    if (step) return { key, label, answer: step[1] };
+  };
+
   const topicPictures = {
     navigation: 'navigation', tailscale: 'tailscale', existingAgent: 'pairing', muse: 'pairing',
     voices: 'calls', speechSetup: 'calls', wakeWord: 'calls', callChat: 'calls',
@@ -648,7 +673,7 @@
     ['computerAccess', 4, 'device'], ['avatars', 1, 'avatars'],
     ['memory', 2, 'fact'], ['skills', 2, 'skillEditor'], ['sharedMemory', 1, 'sharing'],
     ['automaticBackups', 0, 'backup'], ['automaticBackups', 1, 'schedule'],
-    ['backup', 1, 'backupPhrase'], ['live', 6, 'avatars'], ['ilands', 1, 'pairing'],
+    ['backup', 6, 'backupPhrase'], ['live', 6, 'avatars'], ['ilands', 1, 'pairing'],
     ['games', 4, 'steam'], ['oneShotJobs', 0, 'job'], ['tasks', 1, 'task'], ['tools', 3, 'mcp'],
     ['connections', 0, 'chatgpt'], ['openai', 2, 'api'], ['ollama', 2, 'local'],
     ['agentInterface', 2, 'workbench'], ['codexChats', 1, 'codex']

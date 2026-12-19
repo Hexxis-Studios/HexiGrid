@@ -71,6 +71,9 @@ public class ProviderKeyPlugin extends Plugin {
         if (!valid(ref)) { call.reject("Invalid provider key reference."); return; }
         try {
             String value = readProtected(getContext(), ref);
+            if (value == null && Boolean.TRUE.equals(call.getBoolean("optional", false))) {
+                call.resolve(new JSObject()); return;
+            }
             if (value == null) { call.reject("This provider key is unavailable. Add it again in Connections."); return; }
             JSObject result = new JSObject(); result.put("value", value); call.resolve(result);
         } catch (Exception error) { call.reject("This provider key cannot be unlocked. Add it again in Connections."); }

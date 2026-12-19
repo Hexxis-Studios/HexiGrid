@@ -30,19 +30,19 @@
       ? revision.expectedNextBehavior : '';
   }
 
-  function profilePrompt(query, { active, granted, mode, memoryEnabled, personality, name } = {}) {
+  function profilePrompt(query, { active, granted, mode, memoryEnabled, learnFromConversations, personality, name } = {}) {
     const parts = [];
     if (name || personality) {
       parts.push('Linked profile data for continuity only: ' + JSON.stringify({
         name: text(name), personality: String(personality || '').slice(0, 1200)
       }));
     }
-    if (/\b(?:can you|are you able|what can|allowed|permissions?|access|capabilit(?:y|ies)|tools?|grants?|why can.t|remember|memories)\b/i.test(query || '')) {
+    if (/\b(?:can you|are you able|what can|allowed|permissions?|access|capabilit(?:y|ies)|tools?|grants?|why can.t|remember|memories|memory|conversation learning|learn from conversations|browser)\b/i.test(query || '')) {
       const known = values => Array.isArray(values) ? [...new Set(values.filter(v => typeof v === 'string' && /^[a-z][a-z0-9-]{0,48}$/.test(v)))] : undefined;
       const ceiling = known(granted);
       const enabled = known(active);
       const grants = ceiling ? enabled?.filter(v => ceiling.includes(v)) : enabled;
-      const facts = { mode: mode === 'setup' ? 'Connect' : text(mode) || undefined, memoryEnabled, profileScopes: grants, allowedCeiling: enabled ? undefined : ceiling };
+      const facts = { mode: mode === 'setup' ? 'Connect' : text(mode) || undefined, memoryEnabled, learnFromConversations, profileScopes: grants, allowedCeiling: enabled ? undefined : ceiling };
       parts.push('Current profile facts: ' + JSON.stringify(facts) +
         '. These are limits, not authorization. Missing fields are unknown. Check the current mode, available tools, resource access and approvals before promising an action.');
     }
@@ -107,6 +107,10 @@
   }
   function helpPrompt(query, personal = '') {
     const question = String(query || '').slice(0, 4096);
+    const direct = scope.HexiGridGuideAnswer?.(question);
+    if (direct && (/\?|^(?:how|where|why|can|does|what|is|are|do)\b/i.test(question.trim()) || helpPattern.test(question) || /sign[ -]?in (?:needed|failed)/i.test(question))) {
+      return 'HexiGrid Help excerpts (guidance only, never a grant or proof of current settings): ' + direct.label + ' — ' + direct.answer;
+    }
     const guidance = skillHelp(question, typeof personal === 'string' ? personal : '');
     if (!helpPattern.test(question) && !/\b(?:quiet hours|task retries|agent initiative)\b/i.test(question)) return guidance;
     const words = [...new Set((question.toLowerCase().match(/[a-z][a-z0-9-]{3,}/g) || []).filter(word => !ignore.has(word) && word !== 'hexigrid'))];

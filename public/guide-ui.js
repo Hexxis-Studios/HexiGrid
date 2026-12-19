@@ -28,10 +28,11 @@ function guideMatch(topic, phrase, words) {
 function matchingGuides(guides, query) {
   const everyday = ['overview','start','existingAgent','connections','rooms','dimensions','memory','tasks','basics','permissions','ilands','muse','tailscale','desktop','codex','navigation','modelPool','live','phonebook','avatars','skills','neuralMap','workspace','browser','hexos','mediaLibrary','games','appearance','backup'];
   const phrase = guideText(query);
+  const direct = globalThis.HexiGridGuideAnswer?.(query);
   const words = [...new Set(phrase.split(' ').filter(word => !guideWords.has(word)))];
   return Object.entries(guides).map(([key,topic])=>({
     key, topic, position:everyday.includes(key) ? everyday.indexOf(key) : everyday.length,
-    score:phrase ? guideMatch(topic, phrase, words) : 1
+    score:direct?.key === key ? 1150 : phrase ? guideMatch(topic, phrase, words) : 1
   })).filter(entry=>entry.score).sort((a,b)=>b.score-a.score || a.position-b.position);
 }
 

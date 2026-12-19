@@ -346,6 +346,7 @@ test('Android ChatGPT authorization keeps separate same-email workspaces and rec
   assert.equal(personal.chatGPTPlanAtSignIn, 'plus');
   assert.equal(business.chatGPTPlanAtSignIn, 'business');
   assert.equal(keys.size, 2);
+  for (const ref of keys.keys()) assert.match(ref, /^provider-chatgpt-[a-f0-9-]{36}$/, 'Android protected store requires the provider namespace');
   const model = `provider:${business.id}:listed-model`;
   const { agent } = await post('/api/agents', { name: 'Fixture agent', model });
   const { agent: secondAgent } = await post('/api/agents', { name: 'Second fixture agent', model });

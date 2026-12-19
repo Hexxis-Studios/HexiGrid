@@ -357,7 +357,13 @@ function cancelTaskEdit({ saved = false } = {}) {
 }
 
 
+function standaloneTaskView() {
+  return typeof isStandaloneBrowser === 'function' && isStandaloneBrowser();
+}
+const taskHostHelp = 'Create and run tasks in Work → Tasks on a computer running HexiGrid. Keep that computer awake for scheduled runs. This device can still use Chat independently.';
+
 function draftTaskFromGoal() {
+  if (standaloneTaskView()) return notify(taskHostHelp);
   if (taskFormSaving) return;
   if (editingTaskId) { document.querySelector('#taskFeedback').textContent = 'Save or cancel editing before drafting another task.'; return; }
   const goal = state.data?.settings?.activeGoal;
@@ -400,6 +406,7 @@ function draftTaskFromGoal() {
 }
 
 function draftTaskFromChat() {
+  if (standaloneTaskView()) return notify(taskHostHelp);
   const text = document.querySelector('#chatInput').value.trim();
   if (!text) { notify('Write the task instructions in the chat box first.'); return; }
   if (text.length > 12000) { notify('Shorten the task instructions to 12,000 characters or fewer.'); return; }
@@ -440,6 +447,7 @@ document.addEventListener('focusout', () => { if (pendingTaskViewRefresh) setTim
 document.addEventListener('visibilitychange', refreshTaskViewAfterSync);
 
 function checkTaskScheduleCapabilities(force = false) {
+  if (standaloneTaskView()) return Promise.resolve();
   if (taskChatDeliveryCheck) return taskChatDeliveryCheck;
   if (force || taskChatDeliveryAvailable === null) {
     taskScheduleCheckFailed = false;
@@ -465,6 +473,25 @@ function savedTaskPhrases(value) {
 }
 
 function renderTasks() {
+  const workbench = document.querySelector('#view-tasks .task-workbench');
+  if (workbench) {
+    const standalone = standaloneTaskView();
+    const intro = document.querySelector('#view-tasks .page-intro');
+    workbench.hidden = standalone;
+    workbench.classList.toggle('hidden', standalone);
+    intro.querySelector('.status-badge').textContent = standalone ? 'DESKTOP' : 'TASK WORKBOARD';
+    intro.querySelector('[data-control-action="emergency-stop"]').classList.toggle('hidden', standalone);
+    let notice = document.querySelector('#taskHostHelp');
+    if (standalone && !notice) {
+      notice = document.createElement('p');
+      notice.id = 'taskHostHelp';
+      notice.className = 'panel';
+      notice.textContent = taskHostHelp;
+      intro.after(notice);
+    }
+    if (notice) notice.hidden = !standalone;
+    if (standalone) return;
+  }
   const quiet = document.querySelector('#taskQuietHours');
   if (quiet?.dataset && state.data?.settings) {
     const hours = state.data.settings.subagents?.quietHours;

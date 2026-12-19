@@ -67,12 +67,19 @@ export function setChatApprovalPolicy(room, approval, expectedApproval, fallback
   else delete room.approvalPolicy;
 }
 
-export function chatWorkModePrompt(room, fallback, { link, replyOnly = false, ownerMessageId } = {}) {
+export function chatWorkModePrompt(room, fallback, { link, replyOnly = false, ownerMessageId, onDevice = false } = {}) {
   // A first autonomous check-in has no saved room until the agent chooses to speak.
   if (!room) return 'No chat is open yet. No chat-specific tools or approvals apply.';
   const mode = WORK_MODES[chatWorkMode(room)];
   const approval = APPROVAL_PROFILES[chatApprovalPolicy(room, fallback)];
   const owner = room.messages?.findLast(row => row.role === 'user' && (!ownerMessageId || row.id === ownerMessageId));
+  if (onDevice && replyOnly) {
+    return [
+      `Chat mode: ${mode.label}. ${mode.description} Approval: ${approval.label}. Time: ${new Date().toString()}.`,
+      'Reply only. No workbench actions. Explain steps, never claim action or permission. To request a mode change, end with [[work-mode:MODE]] and wait for confirmation. Modes do not grant access.',
+      exactReplyRequested(owner?.content) ? 'Return exactly the requested answer, no commentary or reactions.' : chatReactionPrompt
+    ].join(' ');
+  }
   const canRequest = (capability, grant) => !replyOnly && mode.capabilities.includes(capability) &&
     (!link || link.capabilities?.includes(grant));
   const guidance = [

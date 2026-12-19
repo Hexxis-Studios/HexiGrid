@@ -4079,7 +4079,7 @@ async function prepareLinkedRoomContext(room, connection, event) {
       globalThis.HexiGridAgentRuntimeContext.runtimePrompt({ external: true, service: connection.identity?.framework }),
       globalThis.HexiGridAgentRuntimeContext.profilePrompt(parent.role === 'user' ? parent.content : intent.query, {
         mode: chatWorkMode(room), active: connection.capabilities, granted: connection.ownerGrantedCapabilities,
-        ...(canReadProfile ? { name: agent.name, personality: agent.personality, memoryEnabled: agent.useMemories !== false } : {})
+        ...(canReadProfile ? { name: agent.name, personality: agent.personality, memoryEnabled: agent.useMemories !== false, learnFromConversations: agent.learnFromConversations } : {})
       }),
       globalThis.HexiGridAgentRuntimeContext.helpPrompt(intent.query, skills),
       rules,
@@ -4300,7 +4300,7 @@ async function localProfileReplyInner(agent, transcript, { autonomous = false, a
       mode: memoryRoom ? chatWorkMode(memoryRoom) : undefined,
       active: signedMemorySource ? linkConnection?.capabilities : agent.activeCapabilities,
       granted: signedMemorySource ? linkConnection?.ownerGrantedCapabilities : agent.grantedCapabilities,
-      memoryEnabled: agent.useMemories !== false
+      memoryEnabled: agent.useMemories !== false, learnFromConversations: agent.learnFromConversations
     }),
     runtimeContext.helpPrompt(resumeRequest ? relevanceQuery : memoryQuery || (source === 'task' ? relevanceQuery : ''), skillPrompt),
     workspaceActionInstructions ? `Your HexiGrid profile ID is ${JSON.stringify(agent.id)}. Use this ID when an action calls for your own profile.\n${workspaceActionInstructions}` : '',

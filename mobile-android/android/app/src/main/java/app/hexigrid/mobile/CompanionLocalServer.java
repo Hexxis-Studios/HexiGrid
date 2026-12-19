@@ -77,8 +77,11 @@ final class CompanionLocalServer implements Closeable {
             String path = request[1]; String pathname = path.split("\\?", 2)[0];
             if (oauthCallback != null) {
                 boolean accepted = request[0].equals("GET") && oauthCallback.accept(path);
-                String reply = accepted ? "Return to HexiGrid to finish signing in." : "This sign-in callback is unavailable.";
-                write(out, accepted ? 200 : 404, "text/plain", reply.getBytes(StandardCharsets.UTF_8));
+                String reply = accepted ? "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>HexiGrid</title>"
+                    + "<main style='font:1.1rem/1.5 system-ui;margin:2rem auto;max-width:30rem;padding:1rem'><h1>Return to HexiGrid</h1>"
+                    + "Switch back to the HexiGrid app to finish signing in. Wait for the account to show Connected.</main>"
+                    : "This sign-in callback is unavailable.";
+                write(out, accepted ? 200 : 404, accepted ? "text/html" : "text/plain", reply.getBytes(StandardCharsets.UTF_8));
                 return;
             }
             String asset = ASSETS.get(pathname);

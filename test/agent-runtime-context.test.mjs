@@ -47,3 +47,16 @@ test('product help reuses the installed guide and stays out of ordinary greeting
   assert.match(prompt, /authorized workspace supplies its models/);
   assert.ok(prompt.length < 2100);
 });
+
+test('common support questions use the controls shown in the relevant guide', () => {
+  for (const [question, answer] of [
+    ['Conversation learning? Is that in your permissions?', /Memory & learning/i],
+    ['How do I know if they have access to the in app browser? Where is that located?', /Choose individually/i],
+    ['Why are three records pending?', /original profile/i],
+    ['How do I get my iLander back after switching models?', /sync records only/i],
+    ['Can I send a file or image?', /Attach file or image/i],
+    ['ChatGPT sign in needed on my phone', /Android/i],
+    ['How do I add an image/video generator tool?', /Image generator/i],
+    ['Can you manage your own memories?', /Learn from conversations/i],
+  ]) assert.match(helpPrompt(question), answer, question);
+});

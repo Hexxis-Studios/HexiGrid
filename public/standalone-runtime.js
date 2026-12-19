@@ -526,7 +526,7 @@
     chatGPTSessionStores ||= chatGPTModule().then(({ createChatGPTSessions }) => ({
       temporary: createChatGPTSessions({ read: id => temporaryChatGPTCredentials.get(id),
         write: (id, value) => temporaryChatGPTCredentials.set(id, value), remove: id => temporaryChatGPTCredentials.delete(id), fetcher: chatGPTFetch }),
-      protected: createChatGPTSessions({ read: id => window.HexiGridAndroidProviderKeys.get(id),
+      protected: createChatGPTSessions({ read: id => window.HexiGridAndroidProviderKeys.get(id, { optional: true }),
         write: (id, value) => window.HexiGridAndroidProviderKeys.put(id, value), remove: id => window.HexiGridAndroidProviderKeys.remove(id), fetcher: chatGPTFetch })
     }));
     return (await chatGPTSessionStores)[temporaryGoogleWorkspace ? 'temporary' : 'protected'];
@@ -562,7 +562,7 @@
         signin: createSignIn(chatGPTFetch, id => requireUnlocked().providers.find(provider => provider.id === id)?.modelIds), clientId,
         temporary: createSessions({ read: id => temporary.get(id), write: (id, value) => temporary.set(id, value),
           remove: id => temporary.delete(id), fetcher: chatGPTFetch }),
-        protected: createSessions({ read: id => window.HexiGridAndroidProviderKeys.get(id), write: (id, value) => window.HexiGridAndroidProviderKeys.put(id, value),
+        protected: createSessions({ read: id => window.HexiGridAndroidProviderKeys.get(id, { optional: true }), write: (id, value) => window.HexiGridAndroidProviderKeys.put(id, value),
           remove: id => window.HexiGridAndroidProviderKeys.remove(id), fetcher: chatGPTFetch })
       })));
     }
@@ -1587,7 +1587,7 @@
         if (chatGPTUpdates.has(connection.id)) failure(409, 'Wait for the account update, then sign in again.');
         updatingId = connection.id;
         chatGPTUpdates.add(updatingId);
-        const credentialRef = previousCredentialRef || `chatgpt-${crypto.randomUUID()}`;
+        const credentialRef = previousCredentialRef || `provider-chatgpt-${crypto.randomUUID()}`;
         let provider;
         await sessions.authorize(credentialRef, session, () =>
           vault().writeProjection(current => {
