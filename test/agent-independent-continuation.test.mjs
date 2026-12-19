@@ -115,6 +115,8 @@ test('encrypted continuation after revoke or purge preserves identity, records, 
       queueAgentLinkEvent(link, { type: 'message', text: 'Previous Link history' });
       revokeAgentLink(link);
       if (purge) state.agentLinks = [];
+      if (purge) agent.learnFromConversations = false;
+      else delete agent.learnFromConversations;
       pair(PROFILE_RETURN_PURPOSE);
       const approval = { disconnected: true, reviewedProfileAt: agent.updatedAt, model: body.model, approved: true, acceptPartialSync: true };
       const check = () => reviewedProfileLink(state, agent, approval);
@@ -133,6 +135,7 @@ test('encrypted continuation after revoke or purge preserves identity, records, 
       assert.equal(await saveIndependentContinuation(request), null);
       assert.equal(agent.id, original.agents[0].id);
       assert.equal(agent.transport, 'local-opencode');
+      assert.equal(agent.learnFromConversations, !purge, 'default on unless explicitly off');
       assert.equal(agent.model, body.model);
       assert.equal(agent.bindings.cognition.model, body.model);
       assert.equal(agent.personality, original.agents[0].personality);

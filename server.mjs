@@ -920,7 +920,7 @@ async function loadState() {
     });
     normalizedAgent.useMemories = agent.useMemories !== false;
     normalizedAgent.learnFromConversations = typeof agent.learnFromConversations === 'boolean'
-      ? agent.learnFromConversations : normalizedAgent.transport === 'local-opencode';
+      ? agent.learnFromConversations : ['local-opencode', 'agent-link', 'ilands-link'].includes(normalizedAgent.transport);
     normalizedAgent.memoryLearningModel = isSafeMemoryLearningModelId(agent.memoryLearningModel)
       ? agent.memoryLearningModel : '';
     normalizedAgent.continuityLineage = normalizeContinuityLineage(agent.continuityLineage, { agentId: agent.id, now: agent.createdAt || now() });
@@ -1476,7 +1476,7 @@ function publicAgent(agent) {
   safe.memoryLearningModel = isSafeMemoryLearningModelId(agent.memoryLearningModel) ? agent.memoryLearningModel : '';
   safe.portraitAvatar = publicPortrait(agent, state.media);
   safe.learnFromConversations = typeof agent.learnFromConversations === 'boolean'
-    ? agent.learnFromConversations : agent.transport === 'local-opencode';
+    ? agent.learnFromConversations : ['local-opencode', 'agent-link', 'ilands-link'].includes(agent.transport);
   safe.grantedCapabilities = primaryLink
     ? [...new Set(Array.isArray(agent.grantedCapabilities) ? agent.grantedCapabilities.filter(value => AGENT_LINK_CAPABILITIES.includes(value)) :
       primaryLink.ownerGrantedCapabilities || primaryLink.grantedCapabilities || primaryLink.capabilities || [])]

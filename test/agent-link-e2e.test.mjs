@@ -261,6 +261,8 @@ test('fresh iLands invitations keep separate native IDs independent through setu
       capabilities, identity: { name: 'QA Link onboarding by Codex', framework: 'ilands', externalId }
     }, undefined, '');
     assert.equal(paired.response.status, 201, paired.body.code);
+    assert.equal(paired.body.agent.learnFromConversations, true);
+    assert.equal(paired.body.agent.useMemories, true);
     links.push({ ...paired.body, externalId });
   }
   assert.notEqual(links[0].connection.id, links[1].connection.id);

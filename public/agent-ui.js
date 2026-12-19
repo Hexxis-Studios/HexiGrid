@@ -109,7 +109,7 @@ function agentRosterConnectionState(item) {
 
 function agentLearningPreference(item) {
   return item?.learnFromConversations === true ||
-    (item?.learnFromConversations === undefined && item?.transport === 'local-opencode');
+    (item?.learnFromConversations === undefined && ['local-opencode', 'agent-link', 'ilands-link'].includes(item?.transport));
 }
 
 function agentLearningPatch(transport, enabled) {
@@ -601,7 +601,7 @@ function syncAgentLearningControl() {
     ? 'Required for paired Link learning. Choose a local model; retained conversation text stays on this computer.'
     : 'Optional. Choose a local model for learning even when the conversation uses another model. Retained conversation text stays on this computer.';
   if (!localProfile) control.checked = false;
-  else if (!state.editingAgentId && control.dataset.userChanged !== 'true') control.checked = !pairedProfile;
+  else if (!state.editingAgentId && control.dataset.userChanged !== 'true') control.checked = true;
   else if (!wasLocalProfile && control.dataset.localChoice !== undefined) control.checked = control.dataset.localChoice === 'true';
   help.textContent = pairedProfile
     ? 'Learns only from completed room conversations retained in HexiGrid, using your chosen local model and this Link’s current memory read/write permissions and selected memory scope. Private chats in provider apps are never imported. Turn this off to stop new learning; saved memories remain.'
@@ -898,7 +898,7 @@ function openAgentModal(agentId = null, options = {}) {
     ? toolBindings.map(([name, enabled]) => `<li><code>${escapeHtml(name)}</code><span class="status-badge ${enabled === true ? '' : 'warn'}">${enabled === true ? 'Enabled' : enabled === false ? 'Disabled' : 'Recorded'}</span></li>`).join('')
     : '<li class="agent-tool-binding-empty">No tool bindings are recorded on this profile.</li>';
   const initiallyLocal = $('#transport').value === 'local-opencode';
-  const savedLearningPreference = item ? agentLearningPreference(item) : initiallyLocal;
+  const savedLearningPreference = item ? agentLearningPreference({ ...item, transport: $("#transport").value }) : initiallyLocal;
   learningControl.dataset.localProfile = String(initiallyLocal);
   learningControl.dataset.localChoice = String(savedLearningPreference);
   $("#transport").disabled = paired;

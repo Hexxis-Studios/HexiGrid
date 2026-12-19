@@ -220,7 +220,7 @@ test('editing a paired profile preserves its Link source, including recovery fro
   assert.equal($('#agentLocalModelField').hidden, true);
   assert.equal($('#agentProviderModelNote').hidden, false);
   assert.equal($('#agentLearnFromConversations').disabled, false);
-  assert.equal($('#agentLearnFromConversations').checked, false, 'paired profiles default to no automatic learning');
+  assert.equal($('#agentLearnFromConversations').checked, true, 'a paired profile with no preference defaults on');
   assert.equal($('#agentLearningModel').disabled, false);
   const access = $('#agentApprovalPolicy');
   assert.equal(access.disabled, false, 'paired agents can choose access independently of their response model');
