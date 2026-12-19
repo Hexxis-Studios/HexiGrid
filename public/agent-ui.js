@@ -1,9 +1,9 @@
 /* Agent roster, profile editor, pictures, duplication, and removal. */
 const CODEX_REASONING_EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-function usesPairedAgentModel(item) {
-  return Boolean(item && (['ilands-link', 'agent-link'].includes(item.transport) || (state.data.agentLinks || []).some(link =>
+function usesPairedAgentModel(item, transport = item?.transport) {
+  return Boolean(item && (['ilands-link', 'agent-link'].includes(transport) || (state.data.agentLinks || []).some(link =>
     link.agentId === item.id && link.purpose !== 'profile-return' && (link.authorizationStatus || link.status) === 'connected' &&
-    link.capabilities?.includes('messages'))));
+    (!Array.isArray(link.capabilities) || link.capabilities.includes('messages')))));
 }
 
 function savedAgentProvider(modelId) {
@@ -499,7 +499,7 @@ function updateAgentConnectionSummary({ draftModel = '' } = {}) {
   const item = state.editingAgentId ? agent(state.editingAgentId) : null;
   const link = item && agentRosterLink(item);
   $('#agentAccessShortcut').hidden = !link;
-  const providerManaged = ['ilands-link', 'agent-link'].includes($('#transport').value) || usesPairedAgentModel(item);
+  const providerManaged = usesPairedAgentModel(item, $('#transport').value);
   if (!providerManaged && item?.transport === 'local-opencode' && isHostBrowser() &&
       state.data.agentLinks?.some(entry => entry.agentId === item.id && entry.purpose !== 'profile-return' &&
         !entry.pairingSyncPending && (entry.authorizationStatus || entry.status) === 'revoked' &&

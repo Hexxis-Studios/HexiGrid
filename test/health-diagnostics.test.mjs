@@ -11,6 +11,20 @@ import { linkedWorkbenchAuthority } from '../lib/linked-workbench-authority.mjs'
 import { isLinkedRoomAgent } from '../lib/linked-room-chat-core.mjs';
 import { directModelQuota } from '../lib/model-quota.mjs';
 
+test('learning off describes the profile separately from saved memory and workspace pause', () => {
+  const input = scope();
+  const actor = input.state.agents[0];
+  actor.learnFromConversations = false;
+  const check = area(healthDiagnostics({ ...input, actor }), 'memory');
+  assert.equal(check.status, 'idle');
+  assert.match(check.detail, /this agent.*Saved memories remain/);
+  assert.match(check.nextStep, /Memory & learning/);
+  assert.match(area(healthDiagnostics(input), 'memory').detail, /No agent has/);
+  actor.learnFromConversations = true;
+  input.state.memoryLearningPaused = true;
+  assert.match(area(healthDiagnostics(input), 'memory').detail, /paused/);
+});
+
 function scope() {
   const state = {
     settings: {}, agents: [{ id: 'private-actor', transport: 'agent-link', learnFromConversations: true }],
