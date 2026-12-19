@@ -339,7 +339,8 @@ test('temporary Google sign-in stays open when the workspace fails to load and r
     currentAuthStatus: {}, pendingGoogleWorkspace: null, pendingGoogleWorkspaceAttempt: undefined,
     signOutPreference: 'signed-out', temporaryGooglePreference: 'temporary',
     isStandaloneBrowser: () => true, signedOutHere: () => false,
-    document: { querySelector: key => key === '#authFeedback' ? feedback : gate, getElementById: () => remember },
+    document: { querySelector: key => key === '#authFeedback' ? feedback : gate,
+      getElementById: id => id === 'authShared' ? { checked: true } : id === 'authKeepLocal' ? remember : null },
     window, showAuthGate() {}, maybeShowOnboarding: () => calls.push('onboarding'),
     api: async (route, request) => {
       calls.push(route);
