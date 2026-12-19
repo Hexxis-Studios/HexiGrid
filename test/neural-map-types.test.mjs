@@ -26,7 +26,7 @@ test('map search is bounded and cannot select another agent, lineage or revision
   for (const tool of ['neural-map.search', 'memory.search']) {
     const target = input => workbenchTarget({ tool, input });
     const spec = target({ query:'garden', limit:25 });
-    assert.equal(spec.capability, 'read_local');
+    assert.equal(spec.capability, 'read_own_memory');
     assert.equal(spec.grant, 'memory-read');
     assert.equal(spec.risk, 'medium');
     for (const query of [null, ' ', 7, 'a'.repeat(161)]) assert.throws(() => target({ query }), /query/);

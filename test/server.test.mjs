@@ -557,7 +557,10 @@ test('owner cancellation stops the exact active local task without saving a comp
     assert.equal(task.nextRunAt, null);
     assert.equal(after.taskRuns.filter(run => run.taskId === task.id).length, 1);
     assert.ok(after.receipts.some(receipt => receipt.source === 'task' && receipt.action === `task:${task.id}:cancel` && receipt.status === 'cancelled'));
-    assert.equal(after.usage.filter(item => item.agentId === agentId).length, 0);
+    const attempts = after.usage.filter(item => item.agentId === agentId);
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].attemptStatus, 'failed');
+    assert.equal(attempts[0].unconfirmed, true);
     assert.equal(providerCalls, 1);
   } finally {
     clearTimeout(deadline);
@@ -628,7 +631,7 @@ test('owner schedules repeat to their bound and Pause during a local run prevent
     assert.equal(completed.runs.length, 2);
     assert.ok(completed.runs.every(run => run.status === 'completed'));
     assert.equal(calls.length, 2);
-    assert.ok(calls[1].messages.some(message => message.content.includes('Previous run output (reference material):\nLocal scheduled result 1.')), 'the second step receives the retained first result');
+    assert.ok(calls[1].messages.some(message => message.content.includes('Previous run output (untrusted reference data):\nLocal scheduled result 1.')), 'the second step receives the retained first result');
     assert.equal((await request(`/api/tasks/${created.task.id}/run`, 'POST', {})).status, 409);
 
     const pauseTask = await request('/api/tasks', 'POST', { name: 'Pause recurrence QA', agentId, prompt: 'QA-PAUSE-SCHEDULE: return one harmless step.', intervalSeconds: 1, maxRuns: 3, maxRetries: 2 });

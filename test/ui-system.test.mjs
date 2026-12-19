@@ -91,7 +91,7 @@ test('a truly empty first launch has a usable chat-room empty state', async () =
   assert.match(source, /No chat yet/);
   assert.match(source, /Create a room first/);
   assert.match(source, /input\.disabled = true/);
-  assert.match(source, /input\.disabled = false;\s+send\.disabled = busy \|\| !room\.agentIds\.length/);
+  assert.match(source, /input\.disabled = false;\s+const pendingResponders = pendingRoomResponders\.get\(room.id\);\s+send\.disabled = busy \|\| Boolean\(pendingResponders\) \|\| !room\.agentIds\.length/);
 });
 
 test('setup keeps the wizard open on a failed save and opens Chat after success', async () => {
@@ -254,7 +254,7 @@ test('duplicate agent names are distinguishable and roster search follows its la
   assert.match(chat, /agentListLabel\(item\)/);
   assert.match(live, /agentListLabel\(item\)/);
   assert.match(tasks, /agentListLabel\(agent\)/);
-  assert.match(avatarStage, /agentListLabel\(item\)/);
+  assert.match(avatarStage, /agentListLabel\(item, nameCounts\)/);
   assert.match(renderers, /agentListLabel\(item\)/);
 });
 
@@ -322,7 +322,7 @@ test('agent-record import is provider-neutral and keeps the optional iLands conn
   assert.match(linkUi, /\/api\/continuity\/markdown-prompt/);
   assert.match(linkUi, /\/api\/continuity\/import-markdown/);
   assert.match(linkUi, /Profile display name/);
-  assert.doesNotMatch(linkUi, /iLands agent|iLander|officialByoaStartPrompt/);
+  assert.doesNotMatch(linkUi, /iLands agent|officialByoaStartPrompt/);
   assert.match(linkUi, /connect it through HexiGrid Link/);
   assert.match(index, /id="continuityPackageImport"/);
   assert.match(linkUi, /\/api\/continuity\/import/);

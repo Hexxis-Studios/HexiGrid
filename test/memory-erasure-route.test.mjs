@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { acceptAgentLinkInvite, createAgentLinkInvite, signatureFor } from '../lib/agent-link.mjs';
+import { updateAgentLinkCapabilities, acceptAgentLinkInvite, createAgentLinkInvite, signatureFor } from '../lib/agent-link.mjs';
 import { handleAgentLinkRequest } from '../lib/agent-link-routes.mjs';
 import { memoryWriteBudgetLimits } from '../lib/memory-write-budget.mjs';
 
@@ -15,6 +15,7 @@ async function request({ denied = null, mutate = null, missing = false, ownerPro
   const paired = acceptAgentLinkInvite(state, { inviteId: invitation.invite.id, secret, capabilities: ['memory-write'] });
   const connection = state.agentLinks.find(item => item.id === paired.connection.id);
   Object.assign(connection, { agentId: 'qa', capabilities: [...(ownerProcess ? ['owner-process'] : []), ...(memoryWrite ? ['memory-write'] : [])] });
+  updateAgentLinkCapabilities(connection, connection.capabilities, { activate: true });
   state.settings.desktopBridge = { enabled: true, ownerApproved: true, agentControlActive: !stopped,
     linkId: wrongSession ? 'link-another-agent' : connection.id };
   const agent = { id: 'qa', continuityLineage: { id: `lineage-${crypto.randomUUID()}`, activityState: 'active', activeAgentId: 'qa' } };

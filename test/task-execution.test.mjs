@@ -412,7 +412,7 @@ test('task retry and model fallback both stop on partial CLI work, including on 
     vm.runInNewContext(
       source.slice(source.indexOf('function isSafeMemoryLearningModelId('), source.indexOf('async function askModel(')) +
       source.slice(source.indexOf('async function localProfileReply('), source.indexOf('async function quarantineOwnerMemoryWrite(')) +
-      source.slice(source.indexOf('async function respondForAgent('), source.indexOf('const activeTaskRuns =')), qa.context);
+      source.slice(source.indexOf('function isDirectCloudRoute('), source.indexOf('const activeTaskRuns =')), qa.context);
     const result = await qa.run();
     assert.deepEqual(calls, partial === 'primary' ? ['primary'] : ['primary', 'backup']);
     assert.equal(result.retryScheduled, !partial);

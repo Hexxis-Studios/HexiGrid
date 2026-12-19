@@ -52,7 +52,7 @@ test('real encrypted snapshots recur after a persisted restart and never run ear
     let tick;
     const store = new EncryptedStateStore(stateFile, vault);
     const context = vm.createContext({
-      Date: SchedulerDate, state, normalizeBackupSchedule, advanceScheduleAfterRun, beginBackupOperation,
+      runtimeIdentity: null, Date: SchedulerDate, state, normalizeBackupSchedule, advanceScheduleAfterRun, beginBackupOperation,
       credentialVault: vault, DEFAULT_BACKUP_DIR: directory, encryptBackup,
       verifyWholeAppManifest, writeEncryptedSnapshot,
       backupPayload: async () => {

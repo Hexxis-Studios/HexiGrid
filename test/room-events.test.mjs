@@ -6,7 +6,7 @@ import {currentNeuralMapTypes} from '../lib/neural-map-types.mjs';
 import vm from 'node:vm';
 import {readFile} from 'node:fs/promises';
 
-const roomEventCode = source => 'const isHostBrowser = () => false; let roomEventStream = null, standaloneRoomEventsStarted = false, roomRefreshPending = false, roomRefreshRunning = false, roomSnapshotToCheck = null;'+source.slice(source.indexOf('function startRoomEvents()'),source.indexOf('function isCallTranscriptRoom('));
+const roomEventCode = source => 'const pendingRoomResponders = new Map(), isHostBrowser = () => false; let roomEventStream = null, standaloneRoomEventsStarted = false, roomRefreshPending = false, roomRefreshRunning = false, roomSnapshotToCheck = null;'+source.slice(source.indexOf('function startRoomEvents()'),source.indexOf('function isCallTranscriptRoom('));
 
 test('chat activity keeps an older assignment visible when it receives a new update', async () => {
   const source = await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8');

@@ -33,7 +33,7 @@ test('missing, archived, and changed-membership rooms never receive a result', (
 
 test('agent-created destinations require the same agent and current conversation access', async () => {
   const source=await readFile(new URL('../server.mjs',import.meta.url),'utf8');
-  const block=source.slice(source.indexOf('function agentMaySetTaskChat('),source.indexOf('const workspaceWorkbench ='));
+  const block=source.slice(source.indexOf('function agentMaySetTaskChat('),source.indexOf('function currentHealthDiagnostics('));
   const actor={id:'agent'}, link={id:'link',agentId:'agent',status:'connected',capabilities:['messages']};
   let permitted=true, authorizations=0;
   const context=vm.createContext({state:{agentLinks:[link]},connectorPolicy:()=>permitted?null:{denied:true}});

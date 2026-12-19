@@ -55,7 +55,7 @@ test('responder selection preserves existing order and appends newly selected ag
   const source=await readFile(new URL('../public/chat-ui.js',import.meta.url),'utf8');
   const document={addEventListener(){},querySelector(){return null;}};
   const room={id:'qa',agentIds:['external'],messages:[]};let saved;
-  const context=vm.createContext({document,window:{addEventListener(){}},activeRoom:()=>room,$$:()=>[{dataset:{agentToggle:'local'}},{dataset:{agentToggle:'external'}}],notify(){},api:async(_url,options)=>{saved=JSON.parse(options.body);return {room:{...room,agentIds:saved.agentIds}};}});
+  const context=vm.createContext({document,state:{data:{rooms:[room]}},window:{addEventListener(){}},activeRoom:()=>room,$$:()=>[{dataset:{agentToggle:'local'}},{dataset:{agentToggle:'external'}}],notify(){},api:async(_url,options)=>{saved=JSON.parse(options.body);return {room:{...room,agentIds:saved.agentIds}};}});
   vm.runInContext(source,context);vm.runInContext('renderRooms=()=>{};',context);await context.updateRoomAgents();
   assert.deepEqual(saved.agentIds,['external','local']);
 });

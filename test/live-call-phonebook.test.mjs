@@ -140,7 +140,7 @@ test('Calls starts online paired agents and keeps heartbeat and access restricti
   pairedLink.authorizationStatus = 'connected';
   state.data.agents[0].name = state.data.agents[1].name;
   window.HexiGridLiveCall.renderCallDirectory();
-  assert.match(list.innerHTML, /data-call-start="link-aster"\s+aria-label="Call Another agent · renity"/);
+  assert.match(list.innerHTML, /data-call-start="link-aster"\s+aria-label="Call Another agent · -aster"/);
   assert.match(list.innerHTML, /Open Another agent · -other profile/);
 
   const linkSnapshot = JSON.stringify(state.data.agentLinks);

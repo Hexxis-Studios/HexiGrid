@@ -37,5 +37,5 @@ test('MCP task history is bounded, refreshable, and sanitizes public statuses', 
   const refreshed = updateMcpTaskHistory(normalized, { ...normalized.at(-1), status: 'input_required' }, { timestamp: '2026-11-15T12:02:00.000Z' });
   assert.equal(refreshed.length, 500);
   assert.equal(refreshed.at(-1).status, 'input_required');
-  assert.equal(normalizeMcpTaskHistory([{ ...task(), status: 'unknown-from-peer' }])[0].status, 'working');
+  assert.equal(normalizeMcpTaskHistory([{ ...task(), status: 'unknown-from-peer' }], { timestamp: Date.parse('2026-11-15T12:02:00Z') })[0].status, 'working');
 });

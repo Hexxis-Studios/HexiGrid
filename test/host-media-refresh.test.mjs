@@ -10,7 +10,7 @@ test('library Play starts a new selection and resumes the current one without re
   let click;
   const calls = [];
   const context = vm.createContext({
-    library: { addEventListener: (_, handler) => { click = handler; } },
+    routeIsMedia: () => true, library: { addEventListener: (_, handler) => { click = handler; } },
     activeItem: { id: 'a' }, activeMedia: { paused: true, isConnected: true },
     startPlayback: async media => calls.push(media),
     playItem: async (id, options) => calls.push([id, options.autoplay])

@@ -284,9 +284,10 @@ test('a queued cancellation leaves the active reply alone and a stalled worker i
   assert.equal(h.workers.length, 2);
   h.resolve(successEngine);
   assert.equal((await next).content, 'Reply from this device');
+  const beforeLateReply = lateProgress.slice();
   completeStalled([{ choices: [{ delta: { content: 'late abandoned text' } }] }]);
   await tick();
-  assert.deepEqual(lateProgress, []);
+  assert.deepEqual(lateProgress, beforeLateReply);
   assert.equal(h.workers[1].terminated, false);
   assert.deepEqual(h.deleted, []);
 });

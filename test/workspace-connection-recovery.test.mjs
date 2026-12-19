@@ -11,7 +11,7 @@ test('human and agent requests never switch vaults or replay after transport fai
     ['request', agent.slice(agent.indexOf('  async function request('), agent.indexOf('  function connectedLinks('))]
   ]) {
     let fallbacks = 0, calls = 0;
-    const context = vm.createContext({ document: { cookie: '' }, navigator: { onLine: true }, isStandaloneBrowser: () => false, csrfToken: () => '',
+    const context = vm.createContext({ phoneDialog: null, document: { cookie: '' }, navigator: { onLine: true }, isStandaloneBrowser: () => false, csrfToken: () => '',
       window: { HexiGridStandalone: { isActive: () => false, activate: () => { fallbacks++; }, request: () => { fallbacks++; } }, HexiGridConnectivity: { markOffline() {} } },
       fetch: async () => { calls++; throw new TypeError('disconnected'); } });
     vm.runInContext(source, context);

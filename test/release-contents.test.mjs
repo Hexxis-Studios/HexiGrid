@@ -80,7 +80,9 @@ test('push preflight refuses private plans retained in earlier commits after cur
   await fs.mkdir(path.join(fixture, 'scripts'));
   await fs.mkdir(path.join(fixture, 'docs'));
   await fs.copyFile(path.join(root, 'scripts/release-preflight.mjs'), path.join(fixture, 'scripts/release-preflight.mjs'));
-  const git = args => execFileSync('git', args, { cwd: fixture, encoding: 'utf8', stdio: 'pipe' }).trim();
+  // Isolate temporary history from pre-push Git environment variables.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  const git = args => execFileSync('git', args, { cwd: fixture, env, encoding: 'utf8', stdio: 'pipe' }).trim();
   git(['init', '-b', 'main']);
   const commit = message => {
     git(['add', '.']);
@@ -89,14 +91,14 @@ test('push preflight refuses private plans retained in earlier commits after cur
   await fs.writeFile(path.join(fixture, 'README.md'), 'Synthetic public application.\n');
   commit('Public source');
   const script = path.join(fixture, 'scripts/release-preflight.mjs');
-  assert.doesNotThrow(() => execFileSync(process.execPath, [script, 'HEAD'], { encoding: 'utf8', stdio: 'pipe' }));
+  assert.doesNotThrow(() => execFileSync(process.execPath, [script, 'HEAD'], { env, encoding: 'utf8', stdio: 'pipe' }));
   const draft = path.join(fixture, 'draft.md');
   await fs.writeFile(draft, ['GOCSPX', 'public-fixture-only-123456'].join('-'));
   commit('Private draft');
   const outgoing = git(['rev-parse', 'HEAD']);
   await fs.unlink(draft);
   commit('Clean working tree');
-  assert.throws(() => execFileSync(process.execPath, [script, outgoing, outgoing], { stdio: 'pipe' }),
+  assert.throws(() => execFileSync(process.execPath, [script, outgoing, outgoing], { env, stdio: 'pipe' }),
     error => error.status === 1 && String(error.stderr).includes('draft.md: possible Google OAuth'));
   const beforeBackup = git(['rev-parse', 'HEAD']);
   const backup = path.join(fixture, 'local.hexigrid-backup.json');
@@ -104,7 +106,7 @@ test('push preflight refuses private plans retained in earlier commits after cur
   commit('Unintended backup');
   await fs.unlink(backup);
   commit('Removed backup');
-  assert.throws(() => execFileSync(process.execPath, [script, 'HEAD', beforeBackup], { stdio: 'pipe' }),
+  assert.throws(() => execFileSync(process.execPath, [script, 'HEAD', beforeBackup], { env, stdio: 'pipe' }),
     error => error.status === 1 && String(error.stderr).includes('history contains a private runtime'));
   for (const name of ['WORKSTREAMS.md', 'DESKTOP-QA-SHIFT-2026-11-18.md', 'PROJECT-STATUS.md']) {
     const base = git(['rev-parse', 'HEAD']);
@@ -113,7 +115,7 @@ test('push preflight refuses private plans retained in earlier commits after cur
     commit('Internal development');
     await fs.unlink(file);
     commit('Remove current note');
-    assert.throws(() => execFileSync(process.execPath, [script, 'HEAD', base], { encoding: 'utf8', stdio: 'pipe' }), error => {
+    assert.throws(() => execFileSync(process.execPath, [script, 'HEAD', base], { env, encoding: 'utf8', stdio: 'pipe' }), error => {
       assert.match(String(error.stderr), /outgoing commit history contains internal/);
       assert.equal(String(error.stderr).includes('Synthetic private planning sentinel'), false);
       return error.status === 1;

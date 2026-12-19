@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
-import { acceptAgentLinkInvite } from '../lib/agent-link.mjs';
+import { updateAgentLinkCapabilities, acceptAgentLinkInvite } from '../lib/agent-link.mjs';
 import { handleAgentLinkRequest } from '../lib/agent-link-routes.mjs';
 import { PublicAgentRelay } from '../lib/public-agent-relay.mjs';
 import { OutboundCompanionConnection } from '../lib/companion-client.mjs';
@@ -49,6 +49,7 @@ test('exact encrypted DELETE erases only own canonical fact and derived index; i
     if (req.url === '/agent-link/v1/pair') {
       const result = acceptAgentLinkInvite(state, body), link = state.agentLinks[0];
       Object.assign(link, { agentId: agent.id, trustLevel: 'owner', capabilities: [...link.capabilities, 'owner-process', 'owner-filesystem-read'] });
+      updateAgentLinkCapabilities(link, link.capabilities, { activate: true });
       state.settings.desktopBridge = { enabled: true, ownerApproved: true, agentControlActive: true, linkId: link.id };
       json(res, 200, result); return;
     }

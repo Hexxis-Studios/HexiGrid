@@ -21,7 +21,8 @@ function Write-WatchdogLog([string]$Message) {
   if ((Test-Path -LiteralPath $logFile -PathType Leaf) -and ((Get-Item -LiteralPath $logFile).Length -gt 1MB)) {
     Move-Item -LiteralPath $logFile -Destination "$logFile.previous" -Force
   }
-  Add-Content -LiteralPath $logFile -Value "$(Get-Date -Format o) $Message"
+  try { [IO.File]::AppendAllText($logFile, "$(Get-Date -Format o) $Message" + [Environment]::NewLine) }
+  catch { Write-Warning "Watchdog log unavailable. $($_.Exception.Message)" }
 }
 
 function Test-HexiGridHealth {

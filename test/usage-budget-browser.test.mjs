@@ -41,7 +41,7 @@ test('standalone assistant and room reply check the local ledger before provider
   let saved, requests = 0;
   const vault = { status: async () => ({ configured: Boolean(saved), unlocked: true }),
     setup: async (_password, initial) => { saved = structuredClone(initial); },
-    read: () => structuredClone(saved), write: async value => { saved = structuredClone(value); } };
+    read: () => structuredClone(saved), writeProjection: async project => { const next = structuredClone(saved); await project(next); await vault.write(next); }, write: async value => { saved = structuredClone(value); } };
   const context = vm.createContext({ window: {}, crypto: webcrypto, URL, AbortController, AbortSignal, Response, structuredClone,
     location: { origin: 'https://synthetic.example', protocol: 'https:' }, navigator: { onLine: true }, console,
     fetch: async () => { requests++; throw Error('fetch must not run'); } });

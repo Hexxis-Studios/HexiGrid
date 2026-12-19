@@ -544,7 +544,7 @@ test('a signed-in Google account exposes workspace sync when it supports it', ()
   const source = readSource('../public/google-backup.js');
   const summary = between(source, 'function renderGoogleSummary() {', 'async function connectGoogle(');
   const elements = Object.fromEntries(['#googleWorkspaceReview', '#googleWorkspaceStatus', '#googleSummaryBadge', '#googleSummaryCopy', '#googleSummaryButton', '#neuralMapSyncNotice'].map(id => [id, { textContent: '', dataset: {}, classList: { toggle() {} } }]));
-  const context = { googleAccount: { email: 'owner@example.test' }, workspaceRecoveryIssue: '', workspaceSyncIssue: '', state: { data: { settings: { sync: {} } } },
+  const context = { partialSyncDetail: '', googleAccount: { email: 'owner@example.test' }, workspaceRecoveryIssue: '', workspaceSyncIssue: '', state: { data: { settings: { sync: {} } } },
     workspaceSyncInFlight: false, agentProfileSyncInFlight: false, lastWorkspaceSyncAt: undefined,
     navigator: { onLine: true }, workspaceRecordsConflict: false, agentProfileSyncNeedsReview: false,
     googleReady: () => true, document: { querySelector: id => elements[id] } };

@@ -11734,7 +11734,7 @@ async function route(req, res) {
     if (body.codexPoolAccountId !== undefined && typeof body.codexPoolAccountId !== 'string') return json(res, 400, { error: 'codexPoolAccountId must be a pool account ID or an empty string.' });
     if (body.codexPoolWorkspaceRef !== undefined && typeof body.codexPoolWorkspaceRef !== 'string') return json(res, 400, { error: 'codexPoolWorkspaceRef must be a workspace reference or an empty string.' });
     if (body.modelReasoningEffort !== undefined && typeof body.modelReasoningEffort !== 'string') return json(res, 400, { error: 'modelReasoningEffort must be a supported thinking level.' });
-    const hasChatLink = pairedLinks.length > 0;
+    const hasChatLink = pairedLinks.some(link => link.capabilities.includes('messages'));
     const pairedModel = ['ilands-link', 'agent-link'].includes(body.transport ?? agent.transport) || hasChatLink;
     if (!pairedModel && body.model !== undefined && cleanString(body.model) !== agent.model && !allowedModel(cleanString(body.model))) {
       return json(res, 400, { error: 'The selected model is unavailable. Choose an available model.' });

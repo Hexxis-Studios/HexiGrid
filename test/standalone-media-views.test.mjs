@@ -111,7 +111,7 @@ test('Dimension viewer and shelf load private local HTML only into a sandboxed f
   load(frame, preview);
   assert.equal(frame.src, undefined);
   assert.equal(frame.hasAttribute('credentialless'), true);
-  assert.match(frame.srcdoc, /Content-Security-Policy.*default-src 'none'.*<h1>Local preview<\/h1>/);
+  assert.match(frame.srcdoc, /Content-Security-Policy.*default-src 'none'.*<h1>Local preview<\/h1>/s);
   runtime.isActive = () => false;
   load(frame, { url: '/desktop-preview' });
   assert.equal(frame.src, '/desktop-preview');

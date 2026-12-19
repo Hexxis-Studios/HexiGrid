@@ -1,7 +1,9 @@
 /* Agent roster, profile editor, pictures, duplication, and removal. */
 const CODEX_REASONING_EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 function usesPairedAgentModel(item) {
-  return Boolean(item && (['ilands-link', 'agent-link'].includes(item.transport) || agentRosterLink(item)));
+  return Boolean(item && (['ilands-link', 'agent-link'].includes(item.transport) || (state.data.agentLinks || []).some(link =>
+    link.agentId === item.id && link.purpose !== 'profile-return' && (link.authorizationStatus || link.status) === 'connected' &&
+    link.capabilities?.includes('messages'))));
 }
 
 function savedAgentProvider(modelId) {
@@ -59,7 +61,7 @@ function agentRosterSource(item) {
 
 function agentRosterConnectionState(item) {
   const link = agentRosterLink(item);
-  if (link) {
+  if (link && usesPairedAgentModel(item)) {
     const presence = window.HexiGridViewRenderers.linkPresence(link);
     const health = presence.state === 'online' ? 'ready' : ['Paired · heartbeat idle', 'Paired · idle'].includes(presence.label) ? 'waiting' : 'attention';
     return { label: presence.label, className: presence.state === 'online' ? 'linked' : '', health };
@@ -497,7 +499,7 @@ function updateAgentConnectionSummary({ draftModel = '' } = {}) {
   const item = state.editingAgentId ? agent(state.editingAgentId) : null;
   const link = item && agentRosterLink(item);
   $('#agentAccessShortcut').hidden = !link;
-  const providerManaged = ['ilands-link', 'agent-link'].includes($('#transport').value) || Boolean(link);
+  const providerManaged = ['ilands-link', 'agent-link'].includes($('#transport').value) || usesPairedAgentModel(item);
   if (!providerManaged && item?.transport === 'local-opencode' && isHostBrowser() &&
       state.data.agentLinks?.some(entry => entry.agentId === item.id && entry.purpose !== 'profile-return' &&
         !entry.pairingSyncPending && (entry.authorizationStatus || entry.status) === 'revoked' &&

@@ -348,7 +348,7 @@ test('Pair an existing agent opens and focuses the existing invitation form', as
   const integrations = await readFile(new URL('../public/integrations.js', import.meta.url), 'utf8');
   assert.match(integrations, /<form id="desktopBridgeForm"/);
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-  assert.match(app, /Run a model on this phone, connect a compatible local model server, or add a provider API key/);
+  assert.match(app, /Open Manage AI connections to sign in to a provider, add an API key or set up a local model/);
   const start = app.indexOf('function openAgentLinkInvite() {');
   const end = app.indexOf('\n}', start);
   assert.ok(start >= 0 && end > start, 'the pair action has a dedicated navigation helper');

@@ -149,7 +149,7 @@ test('owner agent model receives only bounded current scoped memory before dispa
   });
   assert.equal(skill.status, 201, JSON.stringify(skill.body));
 
-  const grants = ['messages', 'status', 'memory-read', 'tasks'];
+  const grants = ['status', 'memory-read', 'tasks'];
   const invitation = await request('/api/agent-links/invites', 'POST', {
     agentId: agent.id, capabilities: grants, approved: true
   });
@@ -167,6 +167,8 @@ test('owner agent model receives only bounded current scoped memory before dispa
   const pairedBody = await paired.json();
   assert.equal(paired.status, 201, JSON.stringify(pairedBody));
   const selectedScope = { scope: { projectId: 'greenhouse' } };
+  const grantsSaved = await request('/api/agents/' + agent.id + '/permissions', 'PATCH', { capabilities: grants, selfManagementEnabled: false, approved: true });
+  assert.equal(grantsSaved.status, 200);
   const scopeResponse = await fetch(`${origin}/agent-link/v1/memory-scope`, {
     method: 'POST', headers: signedLinkHeaders(pairedBody.token, 'POST', '/agent-link/v1/memory-scope', selectedScope),
     body: JSON.stringify(selectedScope)

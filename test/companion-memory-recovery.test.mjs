@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 
 test('bundled companion preserves memory recovery data and closes its client on failure', async () => {
   const source = await readFile(new URL('../integrations/hexigrid-link/scripts/companion_client.mjs', import.meta.url), 'utf8');
-  const command = source.slice(source.indexOf('async function command('), source.indexOf('async function signedRequest('));
+  const command = source.slice(source.indexOf('async function command('), source.indexOf('export async function downloadRoomAttachment('));
   const emitted = [];
   let closed = 0;
   const error = { code: -32000, message: 'Memory context project is invalid.',
