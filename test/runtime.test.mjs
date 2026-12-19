@@ -179,7 +179,7 @@ test('Runner events expose only public authorization fields', () => {
 });
 
 test('image provider accepts base64 results without leaking response bodies', async () => {
-  const bytes = Buffer.from('image-data');
+  const bytes = await readFile(new URL('../public/icon-192.png',import.meta.url));
   const fetcher = async () => new Response(JSON.stringify({ data: [{ b64_json: bytes.toString('base64') }] }), { status: 200, headers: { 'content-type': 'application/json' } });
   const result = await generateImageWithProvider({ baseUrl: 'https://example.test/v1' }, 'key', 'image-model', 'test', { fetcher });
   assert.deepEqual(result.bytes, bytes); assert.equal(result.mimeType, 'image/png');

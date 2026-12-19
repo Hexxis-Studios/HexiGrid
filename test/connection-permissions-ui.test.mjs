@@ -59,7 +59,24 @@ test('local and linked agents use the same profile permission editor', () => {
   assert.match(local.html, /Save permissions/);
   assert.match(linked.html, /Save permissions/);
   assert.equal(local.panel.hidden, false);
-  assert.equal(linked.root.dataset.linkIds, '["link-one","link-two"]');
+  assert.deepEqual(JSON.parse(linked.root.dataset.expectedPermissions).linkGrants, {
+    'link-one': ['messages'], 'link-two': ['messages']
+  });
+  assert.match(linked.html, /Missing from one or more paired Links — Read team profiles and skills/);
+});
+
+test('profile help distinguishes a missing Link grant from a pause or a return-only Link', () => {
+  const profile = { id: 'a', grantedCapabilities: ['messages', 'own-profile-sync'] };
+  const link = { id: 'link', agentId: 'a', authorizationStatus: 'connected', capabilities: ['messages'] };
+  const missing = renderProfilePermissions('a', profile, [link]);
+  assert.match(missing.html, /Missing from one or more paired Links — Keep its own profile, knowledge and files current/);
+  assert.match(missing.html, /Choose Save permissions to apply the checked permissions to paired Links/);
+  const paused = renderProfilePermissions('a', profile, [
+    { ...link, grantedCapabilities: profile.grantedCapabilities },
+    { ...link, id: 'return', purpose: 'profile-return', capabilities: ['own-profile-sync'] }
+  ]);
+  assert.doesNotMatch(paused.html, /Missing from one or more paired Links/);
+  assert.match(paused.html, /Paused access stays paused/);
 });
 
 test('every headless workbench grant is available in the shared agent profile editor', () => {
@@ -152,17 +169,19 @@ test('a stale phone Link save reloads the same panel after the click event finis
   assert.equal(form.disabled, false);
 });
 
-test('saving a profile commits edited grants and leaves untouched grants alone', async () => {
+async function checkProfileEdits(controls) {
   const room = { checked: false, defaultChecked: false, dataset: { profileGrant: 'workbench-rooms' } };
   const self = { checked: false, defaultChecked: false, dataset: {} };
   const status = {};
+  const opened = { id: 'paired', grantedCapabilities: ['messages', ...controls] };
+  const connection = { id: 'link-one', agentId: opened.id, authorizationStatus: 'connected', capabilities: opened.grantedCapabilities };
   const root = {
-    dataset: { linkIds: '["link-one"]' },
+    dataset: renderProfilePermissions(opened.id, opened, [connection]).root.dataset,
     querySelector: selector => selector === '[data-profile-self-manage]' ? self : status,
     querySelectorAll: selector => selector === '[data-profile-grant]' ? [room] : [room, self],
   };
-  const profile = { id: 'paired', grantedCapabilities: ['messages'] };
-  const connection = { id: 'link-one', agentId: profile.id, authorizationStatus: 'connected', capabilities: ['messages'] };
+  // A background refresh must never replace the baseline of an open form.
+  const profile = { ...opened, grantedCapabilities: [...opened.grantedCapabilities, 'own-profile-sync'] };
   const state = { editingAgentId: profile.id, data: { agents: [profile], agentLinks: [connection] } };
   const patches = [];
   const context = vm.createContext({
@@ -182,17 +201,33 @@ test('saving a profile commits edited grants and leaves untouched grants alone',
   const start = source.indexOf('async function saveProfilePermissionSelections(');
   const end = source.indexOf('function syncMcpTransportFields()', start);
   assert.ok(start >= 0 && end > start);
-  const save = vm.runInContext(source.slice(start, end) + '\nsaveProfilePermissionSelections', context);
+  const capture = source.slice(source.indexOf('function captureProfilePermissions('), source.indexOf('let phonePermissionsRequest'));
+  const save = vm.runInContext(capture + source.slice(start, end) + '\nsaveProfilePermissionSelections', context);
   await save(profile, { onlyIfChanged: true });
   assert.equal(patches.length, 0);
   room.checked = true;
   await save(profile, { onlyIfChanged: true });
-  assert.deepEqual(state.data.agentLinks[0].capabilities, ['messages', 'workbench-rooms']);
+  assert.deepEqual(patches[0].expectedPermissions.grants, opened.grantedCapabilities);
+  assert.deepEqual(state.data.agentLinks[0].capabilities, [...opened.grantedCapabilities, 'workbench-rooms']);
+  assert.deepEqual(JSON.parse(root.dataset.expectedPermissions).grants, patches[0].capabilities);
   assert.equal(room.defaultChecked, true);
   assert.equal(status.textContent, 'Permissions saved.');
   await save(state.data.agents[0], { onlyIfChanged: true });
   assert.equal(patches.length, 1);
-});
+  if (controls.includes('desktop-control')) {
+    const control = { checked: false, defaultChecked: true, dataset: { profileGrant: 'desktop-control' } };
+    root.querySelectorAll = () => [room, control];
+    await save(state.data.agents[0]);
+    assert.deepEqual(patches[1].capabilities, ['messages', 'desktop-view', 'workbench-rooms']);
+    control.checked = true;
+    await save(state.data.agents[0]);
+    assert.deepEqual(patches[2].capabilities, [...patches[1].capabilities, 'desktop-control', 'desktop-type']);
+  }
+}
+
+for (const controls of [[], ['desktop-view', 'desktop-control'], ['desktop-type']]) {
+  test(`saving a profile commits edits without changing ${controls.join(', ') || 'unrelated grants'}`, () => checkProfileEdits(controls));
+}
 
 test('Agent connections keeps only pairing and temporary device sharing controls', () => {
   const start = source.indexOf('<section id="view-integrations"');

@@ -5,7 +5,7 @@ const MEMORY_ID = new RegExp(`^memory-${UUID}$`);
 const LINEAGE_ID = new RegExp(`^lineage-${UUID}$`);
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ACTIONS = new Set(['propose', 'create', 'confirm', 'reject', 'merge', 'alias-add', 'alias-remove', 'links']);
-const ENTITY_TYPES = new Set(['person', 'project']);
+const ENTITY_TYPES = new Set(['person', 'agent', 'project']);
 const MAX_ALIASES = 32;
 const MAX_CANDIDATES = 8;
 const MAX_LINKS = 32;
@@ -35,7 +35,7 @@ export function normalizeEntityLabel(value) {
 }
 
 function normalizeEntityType(value) {
-  if (!ENTITY_TYPES.has(value)) throw new Error('Entity type must be person or project.');
+  if (!ENTITY_TYPES.has(value)) throw new Error('Entity type must be person, agent or project.');
   return value;
 }
 

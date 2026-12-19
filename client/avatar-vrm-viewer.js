@@ -14,6 +14,10 @@ class HexiVrmViewer extends HTMLElement {
     this.attachShadow({ mode: 'open' });
     this.shadowRoot.innerHTML = '<link rel="stylesheet" href="/vendor/vrm-viewer.css"><canvas aria-label="Interactive 3D VRM avatar"></canvas><p class="error" role="status" aria-live="polite" hidden></p>';
     this.canvas = this.shadowRoot.querySelector('canvas');
+    this.canvas.addEventListener('webglcontextlost', event => {
+      event.preventDefault();
+      if (this.isConnected) this._fail(new Error('Graphics context was interrupted. Hide and show the avatar to reload it.'));
+    });
     this.canvas.setAttribute('aria-label', this.getAttribute('alt') || 'Interactive 3D VRM avatar');
     this.errorBox = this.shadowRoot.querySelector('.error');
     this.renderer = null;
@@ -24,14 +28,14 @@ class HexiVrmViewer extends HTMLElement {
     this.mixer = null;
     this.gltf = null;
     this.frame = 0;
-    this.lastFrame = 0;
+    this.lastFrame = null;
     this._loaded = false;
     this._paused = true;
     this._loadId = 0;
     this._visible = true;
     this._onVisibility = () => this._syncFrameLoop();
     this._observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
-      this._visible = entries.some(entry => entry.isIntersecting);
+      this._visible = entries.at(-1).isIntersecting;
       this._syncFrameLoop();
     }) : null;
   }
@@ -43,6 +47,8 @@ class HexiVrmViewer extends HTMLElement {
   }
 
   disconnectedCallback() {
+    ++this._loadId;
+    this._loaded = false;
     this._observer?.unobserve(this);
     document.removeEventListener('visibilitychange', this._onVisibility);
     this._stopFrameLoop();
@@ -59,7 +65,7 @@ class HexiVrmViewer extends HTMLElement {
     if (name === 'animation-name') this._selectAnimation();
     if (name === 'expression') this._selectExpression();
     if (name === 'orientation' || name === 'scale') this._applyTransform();
-    if (name === 'autoplay' && this._loaded) this.play();
+    if (name === 'autoplay' && this._loaded) newValue === null ? this.pause() : this.play();
   }
 
   get loaded() { return this._loaded; }
@@ -71,13 +77,14 @@ class HexiVrmViewer extends HTMLElement {
   }
 
   play() {
+    if (!this._paused) return;
     this._paused = false;
-    this._selectAnimation();
     this._syncFrameLoop();
   }
 
   pause() {
     this._paused = true;
+    this.lastFrame = null;
   }
 
   _ensureScene() {
@@ -97,10 +104,10 @@ class HexiVrmViewer extends HTMLElement {
     this.controls.minDistance = 0.4;
     this.controls.maxDistance = 18;
     this.controls.maxPolarAngle = Math.PI * 0.88;
-    this.controls.addEventListener('change', () => this._render());
+    // One render per frame, including camera damping while playback is paused.
+    this.controls.addEventListener('change', () => this._syncFrameLoop());
     this.resizeObserver = new ResizeObserver(() => this._resize());
     this.resizeObserver.observe(this);
-    this.canvas.addEventListener('webglcontextlost', event => { event.preventDefault(); this._fail(new Error('Graphics context was interrupted. Hide and show the avatar to reload it.')); });
   }
 
   _resize() {
@@ -116,10 +123,18 @@ class HexiVrmViewer extends HTMLElement {
 
   async _load() {
     const src = this.getAttribute('src');
-    if (!src || !this.isConnected) return;
+    if (!this.isConnected) return;
     const loadId = ++this._loadId;
+    this._stopFrameLoop();
     this._loaded = false;
     this.errorBox.hidden = true;
+    if (!src) {
+      this._disposeModel();
+      this.renderer?.clear();
+      this._paused = true;
+      delete this.dataset.loadState;
+      return;
+    }
     try {
       this._ensureScene();
       this._disposeModel();
@@ -179,8 +194,10 @@ class HexiVrmViewer extends HTMLElement {
     if (!this.mixer || !this.gltf) return;
     this.mixer.stopAllAction();
     const requested = this.getAttribute('animation-name') || '';
-    const clip = this.gltf.animations.find(item => item.name === requested) || (!requested && this.hasAttribute('autoplay') ? this.gltf.animations[0] : null);
-    if (clip && !this._paused) this.mixer.clipAction(clip).play();
+    const clip = requested ? this.gltf.animations.find(item => item.name === requested) : this.gltf.animations[0];
+    // Freeze the mixer clock on pause so resuming keeps the same pose.
+    if (clip) this.mixer.clipAction(clip).play();
+    this._syncFrameLoop();
   }
 
   _selectExpression() {
@@ -194,24 +211,28 @@ class HexiVrmViewer extends HTMLElement {
   }
 
   _syncFrameLoop() {
-    if (!this.renderer || !this.isConnected || !this._visible || document.hidden) { this._stopFrameLoop(); return; }
-    if (!this.frame) { this.lastFrame = 0; this.frame = requestAnimationFrame(time => this._tick(time)); }
+    if (!this._loaded || !this.renderer || !this.isConnected || !this._visible || this.ownerDocument.hidden) {
+      this._stopFrameLoop();
+      return;
+    }
+    if (!this.frame) this.frame = requestAnimationFrame(time => this._tick(time));
   }
 
   _stopFrameLoop() {
     if (this.frame) cancelAnimationFrame(this.frame);
     this.frame = 0;
+    this.lastFrame = null;
   }
 
   _tick(time) {
     this.frame = 0;
-    const delta = this.lastFrame ? Math.min((time - this.lastFrame) / 1000, 0.05) : 0;
-    this.lastFrame = time;
+    const delta = this.lastFrame === null ? 0 : Math.min((time - this.lastFrame) / 1000, 0.05);
+    this.lastFrame = this._paused ? null : time;
     if (!this._paused) this.mixer?.update(delta);
     this.vrm?.update(delta);
     this.controls?.update();
     this._render();
-    this._syncFrameLoop();
+    if (!this._paused) this._syncFrameLoop();
   }
 
   _render() {

@@ -66,8 +66,8 @@
     detectLocalVm();
     const computerList = document.getElementById('vmAndroidComputers');
     let renderedComputers;
-    function refreshAndroid() {
-      if (!page.getClientRects().length) return;
+    function refreshAndroid(event) {
+      if (event?.type !== 'hexigrid:workspace-computers' && !page.getClientRects().length) return;
       let computers = [];
       try { computers = window.HexiGridAndroidComputers?.list?.() || []; } catch { }
       const view = JSON.stringify(computers.map(({name,url}) => [name,url]));
@@ -95,6 +95,7 @@
     }
     new MutationObserver(refreshAndroid).observe(page,{attributes:true,attributeFilter:['class','hidden']});
     window.addEventListener('hexigrid:rendered',refreshAndroid);
+    window.addEventListener('hexigrid:workspace-computers',refreshAndroid);
     refreshAndroid();
     return;
   }

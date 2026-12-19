@@ -67,9 +67,6 @@ test('standalone assistant and room reply check the local ledger before provider
   await assert.rejects(() => change({ tokens: null, expectedTokens: 99, approved: true }), /budget changed/);
   await assert.rejects(() => change({ tokens: 0, expectedTokens: 100, approved: true }), /positive/);
   await assert.rejects(() => change({ tokens: null, expectedTokens: 100 }), /Approve/);
-  saved.settings.workMode = 'plan';
-  await assert.rejects(() => change({ tokens: null, expectedTokens: 100, approved: true }), /Planning/);
-  saved.settings.workMode = 'converse';
   const write = vault.write;
   vault.write = async () => { throw Error('synthetic persistence failure'); };
   await assert.rejects(() => change({ tokens: null, expectedTokens: 100, approved: true }), /persistence/);

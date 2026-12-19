@@ -1,14 +1,15 @@
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, session, shell, desktopCapturer } = require('electron');
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, session, shell, desktopCapturer, powerSaveBlocker } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { startEngine } = require('./engine.cjs');
-const { isAppUrl, externalUrl, mediaKeys } = require('./policy.cjs');
+const { isAppUrl, externalUrl, gmailAuthorizationUrl, mediaKeys } = require('./policy.cjs');
 const { linuxAutostartEnabled, setLinuxAutostart } = require('./autostart.cjs');
+const { createDesktopHost } = require('./host.cjs');
 const { createGameLibrary } = require('./entertainment-games.cjs');
 const { installEmbeddedBrowser } = require('./embedded-browser.cjs');
 const { createGuestWorkspace } = require('./guest-workspace.cjs');
-const { createAppUpdate } = require('./app-update.cjs');
+const { createAppUpdate, launchWindowsUpdate } = require('./app-update.cjs');
 
 function resolveUserDataPath(explicit, environment = process.env) {
   const requested = explicit || environment.HEXIGRID_ELECTRON_USER_DATA_DIR;
@@ -36,12 +37,13 @@ function updateWindowsStartup(app, executable, enabled) {
   if (windowsStartupEnabled(app, executable) !== enabled) throw new Error('Windows did not apply the sign-in setting.');
 }
 
-function buildTrayMenu({ Menu, name, platform, show, agentWorkspace, loginEnabled, updateLogin, showError, openHelp, quit }) {
+function buildTrayMenu({ Menu, name, platform, show, agentWorkspace, loginEnabled, hostEnabled, updateLogin, showError, openHelp, quit }) {
   return Menu.buildFromTemplate([
     { label: `Open ${name}`, click: show },
     { label: 'Agent workspace', click: () => Promise.resolve(agentWorkspace()).catch(() => {}) },
     { type: 'separator' },
-    { label: platform === 'win32' ? 'Start with Windows' : 'Start at login', type: 'checkbox', checked: loginEnabled,
+    ...(hostEnabled ? [{ label: 'Desktop host on', enabled: false }] : []),
+    { label: platform === 'win32' ? 'Start with Windows' : 'Start at login', type: 'checkbox', checked: loginEnabled, enabled: !hostEnabled,
       click: item => applyLoginItemSetting(item, () => updateLogin(item.checked), showError) },
     { label: 'Help', click: openHelp },
     { type: 'separator' },
@@ -81,17 +83,32 @@ async function startDesktop(options = {}) {
   if (userDataPath) app.setPath('userData', userDataPath);
   if (!app.requestSingleInstanceLock()) { app.quit(); return null; }
   await app.whenReady();
-  let quitting = false; let stopped = false; let window; let tray;
+  let quitting = false; let stopped = false; let window; let tray; let host;
   const windows = new Set();
   const engine = await startEngine({ root,
     browserElectron: app.isPackaged ? process.execPath : undefined,
     googleDesktopClientId: app.isPackaged ? require('./package.json').hexigridAgentDriveClientId : undefined,
+    googleNativeClientValue: app.isPackaged ? require('./package.json').hexigridGoogleNativeClientValue : undefined,
     node: options.node || (app.isPackaged
       ? path.join(process.resourcesPath, 'runtime', ...(process.platform === 'win32' ? ['node.exe'] : ['bin', 'node']))
       : require('node:child_process').execFileSync(process.platform === 'win32' ? 'where.exe' : 'which', [process.platform === 'win32' ? 'node.exe' : 'node'], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/)[0]),
-    dataDir: path.join(app.getPath('userData'), 'workspace'), port: options.port ?? 4318,
+    dataDir: path.join(app.getPath('userData'), 'workspace'),
+    port: options.port ?? (app.isPackaged && !options.attachOnly ? 4320 : 4318),
+    rememberPort: app.isPackaged && !options.attachOnly && options.port === undefined,
     reuse: resolveEngineReuse(options), attachOnly: options.attachOnly === true,
     onFailure: message => { if (!quitting) dialog.showErrorBox(BRAND.name, message); }
+  });
+  // Startup errors in the window or tray also quit through this handler.
+  app.on('before-quit', event => {
+    quitting = true;
+    if (stopped) return;
+    event.preventDefault(); stopped = true;
+    let stopResult;
+    try { stopResult = engine.stop(); } catch (error) { stopResult = Promise.reject(error); }
+    Promise.all([
+      Promise.resolve(stopResult).catch(() => console.error('HexiGrid engine shutdown failed.')),
+      host?.close().catch(() => console.error('Desktop host shutdown failed.'))
+    ]).finally(() => app.quit());
   });
   const partition = `persist:hexigrid`;
   const ses = session.fromPartition(partition);
@@ -147,12 +164,20 @@ async function startDesktop(options = {}) {
     } catch { /* deny if enumeration or the picker failed */ }
     try { callback(selection); } catch { /* the requesting frame may already be gone */ }
   });
+  const canHost = app.isPackaged && !engine.attached && !userDataPath;
   window = new BrowserWindow({ title: BRAND.name, width: 1320, height: 900, minWidth: 780, minHeight: 560,
     show: false, backgroundColor: '#101618', icon: path.join(root, 'public/icon-512.png'),
     webPreferences: { partition, preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true,
-      additionalArguments: canUpdate ? ['--hexigrid-app-update'] : [],
-      webSecurity: true, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' } });
-  window.setMenuBarVisibility(false);
+      additionalArguments: [...(canUpdate ? ['--hexigrid-app-update'] : []), ...(canHost ? ['--hexigrid-host'] : [])],
+      webSecurity: true, backgroundThrottling: true, autoplayPolicy: 'no-user-gesture-required' } });
+  if (process.platform === 'linux') {
+    // Some Linux desktops, including Chromebook containers, have no visible tray.
+    window.setMenu(Menu.buildFromTemplate([
+      { label: BRAND.name, submenu: [{ label: `Quit ${BRAND.name}`, accelerator: 'Ctrl+Q', click: () => app.quit() }] },
+      { role: 'editMenu' }, { role: 'viewMenu' }
+    ]));
+  }
+  window.setMenuBarVisibility(process.platform === 'linux');
   const show = () => { window.show(); if (window.isMinimized()) window.restore(); window.focus(); };
   const agentWorkspace = async () => {
     const child = new BrowserWindow({ title: `${BRAND.name} · Agent workspace`, width: 1160, height: 850,
@@ -189,6 +214,13 @@ async function startDesktop(options = {}) {
     { title: 'Choose a project folder to share', properties: ['openDirectory'] }, 'directory'));
   const isTrusted = (event, frame = event.senderFrame) => frame && !window.isDestroyed() && event.sender === window.webContents
     && frame === event.senderFrame && frame === window.webContents.mainFrame && isAppUrl(frame.url, engine.origin);
+  ipcMain.handle('hexigrid:open-gmail-authorization', async (event, url) => {
+    if (!isTrusted(event)) throw new Error('Open the local HexiGrid window to connect Gmail.');
+    const target = gmailAuthorizationUrl(url, engine.origin);
+    if (!target) throw new Error('HexiGrid did not receive a valid Google sign-in link.');
+    try { await shell.openExternal(target); }
+    catch { throw new Error('Windows could not open your default browser for Gmail.'); }
+  });
   const { isGuestShellAsset } = await import(pathToFileURL(path.join(root, 'lib/static-assets.mjs')).href);
   const guestWorkspace = createGuestWorkspace({ BrowserWindow, session, origin: engine.origin, isShellAsset: isGuestShellAsset,
     preload: path.join(__dirname, 'guest-preload.cjs'), isQuitting: () => quitting });
@@ -211,15 +243,13 @@ async function startDesktop(options = {}) {
   if (canUpdate) {
     const updateDirectory = path.join(app.getPath('userData'), 'app-update');
     const update = createAppUpdate({ currentVersion: app.getVersion(), directory: updateDirectory,
-      launch: installer => {
-        app.once('quit', () => {
-          const child = require('node:child_process').spawn(installer, ['/S', '--updated', '--force-run'], {
-            detached: true, stdio: 'ignore', windowsHide: true
-          });
-          child.on('error', () => dialog.showErrorBox(BRAND.name, 'The update could not start. Reopen HexiGrid and try again.'));
-          child.unref();
-        });
-        app.quit();
+      launch: async (installer, sha256) => {
+        try {
+          await launchWindowsUpdate({ installer, sha256, executable: process.execPath, parentPid: process.pid });
+        } catch {
+          throw new Error('Windows could not start the updater. Try again or run the latest Windows Setup over this installation.');
+        }
+        setImmediate(() => app.quit());
       }
     });
     if (process.argv.includes('--updated')) {
@@ -250,37 +280,45 @@ async function startDesktop(options = {}) {
   app.on('activate', show);
   const loginAppData = app.getPath('appData');
   const loginExecutable = process.env.APPIMAGE || process.execPath;
-  const loginEnabled = process.platform === 'linux'
-    ? await linuxAutostartEnabled(loginAppData)
+  const readLogin = () => process.platform === 'linux'
+    ? linuxAutostartEnabled(loginAppData)
     : process.platform === 'win32' ? windowsStartupEnabled(app, process.execPath) : app.getLoginItemSettings().openAtLogin;
-  const menu = buildTrayMenu({
-    Menu, name: BRAND.name, platform: process.platform, show,
-    agentWorkspace,
-    loginEnabled,
-    updateLogin: enabled => process.platform === 'linux'
-      ? setLinuxAutostart({ appData: loginAppData, executable: loginExecutable, enabled })
-      : process.platform === 'win32' ? updateWindowsStartup(app, process.execPath, enabled) : app.setLoginItemSettings({ openAtLogin: enabled }),
-    showError: () => dialog.showErrorBox(BRAND.name, 'HexiGrid could not update its sign-in setting.'),
-    openHelp: () => { show(); void window.loadURL(`${engine.origin}/#guide`); },
-    quit: () => app.quit()
-  });
+  const writeLogin = enabled => process.platform === 'linux'
+    ? setLinuxAutostart({ appData: loginAppData, executable: loginExecutable, enabled })
+    : process.platform === 'win32' ? updateWindowsStartup(app, process.execPath, enabled) : app.setLoginItemSettings({ openAtLogin: enabled });
+  if (canHost) {
+    host = await createDesktopHost({ directory: app.getPath('userData'), powerSaveBlocker, readLogin, writeLogin });
+    ipcMain.handle('hexigrid:host', async (event, action, enabled) => {
+      try {
+        await authorize(event, 'manage desktop hosting');
+        if (quitting || (action !== 'status' && (action !== 'setEnabled' || typeof enabled !== 'boolean'))) {
+          return { error: 'Desktop host request unavailable.' };
+        }
+        const state = await (action === 'status' ? host.status() : host.setEnabled(enabled));
+        if (!quitting && action === 'setEnabled') refreshTray(state);
+        return state;
+      } catch { return { error: 'Open the local desktop and sign in as the workspace owner to manage hosting.' }; }
+    });
+  }
+  function refreshTray({ loginEnabled, enabled }) {
+    tray.setContextMenu(buildTrayMenu({
+      Menu, name: BRAND.name, platform: process.platform, show,
+      agentWorkspace, loginEnabled, hostEnabled: enabled,
+      updateLogin: host ? host.updateLogin : writeLogin,
+      showError: () => dialog.showErrorBox(BRAND.name, 'HexiGrid could not update its sign-in setting.'),
+      openHelp: () => { show(); void window.loadURL(`${engine.origin}/#guide`); },
+      quit: () => app.quit()
+    }));
+  }
   tray = new Tray(path.join(root, 'public/icon-192.png'));
   tray.setToolTip(`${BRAND.name} · ${engine.attached ? 'Existing workspace' : 'Local workspace'}`);
   tray.on('click', show);
   tray.on('double-click', show);
-  tray.setContextMenu(menu);
-  app.on('before-quit', event => {
-    quitting = true;
-    if (stopped) return;
-    event.preventDefault(); stopped = true;
-    let stopResult;
-    try { stopResult = engine.stop(); } catch (error) { stopResult = Promise.reject(error); }
-    Promise.resolve(stopResult).catch(() => {
-      console.error('HexiGrid engine shutdown failed.');
-    }).finally(() => app.quit());
-  });
+  const initial = host ? await host.status() : { loginEnabled: await readLogin() };
+  refreshTray(initial);
   await window.loadURL(`${engine.origin}/${options.openBrowser ? '#browser' : ''}`);
-  if (!process.argv.includes('--background')) show();
+  const backgroundLogin = initial.enabled && process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin;
+  if (!process.argv.includes('--background') && !backgroundLogin) show();
   return { window, engine, tray, session: ses, root };
 }
 

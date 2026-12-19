@@ -335,6 +335,8 @@ test('local owner-note warnings are scoped, bounded, policy-gated, and absent fr
   const room = await request('/api/rooms', 'POST', { name: 'Owner-note warning local replies' });
   assert.equal(room.status, 201, JSON.stringify(room.body));
   const roomId = room.body.room.id;
+  const modePath = `/api/rooms/${roomId}/work-mode`;
+  assert.equal((await request(modePath, 'PATCH', { mode: 'build', expectedMode: 'converse' })).status, 200);
   const positivePrompt = await localPromptFor(roomId, 'OWNER-NOTE-WARNING-POSITIVE',
     'OWNER-NOTE-WARNING-POSITIVE: What should I check about the current ledger date?');
   const positivePacket = warningPacket(positivePrompt);
@@ -481,19 +483,28 @@ test('local owner-note warnings are scoped, bounded, policy-gated, and absent fr
   assert.doesNotMatch(optedOutPrompt, /Check the current ledger date before each answer\./);
   assert.equal((await request(`/api/agents/${encodeURIComponent(agent.id)}`, 'PATCH', { useMemories: true })).status, 200);
 
-  const modePath = `/api/rooms/${roomId}/work-mode`;
   assert.equal((await request(modePath, 'PATCH', { mode: 'converse', expectedMode: 'build' })).status, 200);
-  assert.equal((await request('/api/settings', 'PATCH', { workMode: 'converse', approvalPolicy: 'full' })).status, 200);
-  const readDeniedOwnerContext = await request(`/api/agents/${encodeURIComponent(agent.id)}/memory-turn-context`, 'POST', {
-    latestMessage: 'OWNER-POST-WARNING-READ-DENIED: What should I check about the ledger date?'
+  const ownerContextPath = `/api/agents/${encodeURIComponent(agent.id)}/memory-turn-context`;
+  const ownerQuery = { latestMessage: 'What should I check about the ledger date?' };
+  const anonymousContext = await fetch(origin + ownerContextPath, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ownerQuery)
   });
-  assert.ok([403, 409].includes(readDeniedOwnerContext.status), JSON.stringify(readDeniedOwnerContext.body));
+  assert.equal(anonymousContext.status, 401, 'owner previews require a signed-in session');
+  assert.doesNotMatch(await anonymousContext.text(), /ledger|PRIVATE_TEST_EVIDENCE/);
+  const preview = await request(ownerContextPath, 'POST', ownerQuery);
+  assert.equal(preview.status, 200, 'an unrelated chat mode cannot block the owner preview');
+  assert.match(preview.body.memoryContext.text, /Check the current ledger date before each answer\./);
+  const conversePrompt = await localPromptFor(roomId, 'OWNER-NOTE-WARNING-CONVERSE',
+    'OWNER-NOTE-WARNING-CONVERSE: What should I check about the ledger date?');
+  assert.ok(warningPacket(conversePrompt)?.rows.some(row => row.id === ownerMistakeId),
+    'Converse includes relevant private warnings only for the local profile');
+  assert.equal((await request(modePath, 'PATCH', { mode: 'build', expectedMode: 'converse' })).status, 200);
+  assert.equal((await request(`/api/agents/${agent.id}`, 'PATCH', { approvalPolicy: 'ask' })).status, 200);
   const readDeniedPrompt = await localPromptFor(roomId, 'OWNER-NOTE-WARNING-READ-DENIED',
     'OWNER-NOTE-WARNING-READ-DENIED: What should I check about the ledger date?');
   assert.equal(warningPacket(readDeniedPrompt), null, 'read_local denial suppresses owner-note warnings');
   assert.doesNotMatch(readDeniedPrompt, /Check the current ledger date before each answer\./);
-  assert.equal((await request('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' })).status, 200);
-  assert.equal((await request(modePath, 'PATCH', { mode: 'build', expectedMode: 'converse' })).status, 200);
+  assert.equal((await request(`/api/agents/${agent.id}`, 'PATCH', { approvalPolicy: '' })).status, 200);
 
   const selectedScope = { projectId: 'owner-warning-signed-scope', topicId: 'archive' };
   const memoryProposal = await signedRequest(paired.body.token, '/agent-link/v1/memory-mcp', {

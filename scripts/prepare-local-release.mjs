@@ -107,7 +107,7 @@ function validatePackageIdentity(packageJson, lockJson) {
   validateAllowlist(packageJson.files);
 }
 
-async function resolveNpmCli() {
+export async function resolveNpmCli() {
   const candidates = [];
   if (typeof process.env.npm_execpath === 'string' && process.env.npm_execpath.length > 0) {
     candidates.push(process.env.npm_execpath);

@@ -23,65 +23,10 @@ const state = {
 let modelSelectionPending = null;
 let incomingVoiceCallPollTimer = 0;
 let incomingVoiceCallPollInFlight = false;
-let workspaceFinderTimer = 0;
-let workspaceFinderGeneration = 0;
 const codexDeliveryReview = window.HexiGridCodexDeliveries.attach(document.querySelector('#ownerCodexDeliveries'), { request: api, refresh });
 let memoryLearningResumePending = false;
 let memoryLearningResumeMessage = '';
-let neuralMapSyncGeneration = 0;
-let neuralMapActiveAgentId = '';
-let neuralMapSyncController = null;
-let neuralMapSourceAgentId = '';
-let neuralMapSourceSyncHintTimer = 0;
-let neuralMapNextSourceRefresh = 0;
-let releaseInitialNeuralMap = null;
-const neuralMapMemoryWrites = new Set();
 let workspaceRefreshInFlight = null;
-let neuralActivityController = null;
-async function readNeuralActivity() {
-  const agentId = neuralMapActiveAgentId;
-  const frame = $('#neuralMapFrame');
-  if (state.activeView !== 'neural' || !agentId || frame?.dataset.ready !== 'true' ||
-      neuralActivityController || document.hidden || isStandaloneBrowser()) return;
-  const controller = new AbortController();
-  neuralActivityController = controller;
-  const timeout = setTimeout(() => controller.abort(), 10000);
-  const current = () => state.activeView === 'neural' && agentId === neuralMapActiveAgentId &&
-    neuralActivityController === controller && !document.hidden;
-  try {
-    const { events } = await api('/api/neural-map/activity?activityOnly=1&agent=' + encodeURIComponent(agentId),
-      { signal: controller.signal, reportConnectivity: false });
-    if (!current() || controller.signal.aborted) return;
-    frame.contentWindow.postMessage({ type:'context-activity', agentId, events }, location.origin);
-    if (Date.now() >= neuralMapNextSourceRefresh && !neuralMapSyncController) {
-      neuralMapNextSourceRefresh = Date.now() + 60_000;
-      if (roomEventStream?.readyState === 1) void loadNeuralMapSources(agentId);
-      else void refreshAgentProfiles();
-    }
-  } catch {
-    if (current()) frame.contentWindow.postMessage({ type:'context-activity', agentId, unavailable:true }, location.origin);
-  } finally {
-    clearTimeout(timeout);
-    if (neuralActivityController === controller) neuralActivityController = null;
-  }
-}
-let neuralActivityTimer;
-function stopNeuralActivity() {
-  clearInterval(neuralActivityTimer);
-  neuralActivityController?.abort();
-  neuralActivityController = null;
-}
-function syncNeuralActivityPolling() {
-  stopNeuralActivity();
-  if (state.activeView === 'neural' && !document.hidden && !isStandaloneBrowser()) {
-    neuralActivityTimer = setInterval(readNeuralActivity, 2000);
-  }
-}
-window.addEventListener('hexigrid:view-change', syncNeuralActivityPolling);
-document.addEventListener('visibilitychange', syncNeuralActivityPolling);
-window.addEventListener('pagehide', stopNeuralActivity);
-window.addEventListener('pageshow', syncNeuralActivityPolling);
-
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 
@@ -179,11 +124,74 @@ async function api(url, options = {}) {
   return body;
 }
 
+function showComputerRequest(request, worker) {
+  if (!request && worker) request = worker;
+  const panel = document.querySelector('#computerRequest');
+  if (!panel) return;
+  if (!request || !isHostBrowser() || !state.data || document.querySelector('#authGate')?.classList.contains('hidden') === false) {
+    panel.hidden = true;
+    delete panel.dataset.request;
+    panel.querySelector('p').textContent = '';
+    panel.querySelector('strong').textContent = '';
+    panel.querySelector('[data-allow]').onclick = panel.querySelector('[data-decline]').onclick = null;
+    return;
+  }
+  if (panel.dataset.busy || panel.dataset.request === request.id) return;
+  panel.dataset.request = request.id;
+  const job = request === worker;
+  panel.setAttribute('aria-label', job ? 'Worker request' : 'Computer access request');
+  panel.querySelector('[data-allow]').textContent = job ? 'Allow once' : 'Allow sharing';
+  panel.querySelector('strong').textContent = request.name + (job ? ' wants to run a worker' : ' wants to use this computer');
+  const detail = panel.querySelector('p');
+  const access = request.controlGranted ? 'see your screen and use the mouse and keyboard' : 'see your screen';
+  detail.textContent = job ? 'Run this request using ' + worker.model + '? Model usage may apply.\n\n' + worker.prompt : 'Allow ' + request.name + ' to ' + access + (request.textGranted ? ', including typing text' : '') + '? You can stop access in Device sharing.';
+  const respond = async decline => {
+    if (panel.dataset.busy || panel.dataset.request !== request.id) return;
+    panel.dataset.busy = 'true';
+    const buttons = panel.querySelectorAll('button');
+    buttons.forEach(button => button.disabled = true);
+    try {
+      const result = job
+        ? await api('/api/harness-jobs/' + encodeURIComponent(worker.id) + '/review', {method:'POST', body:JSON.stringify({allow:!decline})})
+        : await api('/api/desktop-bridge/start', {method:'POST', body:JSON.stringify({
+            requestId:request.id, linkId:request.linkId, approved:!decline, decline
+          })});
+      if (result.bridge && state.data?.settings) {
+        state.data.settings.desktopBridge = result.bridge;
+        renderChatComputerSharing(activeRoom());
+      }
+      showComputerRequest(null);
+      if (!decline) notify(job ? 'Worker request approved once.' : 'Computer sharing started for ' + request.name + '.');
+    } catch (error) {
+      if (panel.dataset.request === request.id) notify(error.message, true);
+    }
+    finally {
+      delete panel.dataset.busy;
+      buttons.forEach(button => button.disabled = false);
+    }
+  };
+  panel.querySelector('[data-allow]').onclick = () => respond(false);
+  panel.querySelector('[data-decline]').onclick = () => respond(true);
+  panel.hidden = false;
+}
+
 async function refreshIncomingVoiceCall() {
-  if (!state.data || incomingVoiceCallPollInFlight) return;
+  if (!state.data || incomingVoiceCallPollInFlight || isStandaloneBrowser()) return;
+  const workspace = state.data;
   incomingVoiceCallPollInFlight = true;
   try {
     const result = await api('/api/desktop-bridge');
+    if (state.data !== workspace) return;
+    showComputerRequest(result.computerRequests?.[0], result.workerRequest);
+    if (result.bridge && state.data.settings && document.querySelector('#chatActions')?.open !== true) {
+      const previous = state.data.settings.desktopBridge;
+      if (previous?.enabled !== result.bridge.enabled || previous?.startedAt !== result.bridge.startedAt || previous?.stoppedAt !== result.bridge.stoppedAt ||
+          previous?.ownerControlPaused !== result.bridge.ownerControlPaused || previous?.linkId !== result.bridge.linkId ||
+          Object.keys(previous?.sessions || {}).length !== Object.keys(result.bridge.sessions || {}).length) {
+        state.data.settings.desktopBridge = result.bridge;
+        renderChatComputerSharing(activeRoom());
+      }
+    }
     const bridge = result.callBridge || result.bridge || state.data.settings?.desktopBridge || state.data.desktopBridge || {};
     window.HexiGridIncomingVoiceCall?.update({
       request: api,
@@ -193,6 +201,7 @@ async function refreshIncomingVoiceCall() {
       transcripts: result.transcripts || []
     });
   } catch {
+    showComputerRequest(null);
     // Call monitoring must not interrupt normal app use or spam notices while
     // the local owner session is unavailable. A later poll retries once.
   } finally {
@@ -201,6 +210,12 @@ async function refreshIncomingVoiceCall() {
 }
 
 function startIncomingVoiceCallMonitor() {
+  // Only a hosted workspace has a desktop bridge. Android calls use the native session.
+  if (isStandaloneBrowser()) {
+    if (incomingVoiceCallPollTimer) window.clearInterval(incomingVoiceCallPollTimer);
+    incomingVoiceCallPollTimer = 0;
+    return;
+  }
   if (incomingVoiceCallPollTimer) return;
   void refreshIncomingVoiceCall();
   incomingVoiceCallPollTimer = window.setInterval(() => { void refreshIncomingVoiceCall(); }, 1000);
@@ -222,92 +237,6 @@ async function userInput(title, label, value = "", options = {}) {
   return result ? result[0] : null;
 }
 
-function openWorkspaceSearch() {
-  const dialog = $('#globalSearchDialog');
-  if (!dialog) return;
-  if (!dialog.open) dialog.showModal();
-  const input = $('#globalSearchInput');
-  if (input.dataset.searchBound !== 'true') {
-    input.addEventListener('input', event => scheduleWorkspaceSearch(event.target.value));
-    input.addEventListener('keydown', event => {
-      if (event.key !== 'Enter') return;
-      event.preventDefault();
-      $('#globalSearchResults [data-action="open-workspace-search-result"]')?.click();
-    });
-    input.dataset.searchBound = 'true';
-  }
-  input.value = '';
-  $('#globalSearchStatus').textContent = 'Search stays on this device. Enter at least 2 characters.';
-  $('#globalSearchResults').innerHTML = '';
-  requestAnimationFrame(() => input.focus());
-}
-
-function closeWorkspaceSearch() {
-  const dialog = $('#globalSearchDialog');
-  if (dialog?.open) dialog.close();
-}
-
-function scheduleWorkspaceSearch(query) {
-  clearTimeout(workspaceFinderTimer);
-  const trimmed = query.trim();
-  const results = $('#globalSearchResults');
-  const status = $('#globalSearchStatus');
-  if (trimmed.length < 2) {
-    ++workspaceFinderGeneration;
-    results.innerHTML = '';
-    status.textContent = 'Search stays on this device. Enter at least 2 characters.';
-    return;
-  }
-  status.textContent = 'Searching chats, agents, tasks and memory…';
-  workspaceFinderTimer = window.setTimeout(() => void runWorkspaceSearch(trimmed), 220);
-}
-
-async function runWorkspaceSearch(query) {
-  const generation = ++workspaceFinderGeneration;
-  const results = $('#globalSearchResults');
-  const status = $('#globalSearchStatus');
-  try {
-    const response = await api(`/api/search?q=${encodeURIComponent(query)}`);
-    if (generation !== workspaceFinderGeneration || !$('#globalSearchDialog')?.open || $('#globalSearchInput').value.trim() !== query) return;
-    const items = response.results || [];
-    const labels = { chat: 'Chat', agent: 'Agent', task: 'Task', 'memory-note': 'Memory', 'memory-fact': 'Memory fact', 'memory-skill': 'Skill' };
-    const icons = { chat: 'chat', agent: 'agents', task: 'tasks', 'memory-note': 'memory', 'memory-fact': 'memory', 'memory-skill': 'skill' };
-    results.innerHTML = items.length ? items.map(item => `<button type="button" class="workspace-search-result workspace-search-${['chat', 'agent', 'task', 'memory-note', 'memory-fact', 'memory-skill'].includes(item.kind) ? item.kind : 'other'}" role="option" data-action="open-workspace-search-result" data-result-kind="${escapeHtml(item.kind)}" data-result-id="${escapeHtml(item.id)}" data-result-agent="${escapeHtml(item.agentId || '')}" data-result-store="${escapeHtml(item.store || '')}" data-result-message="${escapeHtml(item.messageId || '')}" data-result-query="${escapeHtml(query)}"><span class="workspace-search-kind" data-icon="${icons[item.kind] || 'activity'}" aria-hidden="true"></span><span class="workspace-search-copy"><strong>${escapeHtml(item.title || 'Untitled')}</strong><small>${escapeHtml(item.subtitle || '')}</small>${item.excerpt ? `<em>${escapeHtml(item.excerpt)}</em>` : ''}</span><span class="workspace-search-type">${labels[item.kind] || 'Result'}</span></button>`).join('') : '<div class="workspace-search-empty"><strong>No matches found</strong><span>Try an agent name, chat phrase, task, or saved memory.</span></div>';
-    status.textContent = `${items.length} result${items.length === 1 ? '' : 's'} · local workspace search`;
-  } catch (error) {
-    if (generation !== workspaceFinderGeneration) return;
-    results.innerHTML = '<div class="workspace-search-empty"><strong>Search is unavailable</strong><span>Check that HexiGrid is connected, then try again.</span></div>';
-    status.textContent = `Search failed: ${error.message || 'local search request failed.'}`;
-  }
-}
-
-async function openWorkspaceSearchResult(target) {
-  const { resultKind: kind, resultId: id, resultAgent: agentId, resultStore: store, resultMessage: messageId, resultQuery: query } = target.dataset;
-  closeWorkspaceSearch();
-  if (kind === 'chat') {
-    if (!openChatMessage(id, messageId) && !openChatMessage(id)) notify('That chat is no longer available.', true);
-  } else if (kind === 'agent') {
-    showView('agents');
-    const search = $('#agentSearch');
-    search.value = target.querySelector('strong')?.textContent || '';
-    search.dispatchEvent(new Event('input', { bubbles: true }));
-    requestAnimationFrame(() => document.querySelector(`[data-agent-id="${CSS.escape(id)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
-  } else if (kind === 'task') {
-    openTaskCard(id);
-  } else if (kind.startsWith('memory-')) {
-    const resultStore = store || (kind === 'memory-fact' ? 'facts' : kind === 'memory-skill' ? 'skills' : 'notes');
-    showView(resultStore === 'skills' ? 'skills' : 'memory');
-    if (id && agentId && await state.memoryRecall?.focusRecord({ agentId, store: resultStore, id })) return;
-    const agentPicker = $('#memoryRecallAgent');
-    const storePicker = $('#memoryRecallStore');
-    const queryInput = $('#memoryRecallQuery');
-    if (agentPicker && agentId) agentPicker.value = agentId;
-    if (storePicker) storePicker.value = resultStore;
-    if (queryInput) queryInput.value = query || '';
-    if (state.memoryRecall) await state.memoryRecall.refresh();
-  }
-}
-
 function notify(message, error = false) {
   const toast = $("#toast");
   toast.textContent = message;
@@ -320,9 +249,11 @@ function agent(agentId) { return state.data.agents.find((item) => item.id === ag
 function linkedAgentName(link, fallback = "Connected agent") {
   return String(state.data?.agents?.find(item => item.id === link?.agentId)?.name || link?.identity?.name || link?.name || fallback).trim().slice(0, 120);
 }
-function agentListLabel(item) {
-  const duplicates = state.data.agents.filter((candidate) => candidate.name.trim().toLowerCase() === item.name.trim().toLowerCase());
-  return duplicates.length > 1 ? `${item.name} · ${String(item.id).slice(-6)}` : item.name;
+function agentListLabel(item, nameCounts) {
+  const key = item.name.trim().toLowerCase();
+  const duplicate = nameCounts instanceof Map ? nameCounts.get(key) > 1
+    : state.data.agents.some(candidate => candidate.id !== item.id && candidate.name.trim().toLowerCase() === key);
+  return duplicate ? `${item.name} · ${String(item.id).slice(-6)}` : item.name;
 }
 function providerUsesAccountSignIn(item) {
   return ['chatgpt-plan', 'grok-oauth', 'huggingface-oauth'].includes(item.apiStyle);
@@ -336,66 +267,66 @@ function providerCanAnswer(item) {
 }
 function activeRoom() { return state.data.rooms.find((room) => room.id === state.activeRoomId && !room.archived) || state.data.rooms.find((room) => !room.archived); }
 function approvalProfile(profileId) { return state.data.policyCatalog.approvalProfiles.find((profile) => profile.id === profileId); }
+function renderChatComputerSharing(room) {
+  const root = document.querySelector('#chatComputerSharing');
+  if (!root) return;
+  const links = room && isHostBrowser() && !window.HexiGridAndroidProviderHttp
+    ? (window.HexiGridViewRenderers?.currentAgentLinks(state.data) || []).filter(l => room.agentIds.includes(l.agentId))
+    : [];
+  root.hidden = !links.length;
+  root.replaceChildren();
+  for (const link of links) {
+    const label = agent(link.agentId)?.name || link.identity.name;
+    const caps = link.capabilities || [];
+    const enabled = caps.includes('desktop-view');
+    const bridge = state.data.settings.desktopBridge;
+    const active = bridge?.ownerControlPaused || bridge?.recoveryBlocked ||
+      (bridge?.linkId === link.id ? bridge.enabled : bridge?.sessions?.[link.id]?.enabled);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = !enabled ? 'Computer permissions for ' + label : active ? 'Manage sharing with ' + label : 'Share computer with ' + label;
+    button.onclick = async () => {
+      if (!enabled) return openAgentModal(link.agentId, {section:'permissions'});
+      if (active) return window.HexiGridManageAgentAccess(link.id);
+      const controlGranted = caps.includes('desktop-control');
+      const textGranted = controlGranted && caps.includes('desktop-type');
+      const access = controlGranted ? 'see your screen and use the mouse and keyboard' : 'see your screen';
+      if (!await userConfirm('Share this computer with ' + label + '?',
+        label + ' can ' + access + (textGranted ? ', including typing text' : '') + '. Camera and microphone stay off. Stop access in Device sharing.', 'Start sharing')) return;
+      if (!state.data || activeRoom()?.id !== room.id || !activeRoom()?.agentIds.includes(link.agentId)) return;
+      try {
+        const result = await api('/api/desktop-bridge/start', {method:'POST', body:JSON.stringify({
+          linkId:link.id, viewGranted:true, controlGranted, textGranted, approved:true, computerOnly:true
+        })});
+        state.data.settings.desktopBridge = result.bridge;
+        renderChatComputerSharing(activeRoom());
+        notify('Computer sharing started for ' + label + '.');
+      } catch (error) { notify(error.message, true); }
+    };
+    root.append(button);
+  }
+}
 function workMode(modeId) { return state.data.policyCatalog.workModes.find((mode) => mode.id === modeId); }
-function providerConnectionLabel(provider, providers = state.data?.providers || []) {
-  const label = providerAccountLabel(provider);
-  const identicalLabel = providers.some(other => other.id !== provider.id && other.apiStyle === provider.apiStyle && providerAccountLabel(other) === label);
-  return identicalLabel ? `${label} · ${provider.id.slice(-8)}` : label;
-}
-function chatGPTAccountPlan(provider) {
-  if (provider.apiStyle !== 'chatgpt-plan') return { name: '', reportedAt: null };
-  const reportedAt = Date.parse(provider.chatGPTPlanReportedAt || '');
-  if (typeof provider.chatGPTReportedPlan === 'string' && provider.chatGPTReportedPlan && Number.isFinite(reportedAt)) return { name: provider.chatGPTReportedPlan, reportedAt };
-  return { name: typeof provider.chatGPTPlanAtSignIn === 'string' ? provider.chatGPTPlanAtSignIn : '', reportedAt: null };
-}
-function providerAccountLabel(provider) {
-  const { name } = chatGPTAccountPlan(provider);
-  const plan = name.replace(/[-_]/g, ' ').replace(/^./, letter => letter.toUpperCase());
-  return plan ? `${provider.name} · ${plan}` : provider.name;
-}
-function availableModels() {
-  const providers = (state.data?.providers || []).filter(provider =>
-    provider.enabled && (!provider.capabilities || provider.capabilities.includes('chat')) && providerCanAnswer(provider));
-  const connectedModels = providers.flatMap(provider => {
-    const providerName = providerConnectionLabel(provider);
-    return provider.modelIds.map(model => {
-      const modelMeta = provider.modelMeta?.find(item => item.id === model) || null;
-      const androidApp = modelMeta?.kind === 'android-app';
-      const browser = provider.kind === 'browser-webllm';
-      const name = androidApp ? 'Phone app' : browser ? 'This device' : providerName;
-      return { id: `provider:${provider.id}:${model}`, label: `${name} / ${modelMeta?.label || model}`, free: provider.local,
-        provider: providerName, providerId: provider.id, remoteModel: model, browser, androidApp, lowestCost: modelMeta?.lowestCost === true,
-        supportedReasoningEfforts: modelMeta?.supportedReasoningEfforts, defaultReasoningEffort: modelMeta?.defaultReasoningEffort,
-        packageName: modelMeta?.packageName || '', cloud: !provider.local, local: provider.local, modelMeta };
-    });
-  });
-  const harnessModels = (state.data?.modelCatalog || []).map(model => model.harnessId === 'opencode'
-    ? { ...model, label: /^OpenCode\b/i.test(model.label) ? model.label : `OpenCode · ${model.label}` }
-    : model);
-  return [...harnessModels, ...connectedModels];
-}
-function modelInfo(modelId) { return availableModels().find((model) => model.id === modelId); }
-function modelAllowedByPreference(model) { return state.data.settings.modelPolicy !== 'free-only' || model.free; }
-function modelCostLabel(meta) {
-  const reference = meta?.planCreditReference;
-  if (Number.isFinite(reference?.multiplier)) {
-    const ratio = Number(reference.multiplier.toFixed(2));
-    return `${ratio}× credit ref.${meta.lowestCost ? ' · lowest reference rate' : ''}`;
+function chatAccessDefaults(room, modes) {
+  const workspace = state.data.settings.approvalPolicy;
+  const agents = (room.agentIds || []).map(agent).filter(Boolean);
+  const byPolicy = new Map();
+  for (const member of agents) {
+    const policy = modes.agentApprovalPolicy(member, workspace);
+    if (!byPolicy.has(policy)) byPolicy.set(policy, []);
+    byPolicy.get(policy).push(member);
   }
-  if (!meta?.lowestCost) return '';
-  return meta.lowestCostBasis === 'combined' ? 'lowest combined text rate' : 'lowest standard rates';
-}
-function modelOptions(selected, choices = availableModels()) {
-  const groups = new Map();
-  for (const model of choices) {
-    const group = model.harnessId === 'codex' ? 'Codex CLI'
-      : model.harnessId === 'opencode' ? 'OpenCode' : model.provider || 'Connected models';
-    const options = groups.get(group) || [];
-    const cost = modelCostLabel(model.modelMeta);
-    options.push(`<option value="${escapeHtml(model.id)}" ${model.id === selected ? "selected" : ""} ${modelAllowedByPreference(model) ? '' : 'disabled'}>${escapeHtml(model.label)}${model.free ? ' · no cost' : ''}${cost ? ` · ${cost}` : ''}</option>`);
-    groups.set(group, options);
+  if (byPolicy.size > 1) {
+    const details = [...byPolicy].map(([policy, members]) =>
+      `<div><dt>${escapeHtml(approvalProfile(policy).label)}</dt><dd>${escapeHtml(members.map(agentListLabel).join(', '))}</dd></div>`).join('');
+    return { label: 'Per agent', description: 'Use each agent’s access shown below.', details: `<strong>Agent defaults</strong><dl>${details}</dl>` };
   }
-  return [...groups].map(([label, options]) => `<optgroup label="${escapeHtml(label)}">${options.join('')}</optgroup>`).join("") || '<option value="">No model connected</option>';
+  const policy = byPolicy.keys().next().value || modes.agentApprovalPolicy(null, workspace);
+  const label = approvalProfile(policy).label;
+  const description = agents.some(member => member.approvalPolicy)
+    ? `${agents.length > 1 ? 'All agents use' : 'This agent uses'} ${label}.`
+    : `Workspace default (${label}).`;
+  return { label, description, details: '' };
 }
 
 function renderChatPolicyControls() {
@@ -403,25 +334,47 @@ function renderChatPolicyControls() {
   const approvals = $('#chatApprovalChoices');
   if (!mode || !approvals || !state.data) return;
   const room = activeRoom();
+  renderChatComputerSharing(room);
   const options = state.data.policyCatalog.workModes
     .map(({ id, label }) => `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`)
     .join('');
   if (mode.innerHTML !== options) mode.innerHTML = options;
-  mode.value = window.HexiGridChatWorkMode?.chatWorkMode(room) || 'converse';
-  mode.disabled = !room || room.archived || !window.HexiGridChatWorkMode || mode.dataset.saving === 'true';
-  const profiles = state.data.policyCatalog.approvalProfiles;
-  const label = profile => profile.id === 'full' ? 'Full access' : profile.label;
+  const modes = window.HexiGridChatWorkMode;
+  mode.value = modes?.chatWorkMode(room) || 'converse';
+  const unavailable = !room || room.archived || !modes?.agentApprovalPolicy;
+  mode.disabled = unavailable || mode.dataset.saving === 'true';
+  approvals.disabled = unavailable || approvals.dataset.saving === 'true';
+  const label = $('#chatApprovalLabel');
+  const override = $('#chatApprovalOverride');
+  override.hidden = unavailable || !room.approvalPolicy;
+  if (unavailable) {
+    label.textContent = 'Access';
+    approvals.replaceChildren();
+    delete approvals.dataset.catalog;
+    return;
+  }
+  const defaults = chatAccessDefaults(room, modes);
+  const active = approvalProfile(room.approvalPolicy);
+  label.textContent = active?.label || defaults.label;
+  const modeHelp = mode.value === 'plan'
+    ? 'Plan limits this chat to reading and planning. Choose Build under + to allow project changes.'
+    : mode.value === 'build'
+      ? 'Build allows project changes and tools in this chat within existing permissions.'
+      : mode.value === 'converse'
+        ? `${workMode(mode.value).description} Choose Build under + for project changes.`
+        : `${workMode(mode.value).label} mode applies only to this chat. Choose Build under + for project changes.`;
+  const profiles = [{ id: '', label: 'Follow defaults', description: defaults.description }, ...state.data.policyCatalog.approvalProfiles];
   const catalogKey = JSON.stringify(profiles);
   if (approvals.dataset.catalog !== catalogKey) {
-    approvals.innerHTML = '<legend class="sr-only">Approval level for this chat</legend>' + profiles.map(profile =>
-      `<label class="composer-approval-choice"><input type="radio" name="composerApproval" value="${escapeHtml(profile.id)}"><span><strong>${escapeHtml(label(profile))}</strong><small>${escapeHtml(profile.description)}</small></span><i aria-hidden="true">✓</i></label>`).join('');
+    approvals.innerHTML = '<legend class="sr-only">Access for this chat</legend><p class="chat-mode-help"></p>' + profiles.map(profile =>
+      `<label class="composer-approval-choice"><input type="radio" name="composerApproval" value="${escapeHtml(profile.id)}"><span><strong>${escapeHtml(profile.label)}</strong><small>${escapeHtml(profile.description)}</small></span><i aria-hidden="true">✓</i></label>`).join('') +
+      '<div class="chat-agent-defaults"></div>';
     approvals.dataset.catalog = catalogKey;
   }
-  const selected = window.HexiGridChatWorkMode?.chatApprovalPolicy(room, state.data.settings.approvalPolicy);
-  const active = profiles.find(profile => profile.id === selected);
-  $('#chatApprovalLabel').textContent = active ? label(active) : 'Approvals';
-  approvals.disabled = !room || room.archived || !window.HexiGridChatWorkMode || approvals.dataset.saving === 'true';
-  for (const input of approvals.querySelectorAll('input')) input.checked = input.value === active?.id;
+  approvals.querySelector('.chat-mode-help').textContent = modeHelp;
+  const details = approvals.querySelector('.chat-agent-defaults');
+  if (details.innerHTML !== defaults.details) details.innerHTML = defaults.details;
+  for (const input of approvals.querySelectorAll('input')) input.checked = input.value === (active?.id || '');
 }
 
 function safeAgentColor(value) { return /^#[0-9a-f]{6}$/i.test(String(value || "")) ? String(value) : "#8d7dff"; }
@@ -431,17 +384,21 @@ function colorTile(value, className = "avatar-color-layer") {
 }
 function levelClass(value, maximum = 100) { return `level-${Math.max(0, Math.min(20, Math.round((Number(value) || 0) / Math.max(1, maximum) * 20)))}`; }
 
-function avatarMarkup(item, className = "agent-avatar") {
+function avatarMarkup(item, className = "agent-avatar", attachPhoto = true) {
   const fallback = escapeHtml(item.avatar || initials(item.name));
   const color = safeAgentColor(item.color);
-  if (item.avatarImage) return `<div class="${className} has-photo">${colorTile(color)}<span class="avatar-initials">${fallback}</span><img class="avatar-photo" src="${escapeHtml(item.avatarImage)}" alt="${escapeHtml(item.name)} profile picture" /></div>`;
+  if (item.avatarImage) {
+    const photo = attachPhoto ? `src="${escapeHtml(item.avatarImage)}"`
+      : `data-avatar-agent="${escapeHtml(item.id || '')}" decoding="async" loading="lazy"`;
+    return `<div class="${className} has-photo">${colorTile(color)}<span class="avatar-initials">${fallback}</span><img class="avatar-photo" ${photo} alt="${escapeHtml(item.name)} profile picture" /></div>`;
+  }
   return `<div class="${className}">${colorTile(color)}<span class="avatar-initials">${fallback}</span></div>`;
 }
 window.HexiGridAvatarMarkup = avatarMarkup;
-window.HexiGridAgentProfileAvatar = (item, className = 'agent-avatar', buttonClass = 'agent-profile-avatar') => {
+window.HexiGridAgentProfileAvatar = (item, className = 'agent-avatar', buttonClass = 'agent-profile-avatar', attachPhoto = true, nameCounts) => {
   if (!item?.id) return avatarMarkup(item || { name: 'Agent' }, className);
-  const label = agentListLabel(item);
-  return `<button type="button" class="${buttonClass}" data-action="edit-agent" data-agent-id="${escapeHtml(item.id)}"${item.avatarImage ? ' data-agent-section="appearance"' : ''} aria-label="Open ${escapeHtml(label)} profile from avatar" title="Open ${escapeHtml(label)} profile">${avatarMarkup(item, className)}</button>`;
+  const label = agentListLabel(item, nameCounts);
+  return `<button type="button" class="${buttonClass}" data-action="edit-agent" data-agent-id="${escapeHtml(item.id)}"${item.avatarImage ? ' data-agent-section="appearance"' : ''} aria-label="Open ${escapeHtml(label)} profile from avatar" title="Open ${escapeHtml(label)} profile">${avatarMarkup(item, className, attachPhoto)}</button>`;
 };
 document.addEventListener('error', (event) => {
   if (event.target instanceof HTMLImageElement && event.target.matches('.avatar-photo')) {
@@ -455,7 +412,16 @@ const guideTopics = window.HEXIGRID_GUIDES || {};
 
 function renderOverview() {
   window.HexiGridViewRenderers.renderOverview({ state, $, escapeHtml, timeAgo, workMode, approvalProfile, renderAgentCard, avatarMarkup, agentRosterConnectionState });
+  refreshOverviewHealth();
 }
+function refreshOverviewHealth() {
+  const active = () => state.activeView === 'overview' && state.data && !isStandaloneBrowser() &&
+    !document.hidden && $('#authGate')?.classList.contains('hidden');
+  if (active()) void window.HexiGridConnections?.refreshHealth?.(api, active);
+}
+window.addEventListener('hexigrid:view-change', refreshOverviewHealth);
+window.addEventListener('hexigrid:workspace-unlocked', refreshOverviewHealth);
+document.addEventListener('visibilitychange', refreshOverviewHealth);
 
 
 function renderUsage() {
@@ -466,6 +432,11 @@ function renderUsage() {
 
 function renderModels() {
   window.HexiGridViewRenderers.renderModels({ state, $, escapeHtml, availableModels, modelOptions, modelAllowedByPreference, avatarMarkup, selectionPending: modelSelectionPending });
+  const backup = $('#fallbackModelSelect');
+  const standalone = Boolean(state.data.bridge?.standaloneBrowser);
+  $('#fallbackModelField').hidden = standalone;
+  backup.disabled = standalone || Boolean(modelSelectionPending);
+  if (!standalone) backup.innerHTML = fallbackModelOptions(modelSelectionPending?.fallbackModel ?? state.data.settings.fallbackModel);
   const saved = state.data.settings.assistantModel;
   const model = modelInfo(saved ?? state.data.settings.model);
   const selected = model && !model.androidApp && modelAllowedByPreference(model) ? model : null;
@@ -475,7 +446,7 @@ function renderModels() {
     return;
   }
 
-  $("#assistantModelBadge").textContent = !selected ? "Choose a model" : selected.browser ? "On this device" : selected.androidApp ? "Phone app" : selected.cloud ? "Cloud model" : "Default model";
+  $("#assistantModelBadge").textContent = !selected ? "Choose a model" : selected.browser ? "On this device" : selected.cloud ? "Cloud model" : "Default model";
   $("#assistantModelDetail").textContent = !selected ? "Choose a default model to ask HexiGrid a question."
     : selected.browser ? `${selected.label} answers on this device.`
         : `${selected.label} receives your question and workspace setup context.`;
@@ -498,145 +469,6 @@ function renderActivity(newPageFrom) {
 function renderSettings() {
   window.HexiGridViewRenderers.renderSettings({ state, $, $$, escapeHtml, initials });
   renderOwnerPhoto();
-}
-
-function agentMediaStatus(message) {
-  return Object.assign(document.createElement('p'), { className: 'media-library-empty', textContent: message });
-}
-
-async function renderLinkedKnowledge(agentId, category, root) {
-  const isMedia = category === 'Agent media';
-  const loadId = crypto.randomUUID();
-  root.dataset.loadId = loadId;
-  root.replaceChildren();
-  if (isMedia) root.append(agentMediaStatus(agentId ? 'Loading agent media…' : 'No agents available.'));
-  if (!agentId) return;
-  const content = document.createDocumentFragment();
-  try {
-    let after = '';
-    const mediaItems = isMedia && !isStandaloneBrowser()
-      ? (await api(`/api/media/linked?agentId=${encodeURIComponent(agentId)}`)).items || []
-      : [];
-    do {
-      const params = new URLSearchParams({ category, limit: '30', ...(after ? { after } : {}) });
-      const result = await api(`/api/agents/${encodeURIComponent(agentId)}/memory-facts?${params}`);
-      if (root.dataset.loadId !== loadId || !root.isConnected) return;
-      const saved = after ? [] : mediaItems.map(item => ({ id:item.id, text:item.text, metadata:{ linkedProfile:item } }));
-      for (const fact of [...saved, ...(result.facts || []).filter(fact => !mediaItems.some(item =>
-        item.sourceId === fact.metadata?.linkedProfile?.sourceId))]) {
-        const record = fact.metadata?.linkedProfile;
-        if (typeof record?.title !== 'string' || typeof fact.text !== 'string') continue;
-        const section = document.createElement('section');
-        const title = document.createElement('h3');
-        const description = document.createElement('p');
-        title.textContent = record.goalStatus ? `${record.title} · ${record.goalStatus}` : record.title;
-        let summary = fact.text.startsWith(record.title + '\n\n') ? fact.text.slice(record.title.length + 2) : fact.text;
-        const fileName = typeof record.file === 'string' ? record.file.split('/').at(-1) : '';
-        const hasSource = typeof record.url === 'string' && record.url.startsWith('https://');
-        const actions = isMedia ? document.createElement('div') : section;
-        if (isMedia) {
-          for (const suffix of [fileName && `Workspace file: ${record.file}`, record.url && `Source: ${record.url}`].filter(Boolean)) {
-            if (summary === suffix) summary = '';
-            else if (summary.endsWith('\n\n' + suffix)) summary = summary.slice(0, -suffix.length - 2);
-          }
-          section.className = 'agent-media-card';
-          actions.className = 'agent-media-actions';
-          const format = fileName.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase() || (fileName ? 'FILE' : 'LINK');
-          const badge = Object.assign(document.createElement('span'), { className: 'media-kind-badge', textContent: format });
-          const details = Object.assign(document.createElement('div'), { className: 'agent-media-details' });
-          details.append(title);
-          if (summary) details.append(description);
-          if (fileName) details.append(Object.assign(document.createElement('small'), { textContent: fileName }));
-          if (fileName || hasSource) section.append(badge);
-          section.append(details);
-        } else {
-          section.append(title, description);
-        }
-        description.textContent = summary;
-        if (fileName) {
-          const url = `/api/workspace/file?download=1&path=${encodeURIComponent(record.file)}`;
-          const download = Object.assign(document.createElement('a'), { href: url, download: fileName, textContent: 'Download file' });
-          if (isMedia) download.className = 'secondary-button';
-          actions.append(download);
-          if (record.kind === 'media' && window.HexiGridPlayAgentMedia) {
-            const play = Object.assign(document.createElement('button'), { type: 'button', className: isMedia ? 'secondary-button' : 'text-button', textContent: 'Play' });
-            play.addEventListener('click', () => window.HexiGridPlayAgentMedia({ id: fact.id, title: record.title, fileName, url }));
-            if (window.HexiGridPlayAgentMedia.supports(fileName)) actions.prepend(play);
-          }
-        }
-        if (hasSource) {
-          actions.append(Object.assign(document.createElement('a'), { href: record.url, target: '_blank', rel: 'noopener noreferrer', className: isMedia ? 'secondary-button' : '', textContent: 'Open source' }));
-        }
-        if (isMedia && actions.childElementCount) section.append(actions);
-        content.append(section);
-      }
-      after = result.nextCursor || '';
-    } while (after);
-  } catch (error) {
-    if (root.dataset.loadId === loadId && root.isConnected) {
-      if (isMedia) root.replaceChildren(agentMediaStatus(error.message));
-      else root.textContent = error.message;
-    }
-    return;
-  }
-  if (isMedia && !content.childElementCount) content.append(agentMediaStatus('No media saved for this agent.'));
-  if (root.dataset.loadId === loadId && root.isConnected) root.replaceChildren(content);
-}
-
-function renderAgentKnowledgeCollection(picker, category, root) {
-  if (!state.data || !picker) return;
-  const agents = state.data.agents || [];
-  const selected = picker.value || neuralMapActiveAgentId;
-  picker.innerHTML = agents.map(agent => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agentListLabel(agent))}</option>`).join('');
-  if (agents.some(agent => agent.id === selected)) picker.value = selected;
-  void renderLinkedKnowledge(picker.value, category, root);
-}
-const renderLinkedAgentGoals = () => renderAgentKnowledgeCollection($('#linkedGoalsAgent'), 'Agent goal', $('#linkedAgentGoals'));
-const renderLinkedAgentMedia = () => renderAgentKnowledgeCollection($('#linkedMediaAgent'), 'Agent media', $('#linkedAgentMedia'));
-
-function renderAgentRules(preferredAgentId = '') {
-  const picker = $('#rulesAgent');
-  if (!picker || !state.data) return;
-  const agents = state.data.agents || [];
-  const selected = preferredAgentId || picker.value || neuralMapActiveAgentId;
-  picker.innerHTML = agents.map(agent => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agentListLabel(agent))}</option>`).join('');
-  if (agents.some(agent => agent.id === selected)) picker.value = selected;
-  const agent = agents.find(item => item.id === picker.value);
-  const entries = [['Personality', agent?.personality], ['Instructions', agent?.instructions], ['Rules', agent?.rules]]
-    .filter(([, value]) => typeof value === 'string' && value.trim());
-  const content = $('#selectedAgentRules');
-  content.replaceChildren();
-  for (const [title, value] of entries) {
-    const section = document.createElement('section');
-    const heading = document.createElement('h3');
-    const text = document.createElement('p');
-    heading.textContent = title;
-    text.textContent = value.trim();
-    section.append(heading, text);
-    content.append(section);
-  }
-  if (!agent) content.textContent = 'Choose an agent to see its rules.';
-  const communication = state.data.settings?.communicationGuide || state.data.communicationDefaults;
-  if (agent && agent.useGlobalCommunication !== false && communication?.enabled !== false) {
-    const examples = (communication?.examples || []).map(example =>
-      [example.situation && `Situation: ${example.situation}`, example.avoid && `Avoid: ${example.avoid}`, example.prefer && `Prefer: ${example.prefer}`].filter(Boolean).join('\n'));
-    const guide = [communication?.instructions, ...examples].filter(Boolean).join('\n\n');
-    if (guide.trim()) {
-      const details = document.createElement('details');
-      const summary = document.createElement('summary');
-      const text = document.createElement('p');
-      summary.textContent = 'Shared communication';
-      text.textContent = guide;
-      details.append(summary, text);
-      content.append(details);
-    }
-  }
-  $('#editSelectedAgentRules').disabled = !agent;
-  if (state.activeView === 'rules' && agent) {
-    const linked = document.createElement('div');
-    content.append(linked);
-    void renderLinkedKnowledge(agent?.id, 'Agent rule', linked);
-  }
 }
 
 function ownerPhotoCrop(image, zoom, horizontal, vertical) {
@@ -763,8 +595,8 @@ function renderDeviceNotice() {
   if (!isPhone || sessionStorage.getItem("hexigrid-device-notice") === "hidden") return notice.classList.add("hidden");
   const messages = {
     workspace: window.HexiGridAndroidWorkspace ? "Choose a text file on this device to edit it. Agent file access and commands are not yet available here." : "Files and commands run on the linked HexiGrid computer. Your phone safely controls them from here.",
-    models: window.HexiGridAndroidProviderHttp ? "Run a model on this phone, connect a compatible local model server, or add a provider API key." : "Local AI models run on the linked computer. Your phone can still choose and use them.",
-    setup: "Windows-only runners stay on the linked computer. Phone controls remain available after pairing."
+    models: window.HexiGridAndroidProviderHttp ? "Open Manage AI connections to sign in to a provider, add an API key or set up a local model." : "Local AI models run on the linked computer. Your phone can still choose and use them.",
+    setup: "Use this device on its own or sign in with the same Google account to sync your workspace. Sign in to your AI providers on each device."
   };
   if (!messages[state.activeView]) return notice.classList.add('hidden');
   $("#deviceNoticeText").textContent = messages[state.activeView];
@@ -883,36 +715,62 @@ async function resumeMemoryLearning() {
   }
 }
 
+// Queue only the renderer, never a snapshot. Repeated phone syncs coalesce,
+// and returning to an unchanged panel leaves its draft and scroll position intact.
+const pendingPhonePanels = new Map();
+
+function renderPendingPhonePanel(view) {
+  const render = pendingPhonePanels.get(view);
+  if (!render) return;
+  pendingPhonePanels.delete(view);
+  withModelCatalog(render);
+}
+
 function renderAll({ preserveCommunication = false } = {}) {
   if (!state.data) return;
+  if (isStandaloneBrowser()) withModelCatalog(() => renderWorkspacePanels(true, preserveCommunication));
+  else renderWorkspacePanels(false, preserveCommunication);
+  window.dispatchEvent(new CustomEvent("hexigrid:rendered"));
+}
+
+function renderWorkspacePanels(phone, preserveCommunication) {
+  const panel = (view, render) => {
+    if (phone && state.activeView !== view) {
+      pendingPhonePanels.set(view, render);
+      return;
+    }
+    pendingPhonePanels.delete(view);
+    render();
+  };
   renderMemoryLearningNotice();
   renderAccess();
-  renderOverview();
-  renderAgents();
-  renderAgentRules();
-  renderRooms();
-  renderModels();
-  renderSetup();
-  renderActivity();
-  renderUsage();
-  if (typeof renderProviders === 'function') renderProviders();
-  if (typeof renderTasks === 'function') renderTasks();
-  if (typeof renderPlugins === 'function') renderPlugins();
-  if (typeof renderSecurity === 'function') renderSecurity();
-  renderGuide();
+  if (!phone || state.activeView === 'overview') renderOverview();
+  else $('#agentCountNav').textContent = state.data.agents.length;
+  if (!phone || state.activeView === 'agents') renderAgents();
+  if (!phone || state.activeView === 'rules') renderAgentRules();
+  panel('room', renderRooms);
+  if (!phone || state.activeView === 'models' || state.activeView === 'assistant') renderModels();
+  panel('setup', renderSetup);
+  if (!phone || state.activeView === 'activity') renderActivity();
+  if (!phone || state.activeView === 'usage') renderUsage();
+  // The directory registers saved routes even when their workbench is hidden.
+  if (phone && state.activeView !== 'providers' && !state.activeView.startsWith('connect-')) window.renderConnectionDirectory?.();
+  else if (typeof renderProviders === 'function') renderProviders();
+  if (typeof renderTasks === 'function') panel('tasks', renderTasks);
+  if (typeof renderPlugins === 'function') panel('plugins', renderPlugins);
+  if (typeof renderSecurity === 'function') panel('settings', renderSecurity);
   renderSettings();
   renderNetwork();
-  if (!preserveCommunication) renderCommunication();
+  if (!preserveCommunication) panel('communication', renderCommunication);
   syncNeuralMapTypes();
   syncNeuralMapProfiles();
-  scheduleNeuralRecordRefresh();
+  if (workspaceRefreshInFlight && (!phone || !phoneMapIsCurrent())) scheduleNeuralRecordRefresh();
   const hasModels = availableModels().length > 0;
   const connectionButton = $("#localStatus").closest('.connection-pill');
   $("#localStatus").textContent = "Add connection";
   connectionButton.classList.toggle('has-models', hasModels);
   connectionButton.setAttribute('aria-label', 'Add connection');
   connectionButton.title = 'Add connection';
-  window.dispatchEvent(new CustomEvent("hexigrid:rendered"));
 }
 
 let mobileNavigationTrigger = null;
@@ -992,758 +850,6 @@ function viewFromHash(hash) {
     ? candidate : 'room';
 }
 
-function ensureNeuralMap() {
-  const frame = $('#neuralMapFrame');
-  if (!frame) return;
-  if (frame.dataset.started === 'true') {
-    if (frame.dataset.ready === 'true') syncNeuralMapProfiles();
-    return;
-  }
-  frame.dataset.started = 'true';
-  frame.addEventListener('load', () => {
-    frame.dataset.ready = 'true';
-    syncNeuralMapTheme();
-    syncNeuralMapTypes();
-    syncNeuralMapProfiles(true);
-  }, { once: true });
-  frame.src = frame.dataset.src;
-}
-
-function syncNeuralMapTypes() {
-  const types = state.data?.settings?.neuralMapTypes?.types || [];
-  window.HexiGridNavigation?.setMapTypes(types);
-  if (state.activeView === 'memory' && state.activeMapTypeId) {
-    const active = types.find(type => type.id === state.activeMapTypeId && !type.archived);
-    if (!active) { showView('memory'); return; }
-    $('#viewTitle').textContent = active.label;
-    $('#humanMemoryRecall .memory-review-heading h3').textContent = active.label;
-    state.memoryRecall?.refreshLabels?.();
-  }
-  const frame = $('#neuralMapFrame');
-  if (!frame?.contentWindow || frame.dataset.ready !== 'true') return;
-  frame.contentWindow.postMessage({ type:'hexigrid-map-types',
-    config:state.data?.settings?.neuralMapTypes || { revision:0, types:[] } }, window.location.origin);
-}
-window.addEventListener('hexigrid:navigation-ready', syncNeuralMapTypes);
-
-function syncNeuralMapTheme() {
-  const frame = $('#neuralMapFrame');
-  if (!frame?.contentWindow || frame.dataset.ready !== 'true') return;
-  const root = document.documentElement;
-  const styles = getComputedStyle(root);
-  const names = ['bg', 'surface', 'surface-2', 'surface-3', 'line', 'line-bright',
-    'text', 'muted', 'dim', 'violet', 'violet-soft', 'mint', 'mint-soft', 'amber', 'red'];
-  const colors = Object.fromEntries(names.map(name => [name, styles.getPropertyValue(`--${name}`).trim()]));
-  frame.contentWindow.postMessage({
-    type: 'hexigrid-theme',
-    theme: root.dataset.theme || 'aurora-dark',
-    light: styles.colorScheme === 'light' || (root.dataset.theme || '').endsWith('-light'),
-    colors
-  }, window.location.origin);
-}
-
-function syncNeuralMapProfiles(initialize = false) {
-  const frame = $('#neuralMapFrame');
-  if (state.activeView !== 'neural' || !frame?.contentWindow || frame.dataset.ready !== 'true') return;
-  const profiles = (state.data?.agents || []).map((profile, index) => ({
-    bboBuddyId: String(profile.id),
-    name: profile.name,
-    persona: profile.personality || '',
-    avatarImage: profile.avatarImage || '',
-    model: profile.model || '',
-    colorIdx: index % 8
-  }));
-  // Let the embedded map restore its saved active buddy on first load. It
-  // reports that profile back through the existing bridge; only fall back
-  // when the previously selected HexiGrid profile no longer exists.
-  if (neuralMapActiveAgentId && !profiles.some((profile) => profile.bboBuddyId === neuralMapActiveAgentId)) {
-    neuralMapActiveAgentId = profiles[0]?.bboBuddyId || '';
-  }
-  frame.contentWindow.postMessage({
-    type: initialize ? 'init-buddies' : 'sync-buddies',
-    profiles,
-    ownerName: state.data?.settings?.owner?.displayName || '',
-    activeBboBuddyId: neuralMapActiveAgentId || null,
-    persistLocalBrain: true
-  }, window.location.origin);
-  if (!profiles.length) {
-    neuralMapSyncController?.abort();
-    neuralMapSourceAgentId = '';
-    setNeuralMapStatus('Create an agent profile to populate its Neural Map.', 'empty');
-    releaseInitialNeuralMap?.(); releaseInitialNeuralMap = null;
-  }
-}
-
-function setNeuralMapStatus(message, state = 'info') {
-  const status = $('#neuralMapStatus');
-  if (!status) return;
-  status.textContent = message;
-  status.dataset.state = state;
-  const retry = $('#neuralMapRetry');
-  if (retry) retry.hidden = state !== 'partial' && state !== 'error';
-  if (state === 'empty') {
-    const details = $('#neuralMapSourceDetailsText');
-    if (details) details.textContent = message;
-  }
-}
-
-$('#neuralMapRetry')?.addEventListener('click', () => {
-  void loadNeuralMapSources();
-});
-
-async function loadNeuralMapSources(agentId = neuralMapActiveAgentId) {
-  const frame = $('#neuralMapFrame');
-  const profile = state.data?.agents?.find((item) => item.id === agentId);
-  if (state.activeView !== 'neural' || !frame?.contentWindow || frame.dataset.ready !== 'true' || !profile) return;
-  neuralMapNextSourceRefresh = Date.now() + 60_000;
-  const generation = ++neuralMapSyncGeneration;
-  neuralMapSyncController?.abort();
-  const controller = new AbortController();
-  neuralMapSyncController = controller;
-  const sourceDetails = $('#neuralMapSourceDetailsText');
-  if (neuralMapSourceAgentId !== agentId && sourceDetails) sourceDetails.textContent = 'Loading saved records…';
-  neuralMapSourceAgentId = agentId;
-  const readSource = async path => {
-    const requestController = new AbortController();
-    const abort = () => requestController.abort();
-    if (controller.signal.aborted) abort();
-    else controller.signal.addEventListener('abort', abort, { once: true });
-    const timer = window.setTimeout(abort, 15000);
-    try { return await api(path, { signal: requestController.signal, reportConnectivity: false }); }
-    catch (error) {
-      if (requestController.signal.aborted && !controller.signal.aborted) throw new Error('The source request timed out.');
-      throw error;
-    } finally {
-      window.clearTimeout(timer);
-      controller.signal.removeEventListener('abort', abort);
-    }
-  };
-  const sources = [];
-  const warnings = [];
-  const preserveSources = [];
-  const configuredTypes = new Map((state.data.settings?.neuralMapTypes?.types || []).map(type => [type.id, type]));
-  const memoryType = fact => {
-    const type = fact.metadata?.linkedProfile?.kind;
-    if (type === 'rule' || type === 'goal') return type.toUpperCase();
-    const mapType = fact.metadata?.neuralMapType;
-    return configuredTypes.has(mapType) && String(mapType).startsWith('CUSTOM_') ? mapType : 'MEMORY';
-  };
-  const add = (type, source, id, label, summary = '', detail = '', extra = {}) => {
-    if (!['AGENT','MEMORY','RULE','SKILL','GOAL'].includes(type) && !configuredTypes.has(type)) return;
-    if (!String(label || summary || detail).trim()) return;
-    sources.push({ type, source, id: String(id || `${source}-${sources.length + 1}`), label: String(label).slice(0, 120),
-      summary: String(summary).slice(0, 12000), detail: String(detail).slice(0, 12000), agentId: profile.id, ...extra });
-  };
-  const displayName = agentListLabel(profile);
-  window.clearTimeout(neuralMapSourceSyncHintTimer);
-  const loadingStatus = `Reading ${displayName}’s current HexiGrid sources…`;
-  const sourceSyncHintTimer = window.setTimeout(() => {
-    if (generation !== neuralMapSyncGeneration || controller.signal.aborted) return;
-    const status = $('#neuralMapStatus');
-    if (status?.textContent === loadingStatus) {
-      setNeuralMapStatus(`${displayName} · Live HexiGrid sources are taking longer than expected. Your saved map remains available; reopen the map to retry.`, 'partial');
-    }
-  }, 30000);
-  neuralMapSourceSyncHintTimer = sourceSyncHintTimer;
-  try {
-    setNeuralMapStatus(loadingStatus, 'loading');
-    const link = (state.data.agentLinks || []).find((item) => item.agentId === profile.id && (item.authorizationStatus || item.status) === 'connected');
-    const modelLabel = modelInfo(profile.model)?.label || profile.model || 'No model selected';
-    const tools = Object.entries(profile.bindings?.tools || {}).filter(([, enabled]) => enabled === true).map(([name]) => name);
-    const anchorId = `profile-${profile.id}`;
-    add('AGENT', 'agent-profile', anchorId, displayName,
-      [profile.role, modelLabel, link ? `Linked · ${(link.capabilities || []).join(', ') || 'no capabilities listed'}` : profile.transport || 'Not connected'].filter(Boolean).join(' · '),
-      [`Specialties: ${(profile.specialties || []).join(', ') || 'Not set'}`, `Memory: ${profile.useMemories === false ? 'off' : 'on'}`, `Tools: ${tools.join(', ') || 'No agent tools configured'}`].join('\n'),
-      { anchor: true });
-
-    for (const [key, label] of [['personality', 'Personality'], ['instructions', 'Standing instructions'], ['rules', 'Rules and boundaries']]) {
-      if (profile[key]) add('RULE', 'agent-profile', `${profile.id}-${key}`, label, profile[key], `Source: ${displayName} profile · ${label}`);
-    }
-    const communication = state.data.settings?.communicationGuide || state.data.communicationDefaults;
-    if (profile.useGlobalCommunication !== false && communication?.enabled !== false &&
-        (communication?.instructions || communication?.examples?.length)) {
-      const examples = (communication.examples || []).map((example, index) =>
-        `${index + 1}. Situation: ${example.situation || ''}\n   Avoid: ${example.avoid || ''}\n   Prefer: ${example.prefer || ''}`).join('\n\n');
-      add('RULE', 'communication-guide', `${profile.id}-communication-guide`, 'Shared communication style',
-        communication.instructions || 'Shared examples guide tone and phrasing.', examples || 'Source: HexiGrid conversation style settings.');
-    }
-    const readPages = async (path, collection, limit, baseParams = {}) => {
-      const rows = [];
-      let after = '';
-      const seen = new Set();
-      do {
-        const params = new URLSearchParams({ ...baseParams, limit: String(limit), ...(after ? { after } : {}) });
-        const result = await readSource(`${path}?${params}`);
-        if (!Array.isArray(result?.[collection])) throw new Error('The source response was incomplete.');
-        rows.push(...result[collection]);
-        const next = result?.nextCursor ?? '';
-        if (typeof next !== 'string') throw new Error('The source returned an invalid page cursor.');
-        if (!next) break;
-        if (seen.has(next)) throw new Error('The source returned a repeated page cursor.');
-        seen.add(next);
-        after = next;
-      } while (!controller.signal.aborted);
-      return rows;
-    };
-    const basePath = `/api/agents/${encodeURIComponent(profile.id)}`;
-    const sourceReads = await Promise.allSettled([
-      readPages(`${basePath}/memory-facts`, 'facts', 100, { standing: 'all', kind: 'all', depth: '0' }),
-      readSource(`${basePath}/memories?manage=1`).then(result => {
-        if (!Array.isArray(result?.memories)) throw new Error('The owner-memory response was incomplete.');
-        return result.memories;
-      }),
-      readPages(`${basePath}/skills`, 'skills', 20, { includeRetired: '1' })
-    ]);
-    if (generation !== neuralMapSyncGeneration || controller.signal.aborted) return;
-    const [facts, ownerNotes, skills] = sourceReads.map((result, index) => {
-      if (result.status === 'fulfilled') return result.value;
-      const [kind, label] = [
-        ['memory-fact', 'Dated memories'], ['memory-note', 'Owner memories'], ['agent-skill', 'Learned skills']
-      ][index];
-      if (result.reason?.status !== 401 && result.reason?.status !== 403) preserveSources.push(kind);
-      warnings.push(`${label}: ${result.reason?.message || 'Could not load records.'}`);
-      return [];
-    });
-    const mapFacts = facts.filter(fact => fact.metadata?.linkedProfile?.kind !== 'media');
-    const currentFacts = mapFacts.filter((fact) => ['active', 'conditional'].includes(fact.status));
-    const historicalFacts = mapFacts.filter((fact) => !['active', 'conditional'].includes(fact.status));
-    const factsById = new Map(facts.map((fact) => [fact.id, fact]));
-    const completeConflictFacts = new Map();
-    const truncatedConflictIds = facts.filter((fact) => fact.conflictsTruncated === true).map((fact) => fact.id);
-    let conflictReadFailures = 0;
-    for (let offset = 0; offset < truncatedConflictIds.length; offset += 8) {
-      const batch = truncatedConflictIds.slice(offset, offset + 8);
-      const resolved = await Promise.all(batch.map(async (id) => {
-        try {
-          const response = await readSource(`/api/agents/${encodeURIComponent(profile.id)}/memory-facts/${encodeURIComponent(id)}?depth=1`);
-          return response.memory?.id === id ? response.memory : null;
-        } catch (error) {
-          if (controller.signal.aborted) throw error;
-          conflictReadFailures += 1;
-          return null;
-        }
-      }));
-      for (const fact of resolved) if (fact) completeConflictFacts.set(fact.id, fact);
-      if (generation !== neuralMapSyncGeneration || controller.signal.aborted) return;
-    }
-    if (conflictReadFailures) warnings.push(`${conflictReadFailures} memory conflict history record${conflictReadFailures === 1 ? '' : 's'} could not be fully loaded.`);
-    if (generation !== neuralMapSyncGeneration || controller.signal.aborted) return;
-    for (const fact of currentFacts) {
-      const text = fact.text || '';
-      const linked = fact.metadata?.linkedProfile;
-      const category = configuredTypes.get(memoryType(fact))?.label || fact.metadata?.category || fact.category || 'Memory';
-      const firstLine = text.replace(/\s+/g, ' ').trim();
-      const label = linked?.title || `${category} · ${firstLine.slice(0, 34)}${firstLine.length > 34 ? '…' : ''}`;
-      const scopeLabel = fact.contextScope ? [fact.contextScope.projectId, fact.contextScope.topicId].filter(Boolean).join(' / ') : 'General memory';
-      const relationFacts = completeConflictFacts.get(fact.id) || fact;
-      const activeConflicts = (relationFacts.conflicts || []).filter((link) => link.active !== false);
-      const activeConflictCount = activeConflicts.filter((link) => link.relation === 'contradicts').length;
-      const supersedesCount = activeConflicts.filter((link) => link.relation === 'supersedes' &&
-        link.role === 'source' && factsById.has(link.otherId)).length;
-      const metadata = [`Current standing: ${fact.status || 'active'}`, `Project / topic: ${scopeLabel}`,
-        activeConflictCount ? `Active contradiction links: ${activeConflictCount}` : '',
-        supersedesCount ? `Supersedes ${supersedesCount} historical fact${supersedesCount === 1 ? '' : 's'}` : '', fact.date ? `Recorded date: ${fact.date}` : '',
-        fact.valid_while ? `Valid while: ${fact.valid_while}` : '', `Canonical record: ${fact.id}`].filter(Boolean).join('\n');
-      const conflictEdges = activeConflicts.filter((link) => link.relation === 'contradicts' &&
-        link.role === 'source' && factsById.has(link.otherId))
-        .map((link) => ({ kind: 'memory-fact', id: link.otherId, type: 'CONTRADICTS' }));
-      const supersedesEdges = activeConflicts.filter((link) => link.relation === 'supersedes' &&
-        link.role === 'source' && factsById.has(link.otherId))
-        .map((link) => ({ kind: 'memory-fact', id: link.otherId, type: 'SUPERSEDES' }));
-      const linkedEdges = (Array.isArray(linked?.related) ? linked.related : []).filter(item => typeof item?.id === 'string')
-        .map(item => ({ kind: item.kind === 'skill' ? 'agent-skill' : 'memory-fact', id: item.id, type: 'RELATED' }));
-      add(memoryType(fact), 'memory-fact', fact.id, label, firstLine.slice(0, 420), `${text}\n\n${metadata}`, {
-        ...(linked?.goalStatus ? { status: linked.goalStatus, progress: linked.goalStatus === 'complete' ? 1 : undefined } : {}),
-        relatedTo: [...conflictEdges, ...supersedesEdges, ...linkedEdges]
-      });
-    }
-    for (const fact of historicalFacts) {
-      const text = fact.text || '';
-      const category = configuredTypes.get(memoryType(fact))?.label || fact.metadata?.category || fact.category || 'Former memory';
-      const firstLine = text.replace(/\s+/g, ' ').trim();
-      const scopeLabel = fact.contextScope ? [fact.contextScope.projectId, fact.contextScope.topicId].filter(Boolean).join(' / ') : 'General memory';
-      const relationFacts = completeConflictFacts.get(fact.id) || fact;
-      const activeConflicts = (relationFacts.conflicts || []).filter((link) => link.active !== false);
-      const detail = [`Standing: ${fact.status}`, `Project / topic: ${scopeLabel}`,
-        fact.valid_from ? `Valid from: ${fact.valid_from}` : '', fact.valid_until ? `Valid until: ${fact.valid_until}` : '',
-        fact.date ? `Recorded date: ${fact.date}` : '', `Canonical record: ${fact.id}`].filter(Boolean).join('\n');
-      const relationEdges = activeConflicts.filter((link) => link.role === 'source' && factsById.has(link.otherId) &&
-        ['contradicts', 'supersedes'].includes(link.relation))
-        .map((link) => ({ kind: 'memory-fact', id: link.otherId, type: link.relation === 'supersedes' ? 'SUPERSEDES' : 'CONTRADICTS' }));
-      const relationSummary = [
-        activeConflicts.filter((link) => link.relation === 'contradicts').length ? 'Active contradiction links are shown on the map.' : '',
-        activeConflicts.some((link) => link.relation === 'supersedes' && link.role === 'target') ? 'This fact was superseded by a later memory.' : ''
-      ].filter(Boolean).join(' ');
-      const statusLabel = String(fact.status || 'historical').replaceAll('-', ' ');
-      const titleLabel = statusLabel.charAt(0).toUpperCase() + statusLabel.slice(1);
-      const relatedTo = [...relationEdges];
-      add(memoryType(fact), 'memory-fact', fact.id, `${category} · ${titleLabel}: ${firstLine.slice(0, 28)}${firstLine.length > 28 ? '…' : ''}`,
-        `${statusLabel} fact · retained in the canonical memory history${relationSummary ? ` · ${relationSummary}` : ''}`,
-        `${text}\n\n${detail}`, relatedTo.length ? { relatedTo } : {});
-    }
-    const notes = ownerNotes.filter((memory) => memory.agentId === profile.id);
-    for (const memory of notes) {
-      const text = String(memory.content || '');
-      const firstLine = text.split(/\r?\n/, 1)[0].replace(/\s+/g, ' ').trim();
-      const status = memory.status || 'active';
-      const statusPrefix = ['active', 'conditional'].includes(status) ? '' : `${String(status).replaceAll('-', ' ')} · `;
-      const label = `${statusPrefix}${memory.category === 'Neural Map' ? memory.category : memory.category || 'Owner note'} · ${(firstLine || text).replace(/\s+/g, ' ').slice(0, 34)}`;
-      const noteDetails = [
-        `Owner note standing · ${status}`,
-        `Importance: ${Number(memory.importance) || 3} of 5`,
-        memory.verification ? `Verification: ${memory.verification}` : '',
-        memory.createdAt ? `Recorded: ${new Date(memory.createdAt).toLocaleString()}` : '',
-        memory.valid_while ? `Valid while: ${memory.valid_while}` : '',
-        memory.verify_by ? `Review by: ${memory.verify_by}` : '',
-        `Canonical record: ${memory.id}`
-      ].filter(Boolean).join('\n');
-      add('MEMORY', 'memory-note', memory.id, label,
-        text.replace(/\s+/g, ' ').slice(0, 420), `${text}\n\n${noteDetails}`);
-    }
-
-    for (const skill of skills) add('SKILL', 'agent-skill', skill.id,
-      `${skill.status && skill.status !== 'active' ? `${String(skill.status).replaceAll('-', ' ')} · ` : ''}${skill.name || skill.title || 'Learned skill'}`,
-      `${skill.status && skill.status !== 'active' ? `Status: ${skill.status} · ` : ''}${skill.whenToUse || skill.description || ''}`,
-      [skill.procedure || skill.content || '', skill.successCheck ? `Success check: ${skill.successCheck}` : ''].filter(Boolean).join('\n'));
-
-    const activeGoal = state.data.settings?.activeGoal;
-    if (activeGoal?.title) {
-      const status = activeGoal.status || 'active';
-      const label = status === 'complete' ? `Completed · ${activeGoal.title}` : status === 'paused' ? `Paused · ${activeGoal.title}` : activeGoal.title;
-      const detail = [activeGoal.description || 'Workspace-wide goal shown on each agent map.',
-        status === 'complete' && activeGoal.completedAt ? `Completed: ${new Date(activeGoal.completedAt).toLocaleString()}` : ''].filter(Boolean).join('\n');
-      add('GOAL', 'workspace-goal', activeGoal.id || 'active-goal', label, status, detail,
-        { status, progress: status === 'complete' ? 1 : undefined, completedAt: activeGoal.completedAt || null });
-    }
-
-    if (generation !== neuralMapSyncGeneration || controller.signal.aborted) return;
-    frame.contentWindow.postMessage({ type: 'replace-source-nodes', agentId: profile.id, nodes: sources, preserveSources }, window.location.origin);
-    void readNeuralActivity();
-    const counts = sources.reduce((result, item) => (result[item.type] = (result[item.type] || 0) + 1, result), {});
-    const sourceSummary = Object.entries(counts).map(([type, count]) => type.toLowerCase() + ' · ' + count);
-    setNeuralMapStatus(warnings.length
-      ? `${displayName} · Couldn’t refresh ${warnings.length} source${warnings.length === 1 ? '' : 's'}`
-      : `${displayName} · ${sources.length} linked records synced`, warnings.length ? 'partial' : 'synced');
-    if (sourceDetails) sourceDetails.textContent = [
-      ...sourceSummary,
-      'Lights mark the context selected for a reported model dispatch.',
-      ...(warnings.length ? [`Sources unavailable: ${warnings.join('; ')}`] : [])
-    ].join(' · ');
-  } catch (error) {
-    if (generation !== neuralMapSyncGeneration || controller.signal.aborted) return;
-    setNeuralMapStatus(`Could not refresh ${displayName}’s map sources: ${error.message}. Your saved memory and profile are unchanged.`, 'error');
-    if (sourceDetails) sourceDetails.textContent = 'Source coverage could not be confirmed.';
-  } finally {
-    window.clearTimeout(sourceSyncHintTimer);
-    if (neuralMapSourceSyncHintTimer === sourceSyncHintTimer) neuralMapSourceSyncHintTimer = 0;
-    if (neuralMapSyncController === controller) neuralMapSyncController = null;
-    if (generation === neuralMapSyncGeneration) {
-      releaseInitialNeuralMap?.(); releaseInitialNeuralMap = null;
-    }
-  }
-}
-
-window.addEventListener('message', async (event) => {
-  const frame = $('#neuralMapFrame');
-  if (event.source !== frame?.contentWindow || event.origin !== window.location.origin) return;
-  const message = event.data;
-  if (!message || typeof message !== 'object') return;
-  if (message.type === 'neural-map-save-types') {
-    const respond = (saved, error = '') => frame.contentWindow.postMessage({ type:'neural-map-types-result', saved, error }, window.location.origin);
-    try {
-      const result = await api('/api/settings', { method:'PATCH', body:JSON.stringify({
-        neuralMapTypes:{ revision:message.revision, types:message.types }
-      }) });
-      if (result.settings?.neuralMapTypes?.revision !== message.revision + 1) throw new Error('The map settings were not saved. Restart HexiGrid and try again.');
-      state.data.settings = result.settings;
-      syncNeuralMapTypes();
-      void loadNeuralMapSources(neuralMapActiveAgentId);
-      respond(true);
-    } catch (error) {
-      if (error.status === 409) {
-        void refreshAgentProfiles();
-        respond(false, 'Map types changed while you were editing. Close and reopen Map types to see the latest values.');
-      } else respond(false, error.message || 'Could not save map types.');
-    }
-    return;
-  }
-  if (message.type === 'neural-map-active-agent' && typeof message.agentId === 'string') {
-    if (state.data?.agents?.some((item) => item.id === message.agentId)) {
-      neuralMapActiveAgentId = message.agentId;
-      if (neuralMapSourceAgentId !== message.agentId || !neuralMapSyncController) scheduleNeuralRecordRefresh();
-    } else {
-      neuralMapActiveAgentId = '';
-      neuralMapSyncGeneration++;
-      neuralMapSyncController?.abort();
-      setNeuralMapStatus('This Neural Map profile is not linked to a HexiGrid agent profile.', 'empty');
-    }
-  }
-  if (message.type === 'neural-map-open-source' && typeof message.agentId === 'string') {
-    const sourceAgent = state.data?.agents?.find((item) => item.id === message.agentId);
-    if (!sourceAgent) return;
-    const kind = String(message.kind || '');
-    const sourceId = String(message.id || '');
-    if (kind === 'agent-connection') {
-      showView('agent-records');
-      requestAnimationFrame(() => {
-        const row = [...document.querySelectorAll('#agentLinks [data-agent-link-id]')].find((item) => item.dataset.agentLinkId === sourceId);
-        row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        row?.focus({ preventScroll: true });
-      });
-      return;
-    }
-    if (['continuity-lineage', 'continuity-draft', 'continuity-transfer', 'continuity-approval'].includes(kind)) {
-      showView('agent-records');
-      requestAnimationFrame(() => {
-        const root = $('#agentLinks');
-        const transfer = kind === 'continuity-transfer'
-          ? (state.data.continuityTransfers || []).find((item) => item.id === sourceId) : null;
-        const approval = kind === 'continuity-approval'
-          ? (state.data.approvalRequests || []).find((item) => item.id === sourceId) : null;
-        const profileLink = (state.data.agentLinks || []).find((item) => item.agentId === sourceAgent.id);
-        const linkId = transfer?.linkId || approval?.linkId || profileLink?.id || '';
-        const row = kind === 'continuity-transfer'
-          ? [...(root?.querySelectorAll('[data-continuity-transfer-id]') || [])].find((item) => item.dataset.continuityTransferId === sourceId)
-          : null;
-        const localDraft = [...(root?.querySelectorAll('[data-continuity-agent-id]') || [])]
-          .find((item) => item.dataset.continuityAgentId === sourceAgent.id);
-        const linkedConnection = linkId
-          ? [...(root?.querySelectorAll('[data-agent-link-id]') || [])].find((item) => item.dataset.agentLinkId === linkId)
-          : null;
-        const target = row || (['continuity-lineage', 'continuity-draft'].includes(kind) || (kind === 'continuity-approval' && !approval?.linkId)
-          ? localDraft || linkedConnection : linkedConnection || localDraft);
-        target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        target?.focus({ preventScroll: true });
-      });
-      return;
-    }
-    if (kind === 'provider-record' || kind === 'plugin-record') {
-      const isProvider = kind === 'provider-record';
-      showView(isProvider ? 'providers' : 'plugins');
-      requestAnimationFrame(() => {
-        const selector = isProvider ? '#providerList [data-provider-id]' : '#pluginList [data-plugin-id]';
-        const attribute = isProvider ? 'providerId' : 'pluginId';
-        const row = [...document.querySelectorAll(selector)].find((item) => item.dataset[attribute] === sourceId);
-        row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        row?.focus({ preventScroll: true });
-        if (!row) notify(`This ${isProvider ? 'provider' : 'plugin'} is no longer available. Refresh the view and the Neural Map.`, true);
-      });
-      return;
-    }
-    if (kind === 'mcp-server' || kind === 'mcp-task') {
-      showView('mcp-servers');
-      requestAnimationFrame(() => {
-        const selector = kind === 'mcp-server' ? '[data-mcp-server-id]' : '[data-mcp-task-id]';
-        const attribute = kind === 'mcp-server' ? 'mcpServerId' : 'mcpTaskId';
-        const row = [...document.querySelectorAll(selector)].find((item) => item.dataset[attribute] === sourceId);
-        row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        row?.focus?.({ preventScroll: true });
-        if (!row) notify('This tool connection is no longer available. Refresh the view and the Neural Map.', true);
-      });
-      return;
-    }
-    if (kind === 'harness-record') {
-      showView('providers');
-      requestAnimationFrame(() => {
-        const row = [...document.querySelectorAll('#view-providers [data-harness-id]')]
-          .find((item) => item.dataset.harnessId === sourceId);
-        if (row?.closest('#harnessPanel.hidden')) setConnectionKind('harness');
-        row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        row?.focus({ preventScroll: true });
-      });
-      return;
-    }
-    if (['agent-profile', 'agent-specialty', 'agent-model', 'agent-tool', 'communication-guide'].includes(kind)) {
-      if (kind === 'communication-guide') { showView('communication'); return; }
-      const section = kind === 'agent-profile' && /-(instructions|rules)$/.test(sourceId) ? 'instructions'
-        : kind === 'agent-specialty' ? 'specialties'
-          : kind === 'agent-model' ? 'model'
-            : kind === 'agent-tool' ? 'tools' : 'profile';
-      openAgentModal(sourceAgent.id, { section });
-      return;
-    }
-    if (kind === 'chat-room') {
-      const room = state.data.rooms.find((item) => item.id === sourceId && item.agentIds?.includes(sourceAgent.id));
-      if (!room || room.archived) {
-        notify('This conversation is no longer available on this agent’s map.', true);
-        return;
-      }
-      state.activeRoomId = room.id;
-      setMobileRoomView('chat');
-      renderRooms();
-      showView('room');
-      return;
-    }
-    if (kind === 'task-run') {
-      const run = (state.data.taskRuns || []).find((item) => item.id === sourceId);
-      if (!run) {
-        notify('This task run is no longer available in the current workspace.', true);
-        return;
-      }
-      showView('tasks');
-      requestAnimationFrame(() => {
-        const taskRow = [...document.querySelectorAll('#view-tasks [data-task-id]')]
-          .find((item) => item.dataset.taskId === run.taskId);
-        const runRow = [...(taskRow?.querySelectorAll('[data-task-run-id]') || [])]
-          .find((item) => item.dataset.taskRunId === run.id);
-        if (runRow) {
-          const history = runRow.closest('details');
-          if (history) history.open = true;
-          runRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          runRow.focus({ preventScroll: true });
-        } else {
-          taskRow?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          taskRow?.focus({ preventScroll: true });
-          notify('The task is available, but this run is outside its displayed recent history.', true);
-        }
-      });
-      return;
-    }
-    if (kind === 'task') {
-      openTaskCard(sourceId);
-      return;
-    }
-    if (kind === 'memory-proposal') {
-      showView('memory');
-      await state.memoryReview?.refresh();
-      if (state.activeView !== 'memory') return;
-      const proposal = [...$('#humanMemoryReview').querySelectorAll('[data-memory-review-id]')]
-        .find(item => item.dataset.memoryReviewId === sourceId);
-      if (proposal) {
-        proposal.open = true;
-        proposal.querySelector('summary')?.focus();
-      } else $('#humanMemoryReview').scrollIntoView({ block: 'start' });
-      return;
-    }
-    if (kind === 'agent-evaluation') {
-      showView('tasks');
-      const picker = $('#evaluationAgent');
-      if (picker) picker.value = sourceAgent.id;
-      await window.HexiGridEvaluationsUi?.load?.();
-      requestAnimationFrame(() => {
-        const row = [...document.querySelectorAll('#evaluationRuns [data-evaluation-run-id]')]
-          .find((item) => item.dataset.evaluationRunId === sourceId);
-        row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        row?.focus({ preventScroll: true });
-      });
-      return;
-    }
-    if (kind === 'memory-entity') {
-      openAgentModal(sourceAgent.id, { section: 'memory', focusMemoryEntityId: sourceId });
-      return;
-    }
-    if (kind === 'memory-health') {
-      const report = (state.data.memoryLearning?.maintenance || []).find((item) =>
-        item.agentId === sourceAgent.id && item.lineageId === (sourceAgent.continuityLineage?.id || sourceId));
-      const issue = report?.issues?.[0];
-      showView('memory');
-      if (issue?.memoryId) {
-        await state.memoryRecall?.focusRecord({
-          agentId: sourceAgent.id,
-          store: issue.store === 'notes' ? 'notes' : 'facts',
-          id: issue.memoryId
-        });
-      } else {
-        const picker = $('#memoryRecallAgent');
-        if (picker) picker.value = sourceAgent.id;
-        await state.memoryRecall?.refresh();
-        requestAnimationFrame(() => $('#memoryRecallList')?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
-      }
-      return;
-    }
-    if (kind === 'live-transcript') {
-      if (!state.data.liveTranscripts?.some((item) => item.id === sourceId && item.agentId === sourceAgent.id)) {
-        notify('This saved call is no longer available on this agent’s map.', true);
-        return;
-      }
-      showView('live');
-      requestAnimationFrame(() => window.HexiGridLiveCall?.openSavedTranscript(sourceId));
-      return;
-    }
-    if (kind === 'workspace-goal') {
-      showView('goals');
-      requestAnimationFrame(() => $('#goalInput')?.focus({ preventScroll: true }));
-      return;
-    }
-    if (kind === 'runner-profile') {
-      showView('ilands-runner');
-      requestAnimationFrame(() => {
-        const row = [...document.querySelectorAll('#runnerProfiles [data-runner-card]')]
-          .find((item) => item.dataset.runnerCard === sourceId);
-        row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        row?.focus({ preventScroll: true });
-        if (!row) notify('This runner connection is no longer available. Refresh the view and the Neural Map.', true);
-      });
-      return;
-    }
-    if (kind === 'agent-workspace') {
-      openAgentModal(sourceAgent.id, { section: 'connection' });
-      return;
-    }
-    if (kind === 'activity' || kind === 'receipt') {
-      showView('activity');
-      const search = $('#activitySearch');
-      const filter = $('#activityFilter');
-      const outcome = $('#activityOutcome');
-      if (search) search.value = sourceId;
-      if (filter) filter.value = 'all';
-      if (outcome) outcome.value = 'all';
-      renderActivity();
-      requestAnimationFrame(() => {
-        const row = [...document.querySelectorAll('[data-activity-id]')]
-          .find((item) => item.dataset.activityId === sourceId);
-        row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        row?.focus({ preventScroll: true });
-      });
-      return;
-    }
-    if (kind === 'codex-delivery') {
-      showView('activity');
-      const deliveries = $('#ownerCodexDeliveries')?.closest('details');
-      if (deliveries) deliveries.open = true;
-      requestAnimationFrame(() => {
-        const row = [...document.querySelectorAll('#ownerCodexDeliveries [data-codex-delivery-id]')]
-          .find((item) => item.dataset.codexDeliveryId === sourceId);
-        row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        row?.focus({ preventScroll: true });
-      });
-      return;
-    }
-    if (kind === 'usage-summary') {
-      state.usagePeriod = 'month';
-      showView('usage');
-      const filter = $('#usageAgentFilter');
-      if (filter) filter.value = sourceAgent.id;
-      renderUsage();
-      return;
-    }
-    if (['memory-fact', 'memory-note', 'agent-skill'].includes(kind)) {
-      const store = kind === 'memory-fact' ? 'facts' : kind === 'agent-skill' ? 'skills' : 'notes';
-      showView(store === 'skills' ? 'skills' : 'memory');
-      const opened = await state.memoryRecall?.focusRecord({ agentId: sourceAgent.id, store, id: sourceId });
-      if (!opened) requestAnimationFrame(() => $('#memoryRecallList')?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
-    }
-  }
-  if (message.type === 'neural-map-create-source' && typeof message.agentId === 'string') {
-    const agentId = message.agentId;
-    const profile = state.data?.agents?.find((item) => item.id === agentId);
-    const sourceType = String(message.sourceType || '').toUpperCase();
-    if (!profile || agentId !== neuralMapActiveAgentId) return;
-    if (sourceType === 'SKILL') {
-      showView('skills');
-      const picker = $('#memoryRecallAgent');
-      const store = $('#memoryRecallStore');
-      const query = $('#memoryRecallQuery');
-      const standing = $('#memoryRecallStanding');
-      if (picker) picker.value = agentId;
-      if (store) store.value = 'skills';
-      if (query) query.value = '';
-      if (standing) standing.value = 'active';
-      await state.memoryRecall?.refresh();
-      $('#memoryRecallCreateSkill')?.click();
-      return;
-    }
-    if (sourceType === 'RULE') {
-      showView('rules');
-      renderAgentRules(agentId);
-      openAgentModal(agentId, { section: 'instructions' });
-      $('#rules')?.focus({ preventScroll: true });
-      return;
-    }
-    if (sourceType === 'GOAL') {
-      showView('goals');
-      requestAnimationFrame(() => {
-        const input = $('#goalInput');
-        input?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        input?.focus({ preventScroll: true });
-      });
-    }
-  }
-  if (message.type === 'neural-map-create-memory') {
-    const frame = $('#neuralMapFrame');
-    const requestId = String(message.requestId || '').slice(0, 80);
-    const agentId = String(message.agentId || '');
-    const profile = state.data?.agents?.find((item) => item.id === agentId);
-    const respond = (saved, error = '', memoryId = '', warning = '') => frame?.contentWindow?.postMessage({
-      type: 'neural-map-memory-result', requestId, saved, error, memoryId, warning
-    }, window.location.origin);
-    if (!requestId || !profile || agentId !== neuralMapActiveAgentId || neuralMapMemoryWrites.has(requestId)) {
-      if (requestId && !neuralMapMemoryWrites.has(requestId)) respond(false, 'Choose an active HexiGrid agent map before saving this memory.');
-      return;
-    }
-    const label = String(message.label || '').trim().slice(0, 40);
-    const summary = String(message.summary || '').trim();
-    const detail = String(message.detail || '').trim();
-    const memoryId = String(message.memoryId || '').toLowerCase();
-    const projectId = String(message.projectId || '').trim().replace(/\s+/g, '-');
-    const topicId = String(message.topicId || '').trim();
-    const nodeType = String(message.nodeType || 'MEMORY');
-    const customType = state.data.settings?.neuralMapTypes?.types?.find(item => item.id === nodeType && item.id.startsWith('CUSTOM_') && !item.archived);
-    if (nodeType !== 'MEMORY' && !customType) { respond(false, 'This node type is no longer available. Refresh the map and try again.'); return; }
-    const content = [label, summary, detail].filter(Boolean).join('\n\n');
-    const scopeIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-    if (!label || (!summary && !detail)) { respond(false, 'Add a title and write what the agent should remember before saving.'); return; }
-    if (!/^memory-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(memoryId)) { respond(false, 'This memory draft is missing its save ID. Close it and start a new memory.'); return; }
-    if (projectId.toLowerCase() === 'owner-notes' || (!projectId && topicId) || (projectId && !scopeIdPattern.test(projectId)) || (topicId && !scopeIdPattern.test(topicId))) {
-      respond(false, 'Use a valid project key before a topic key. Leave both blank for general memory.'); return;
-    }
-    if ([label, summary, detail].some((value) => value.length > 4000) || content.length > 4000) {
-      respond(false, 'This memory is too long to save. The title and memory text can total at most 4,000 characters, including spacing.');
-      return;
-    }
-    neuralMapMemoryWrites.add(requestId);
-    try {
-      const contextScope = projectId ? { projectId, ...(topicId ? { topicId } : {}) } : null;
-      const result = await api(`/api/agents/${encodeURIComponent(agentId)}/memory-commit`, {
-        method: 'POST',
-        body: JSON.stringify({ operation: 'create', id: memoryId, text: content,
-          metadata: customType ? { category: customType.label, neuralMapType: customType.id } : { category: 'Neural Map' },
-          contextScope, status: 'active', approved: true })
-      });
-      if (result?.committed !== true || result?.id !== memoryId) throw new Error('HexiGrid saved an unexpected memory result. Refresh Memory before trying again.');
-      const warning = result.indexed === false
-        ? 'Memory was saved, but chat search needs its local index rebuilt before it can reliably find this record.' : 'Memory saved to HexiGrid.';
-      respond(true, '', result.id, warning);
-      void refresh();
-    } catch (error) {
-      let alreadySaved = false;
-      try {
-        const existing = await api(`/api/agents/${encodeURIComponent(agentId)}/memory-facts/${encodeURIComponent(memoryId)}?depth=0`);
-        const record = existing?.memory;
-        const sameScope = (record?.contextScope?.projectId || '') === projectId && (record?.contextScope?.topicId || '') === topicId;
-        alreadySaved = record?.id === memoryId && record.text === content && sameScope &&
-          (record.metadata?.neuralMapType || 'MEMORY') === nodeType;
-      } catch { /* The original write error remains the useful result. */ }
-      if (alreadySaved) {
-        respond(true, '', memoryId, 'This memory was already saved to HexiGrid.');
-        void refresh();
-      } else respond(false, error.message || 'HexiGrid could not save this memory.');
-    } finally {
-      neuralMapMemoryWrites.delete(requestId);
-    }
-  }
-});
-
-window._nmImport = () => {
-  const frame = $('#neuralMapFrame');
-  if (!frame?.contentWindow) return;
-  const picker = document.createElement('input');
-  picker.type = 'file';
-  picker.accept = 'application/json,.json';
-  picker.addEventListener('change', async () => {
-    const file = picker.files?.[0];
-    if (!file) return;
-    try {
-      const brain = JSON.parse(await file.text());
-      if (!brain?.nodes || !brain?.buddyDB) throw new Error('Choose a Neural Map brain export.');
-      frame.contentWindow.postMessage({ type: 'deserialize', brain }, window.location.origin);
-    } catch (error) {
-      window.hexigridToast?.(error.message || 'The brain file could not be loaded.');
-    }
-  }, { once: true });
-  picker.click();
-};
-
 function showView(view, { updateHistory = true, refreshMapSnapshot = true } = {}) {
   const openCodexPool = view === 'codex-cli' || (!updateHistory && window.location.hash === '#codex-cli');
   const previousView = state.activeView;
@@ -1762,14 +868,28 @@ function showView(view, { updateHistory = true, refreshMapSnapshot = true } = {}
   }
   state.activeView = view;
   state.activeMapTypeId = selectedMapType?.id || '';
+  const phone = isStandaloneBrowser();
+  if (state.data && previousView !== view && phone) {
+    if (view === 'activity') renderActivity();
+    if (view === 'usage') renderUsage();
+    if (view === 'agents') withModelCatalog(renderAgents);
+    if (view === 'overview') withModelCatalog(renderOverview);
+    if (view === 'models' || view === 'assistant') withModelCatalog(renderModels);
+  }
   if (previousView === 'neural' && view !== 'neural') {
     neuralMapSyncGeneration++;
     neuralMapSyncController?.abort();
   }
   window.dispatchEvent(new CustomEvent('hexigrid:view-change', { detail: { view, previousView, openCodexPool } }));
-  setMobileNavigation(false, { restoreFocus: false });
-  $$(".view").forEach((section) => section.classList.toggle("active-view", section.id === `view-${view}`));
-  $$('[data-view]').forEach((button) => button.classList.toggle("active", button.dataset.view === navigationView));
+  if (!phone || document.body.classList.contains('nav-open')) setMobileNavigation(false, { restoreFocus: false });
+  const destination = document.getElementById(`view-${view}`);
+  for (const section of document.querySelectorAll('.view.active-view')) {
+    if (section !== destination) section.classList.remove('active-view');
+  }
+  destination?.classList.add('active-view');
+  for (const button of document.querySelectorAll(`[data-view].active, [data-view="${navigationView}"]`)) {
+    button.classList.toggle('active', button.dataset.view === navigationView);
+  }
   for (const button of document.querySelectorAll('.mobile-bottom-nav [data-view]')) {
     if (button.dataset.view === navigationView) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
@@ -1786,11 +906,12 @@ function showView(view, { updateHistory = true, refreshMapSnapshot = true } = {}
     'image-generator': 'Image generator', 'mcp-servers': 'MCP servers', plugins: 'Plugins', hexikeys: 'HexiKeys',
     guide: 'Help', settings: 'Settings'
   };
-  const viewTitle = selectedMapType?.label || titles[view] || document.getElementById(`view-${view}`)?.dataset.connectionTitle || PRODUCT.name;
+  const viewTitle = selectedMapType?.label || titles[view] || destination?.dataset.connectionTitle || PRODUCT.name;
   $("#viewTitle").textContent = viewTitle;
+  if (view === 'guide') renderGuide();
   const refreshButton = $('#refreshBtn');
   if (refreshButton) {
-    refreshButton.hidden = view === 'browser' || (isStandaloneBrowser() &&
+    refreshButton.hidden = view === 'browser' || (phone &&
       (view === 'steamos' || (view === 'games' && !window.hexigridDesktop?.games)));
     const refreshLabel = view === 'overview' ? 'Refresh dashboard'
       : view === 'neural' ? 'Refresh Neural Map and linked sources'
@@ -1798,22 +919,26 @@ function showView(view, { updateHistory = true, refreshMapSnapshot = true } = {}
     refreshButton.setAttribute('aria-label', refreshLabel);
     refreshButton.title = refreshLabel;
   }
+  renderDeviceNotice();
+  // Chat measures its list. Finish switching the visible layout first.
+  if (phone && state.data) renderPendingPhonePanel(view);
   // A destination starts at its own top, rather than inheriting another page's scroll.
   window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  document.querySelector('.main-content')?.scrollTo?.({ top: 0, left: 0, behavior: 'instant' });
   const heading = $('#viewTitle').getClientRects().length ? $('#viewTitle') : document.querySelector('.active-view h2');
   if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({ preventScroll: true }); }
-  renderDeviceNotice();
   if (view === 'neural') {
     if (['memory', 'skills'].includes(previousView) && $('#memoryRecallAgent').value) {
       neuralMapActiveAgentId = $('#memoryRecallAgent').value;
     }
     ensureNeuralMap();
-    if (refreshMapSnapshot && previousView !== 'neural' && state.data && roomEventStream?.readyState !== 1) {
+    if (refreshMapSnapshot && previousView !== 'neural' && state.data && !isStandaloneBrowser() && roomEventStream?.readyState !== 1) {
       void refreshAgentProfiles();
     }
-    scheduleNeuralRecordRefresh();
+    if (!phone || !phoneMapIsCurrent()) scheduleNeuralRecordRefresh();
   }
   if (view === "workspace" && !state.workspaceLoaded) loadWorkspace("/", true);
+  else if (view === "workspace") refreshLinkedWorkspaceFiles();
   if (view === 'tasks') void checkTaskScheduleCapabilities();
   if (view === 'rules') renderAgentRules(['neural', 'memory', 'skills'].includes(previousView) ? neuralMapActiveAgentId : '');
   if (view === 'goals') renderLinkedAgentGoals();
@@ -1908,17 +1033,19 @@ async function updateSettings(patch, message, preserveCommunication = false) {
 
 
 
-async function chooseModel(modelId) {
+async function chooseModel(modelId, { backup = false } = {}) {
   if (modelSelectionPending) { renderModels(); return; }
-  modelSelectionPending = { model: modelId };
+  const setting = backup ? 'fallbackModel' : 'assistantModel';
+  modelSelectionPending = backup ? { fallbackModel: modelId } : { model: modelId };
   renderModels();
   try {
-    const response = await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ assistantModel: modelId }) });
+    const response = await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ [setting]: modelId }) });
     state.data.settings = response.settings;
     state.data.bridge.model = response.settings.model;
-    if (response.settings.assistantModel !== modelId) throw new Error('The requested model was not saved. Refresh AI connections and choose an available model.');
+    if (response.settings[setting] !== modelId) throw new Error('The requested model was not saved. Refresh AI connections and choose an available model.');
     renderAll({ preserveCommunication: true });
-    notify(`${modelInfo(modelId)?.label || modelId} is now the assistant model.`);
+    if (backup && !modelId) notify('Default agent backup turned off.');
+    else notify(`${modelInfo(modelId)?.label || modelId} is now the ${backup ? 'default agent backup' : 'assistant model'}.`);
   } catch (error) { notify(error.message, true); }
   finally { modelSelectionPending = null; renderModels(); }
 }
@@ -1937,7 +1064,11 @@ async function refreshModels() {
     }
     data.modelCatalog = response.models;
     if (data.bridge) data.bridge.modelCatalogError = response.error || '';
-    renderModels(); notify(`Found ${response.models.length} current models.`);
+    renderModels();
+    renderProviders();
+    renderAgents();
+    if (response.error) notify(response.error, true);
+    else notify(`Found ${response.models.length} current models.`);
   } catch (error) { notify(error.message, true); }
 }
 
@@ -2060,10 +1191,10 @@ function renderOnboarding() {
     ? `${readyModels.length} model${readyModels.length === 1 ? ' is' : 's are'} ready from your connections.`
     : connectedModels.length
       ? 'Your current model preference excludes the connected models. Connect a no-cost model or review your model preference.'
-      : 'Connect a model to start chatting. You can choose a local model or connect a provider.';
+      : 'Creating an agent? Choose a local or cloud model below. Bringing an existing agent? Choose Continue to pair it using its own model.';
   $("#onboardingModelList").innerHTML = readyModels.slice(0, 3).map(model =>
     `<span>${escapeHtml(model.label)} <strong>${model.free ? 'No cost' : 'Connected'}</strong></span>`
-  ).join('') || `<span>${connectedModels.length ? 'Model preference' : 'Model connection'} <strong>${connectedModels.length ? 'Review' : 'Needed'}</strong></span>`;
+  ).join('') || (connectedModels.length ? '<span>Model preference <strong>Review</strong></span>' : '');
 }
 
 function showOnboarding(start = 0, { resume = false } = {}) {
@@ -2119,13 +1250,20 @@ async function installPwa() {
 }
 
 function listenForDesktopWorkbench(stream, base) {
+  const inferences=new Map();
   const send = (stage, data) => api(base + '/' + stage, { method: 'POST', body: JSON.stringify(data) });
   stream.addEventListener('desktop-workbench-action', async event => {
     const id = event.data;
+    if (id.startsWith('cancel-')) { inferences.get(id.slice(7))?.abort(); return; }
+    const controller=new AbortController();
+    inferences.set(id,controller);
     let answer;
     try {
       const { tool, input } = await send('claim', { id });
-      if (tool === 'device.appearance' || tool === 'device.set-appearance') {
+      if (tool === 'internal.inference') {
+        const {modelId,model,agentId,messages}=input;
+        answer=await window.HexiGridOnDevice.complete({modelId,model,agentId,messages,signal:controller.signal});
+      } else if (tool === 'device.appearance' || tool === 'device.set-appearance') {
         if (tool === 'device.set-appearance') {
           if ((input.theme !== undefined && !desktopThemes.includes(input.theme)) ||
               ['compact', 'motion'].some(key => input[key] !== undefined && typeof input[key] !== 'boolean')) throw new Error('Choose a listed theme and boolean motion or compact settings.');
@@ -2143,6 +1281,7 @@ function listenForDesktopWorkbench(stream, base) {
         answer = await window.HexiGridMediaWorkbench(tool, input);
       } else throw new Error('Unsupported desktop action.');
     } catch (error) { await send('result', { id, error: error.message }).catch(() => {}); return; }
+    finally { inferences.delete(id); }
     await send('result', { id, result: answer }).catch(() => {});
   });
 }
@@ -2213,7 +1352,44 @@ function maybeShowOnboarding() {
     && $("#onboarding").classList.contains("hidden") && $("#authGate").classList.contains("hidden")) showOnboarding(0);
 }
 
+// A full-page navigation would discard the phone's in-memory Google workspace.
+// Keep the bundled workbench in the same authenticated session until dismissed.
+function openPhoneWorkbench() {
+  if ($('#phoneWorkbench') || !$('#authGate')?.classList.contains('hidden')) return;
+  setMobileNavigation(false);
+  const dialog = document.createElement('dialog');
+  dialog.id = 'phoneWorkbench';
+  dialog.setAttribute('aria-label', 'Agent interface');
+  const back = document.createElement('button');
+  back.className = 'secondary-button';
+  back.type = 'button';
+  back.textContent = '‹ Back to HexiGrid';
+  const frame = document.createElement('iframe');
+  frame.title = 'Agent workbench';
+  frame.src = '/agent-interface.html';
+  const close = () => dialog.close();
+  const nativeModal = open => window.Capacitor?.Plugins?.HexiNavigation?.setModalOpen?.({ open })?.catch(() => {});
+  back.addEventListener('click', close);
+  window.addEventListener('hexigrid:android-close-modal', close);
+  window.addEventListener('hexigrid:temporary-workspace-closed', close);
+  dialog.addEventListener('close', () => {
+    window.removeEventListener('hexigrid:android-close-modal', close);
+    window.removeEventListener('hexigrid:temporary-workspace-closed', close);
+    nativeModal(false);
+    dialog.remove();
+  }, { once:true });
+  dialog.append(back, frame);
+  document.body.append(dialog);
+  dialog.showModal();
+  nativeModal(true);
+}
+
 document.addEventListener("click", async (event) => {
+  if (event.target.closest('a[href="/agent-interface.html"]') && window.HexiGridAndroidProviderHttp && isStandaloneBrowser()) {
+    event.preventDefault();
+    openPhoneWorkbench();
+    return;
+  }
   const usageBar = event.target.closest("#usageChart [data-usage-detail]");
   if (usageBar) { $("#usageChartDetail").textContent = usageBar.dataset.usageDetail; return; }
   const nav = event.target.closest("[data-view]");
@@ -2243,7 +1419,7 @@ document.addEventListener("click", async (event) => {
   }
   if (action === 'profile-agent-from-message') {
     window.HexiGridChatActions?.closeAgentMessageActions();
-    openAgentModal(target.dataset.agentId);
+    openAgentModal(target.dataset.agentId, {section: target.dataset.agentSection});
     return;
   }
   if (action === 'agent-voice-from-chat') {
@@ -2282,6 +1458,7 @@ document.addEventListener("click", async (event) => {
   if (action === "onboarding-connect-agent") openConnectModal({ fromOnboarding: true });
   if (action === "close-modal") closeAgentModal();
   if (action === "edit-agent") openAgentModal(target.dataset.agentId, { section: target.dataset.agentSection });
+  if (action === "set-agent-autonomy") await setRosterAutonomy(target);
   if (action === "duplicate-agent") duplicateAgent(target.dataset.agentId);
   if (action === "remove-agent") removeAgentById(target.dataset.agentId);
   if (action === "new-room") newRoom();
@@ -2333,38 +1510,51 @@ document.addEventListener("click", async (event) => {
   if (action === "rename-room") renameRoom();
   if (action === "change-room-memory-project") changeRoomMemoryProject();
   if (action === "archive-room") setRoomArchived(activeRoom()?.id, true);
+  if (action === "archive-transcript") setRoomArchived(target.dataset.roomId, true, true);
   if (action === "restore-room") setRoomArchived(target.dataset.roomId, false);
   if (action === "stop-chat") stopChat();
   if (action === 'move-room-reply') moveRoomReply();
   if (action === 'resume-room-reply') resumeRoomReply();
   if (action === 'refresh-room') refreshRoomReplies();
   if (action === 'save-local-reply') saveLocalReply(target.dataset.replyId);
-  if (action === 'cancel-linked-reply') cancelLinkedRoomReply(target.dataset.requestId);
+  if (action === 'cancel-linked-reply') cancelLinkedRoomReply(target.dataset.requestId, target.dataset.linkedMessageId);
   if (action === "show-room-list") {
     setMobileRoomView('list');
     requestAnimationFrame(() => (document.querySelector('#roomList .room-item.active') || document.querySelector('.room-create-button'))?.focus());
     return;
   }
-  if (action === "select-room") { state.activeRoomId = target.dataset.roomId; setMobileRoomView('chat'); renderRooms(); }
-  if (action === 'open-room-assignment') openTaskCard(target.dataset.assignmentId);
-  if (action === 'open-assignment-chat') {
-    const room = state.data.rooms.find(item => item.id === target.dataset.roomId && !item.archived);
-    if (!room) { notify('The originating chat is no longer active.'); return; }
-    state.activeRoomId = room.id;
+  if (action === "select-room") {
+    state.activeRoomId = target.dataset.roomId;
     setMobileRoomView('chat');
-    showView('room');
-    renderRooms();
+    if (isStandaloneBrowser()) withModelCatalog(renderRooms);
+    else renderRooms();
   }
-  if (action === "open-dashboard-chat") {
+  if (action === 'open-room-assignment') openTaskCard(target.dataset.assignmentId);
+  if (action === 'open-assignment-chat' || action === 'open-dashboard-chat') {
     const room = state.data?.rooms?.find(item => item.id === target.dataset.roomId && !item.archived);
-    if (!room) { notify('This chat is no longer available.', true); return; }
+    if (!room) {
+      if (action === 'open-assignment-chat') notify('The originating chat is no longer active.');
+      else notify('This chat is no longer available.', true);
+      return;
+    }
     state.activeRoomId = room.id;
     setMobileRoomView('chat');
-    renderRooms();
+    const phone = isStandaloneBrowser();
+    if (phone) pendingPhonePanels.set('room', renderRooms);
     showView('room');
+    if (!phone) renderRooms();
     return;
   }
-  if (action === "choose-approval") updateSettings({ approvalPolicy: target.dataset.approval }, `${approvalProfile(target.dataset.approval)?.label} is active.`, true);
+  if (action === "choose-approval") updateSettings({ approvalPolicy: target.dataset.approval }, `Workspace default set to ${approvalProfile(target.dataset.approval)?.label}.`, true);
+  if (action === "save-quiet-hours") {
+    const start = $("#quietStart").value, end = $("#quietEnd").value;
+    const enabled = $("#quietEnabled").checked;
+    if (enabled && (!start || !end || start === end)) return notify("Choose different start and end times.");
+    if (await updateSettings({ taskQuietHours: enabled ? { start, end } : null }, "Quiet hours saved.", true)) {
+      $("#taskQuietHours").open = false;
+    }
+    return;
+  }
   if (action === "save-subagents") updateSettings({ subagents: { enabled: $("#subagentsEnabled").checked, maxConcurrent: Number($("#subagentLimit").value) } }, "Subagent limits saved.", true);
   if (action === "clear-goal") updateSettings({ activeGoal: { title: "" } }, "Goal archived. Its task links and history are kept.", true);
   if (action === 'complete-goal') {
@@ -2395,7 +1585,6 @@ document.addEventListener("click", async (event) => {
   if (action === "remove-communication-example") removeCommunicationExample(target.dataset.exampleIndex);
   if (action === "save-communication") saveCommunication();
   if (action === "reset-communication") { renderCommunication(state.data.communicationDefaults); notify("Default draft restored. Save when it looks right."); }
-  if (action === "preview-communication") previewCommunication();
   if (action === 'show-more-activity') {
     const previousCount = state.activityVisibleCount;
     state.activityVisibleCount += 100;
@@ -2533,6 +1722,7 @@ document.addEventListener("change", (event) => {
 
 document.addEventListener("change", (event) => {
   if (event.target.id === 'transport') updateAgentConnectionSummary();
+  if (event.target.matches('[data-chatgpt-plan-label]')) void saveChatGPTPlanLabel(event);
   if (event.target.matches("[data-agent-toggle]")) updateRoomAgents();
   if (event.target.matches("[data-message-select]")) setSelectedRoomMessage(event.target.dataset.messageSelect, event.target.checked);
   if (event.target.id === 'messageMoveDestination') updateMessageSelectionToolbar();
@@ -2584,22 +1774,34 @@ $("#chatApprovalChoices").addEventListener("change", async (event) => {
     const result = await api(`/api/rooms/${encodeURIComponent(room.id)}/approval-policy`, {
       method: 'PATCH', body: JSON.stringify({
         approvalPolicy: event.target.value,
-        expectedApprovalPolicy: modes.chatApprovalPolicy(room, state.data.settings.approvalPolicy)
+        expectedApprovalPolicy: modes.chatApprovalPolicy(room, state.data.settings.approvalPolicy),
+        expectedOverride: room.approvalPolicy || ''
       })
     });
     const current = state.data?.rooms.find(item => item.id === room.id);
     if (current) {
-      current.approvalPolicy = result.approvalPolicy;
+      current.approvalPolicy = result.approvalPolicy || '';
       window.dispatchEvent(new CustomEvent('hexigrid:rooms-synced'));
     }
-    notify('Approvals changed for this chat.');
+    notify(result.approvalPolicy ? 'Access changed for this chat only.' : 'This chat now follows agent defaults.');
   } catch (error) { notify(error.message, true); }
   finally { delete choices.dataset.saving; renderChatPolicyControls(); }
 });
 $("#globalModelSelect").addEventListener("change", (event) => chooseModel(event.target.value));
 $("#defaultModelSelect").addEventListener("change", (event) => chooseModel(event.target.value));
+$("#fallbackModelSelect").addEventListener("change", event => chooseModel(event.target.value, { backup: true }));
 $("#modelCatalogSearch").addEventListener("input", () => renderModels());
-$("#modelPolicySelect").addEventListener("change", (event) => updateSettings({ modelPolicy: event.target.value }, event.target.value === 'free-only' ? 'Only models reported as no-cost can now be selected.' : 'All models from your connected services can now be selected.', true));
+$("#modelCatalogFilter").addEventListener("change", () => renderModels());
+$("#modelPolicySelect").addEventListener("change", async event => {
+  const select = event.currentTarget;
+  const choice = select.selectedOptions[0].textContent;
+  select.disabled = true;
+  try {
+    if (!await updateSettings({ modelPolicy: select.value }, 'Models allowed: ' + choice, true)) {
+      select.value = state.data.settings.modelPolicy;
+    }
+  } finally { select.disabled = false; }
+});
 $("#refreshBtn").addEventListener("click", async () => {
   const refreshPool = state.data && document.querySelector('#view-connect-openai.active-view .connection-extra[open] #view-codex-cli');
   const view = state.activeView;
@@ -2721,7 +1923,14 @@ $('#agentModal').addEventListener('focusin', syncMobileEditorViewport);
 syncMobileEditorViewport();
 $("#assistantForm").addEventListener("submit", askAssistant);
 $("#terminalForm").addEventListener("submit", runTerminal);
-$("#goalForm").addEventListener("submit", (event) => { event.preventDefault(); updateSettings({ activeGoal: { title: $("#goalInput").value, status: "active" } }, "Goal saved as active. Existing task links are preserved.", true); });
+$("#goalForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const title = $("#goalInput").value;
+  if (!title.trim()) return notify("Enter a goal title.", true);
+  const goal = state.data.settings.activeGoal;
+  const activeGoal = goal?.title ? { id: goal.id || 'active-goal', title } : { title, status: 'active' };
+  return updateSettings({ activeGoal }, "Goal saved.", true);
+});
 $('#rulesAgent').addEventListener('change', () => {
   neuralMapActiveAgentId = $('#rulesAgent').value;
   renderAgentRules(neuralMapActiveAgentId);
@@ -2814,6 +2023,7 @@ function refreshChangedMemory(preserveStatus = false) {
 let linkedKnowledgeRefreshTimer;
 window.addEventListener('hexigrid:memory-changed', () => {
   scheduleNeuralRecordRefresh();
+  if (state.workspaceLoaded) refreshLinkedWorkspaceFiles(true);
   if (state.activeView === 'memory') { pendingMemoryListRefresh = true; refreshChangedMemory(); }
   if (['rules', 'goals', 'media'].includes(state.activeView)) {
     clearTimeout(linkedKnowledgeRefreshTimer);
@@ -2857,7 +2067,8 @@ document.addEventListener("keydown", (event) => {
   if (event.key === 'Escape') { closeGuideTopic(); closeConnectModal(); closeAgentModal(); }
 });
 
-$('#globalSearchDialog').addEventListener('close', () => { clearTimeout(workspaceFinderTimer); ++workspaceFinderGeneration; });
+
+$('#globalSearchDialog').addEventListener('close', resetWorkspaceSearch);
 
 async function initialize() {
   await prepareDevelopmentSession();

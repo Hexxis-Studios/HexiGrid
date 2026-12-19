@@ -3,9 +3,11 @@ function taskErrorMessage(message) {
 }
 
 let editingTaskId = null;
+let editingTaskRevision;
 let taskDraftBeforeEdit = null;
 let taskFormSaving = false;
 let draftTaskOriginRoomId = '';
+let draftTaskOriginProjectId = null;
 let taskChatDeliveryAvailable = null;
 let taskDailyScheduleAvailable = false;
 let taskChatDeliveryCheck = null;
@@ -31,6 +33,12 @@ function taskTokenLimit(task) {
     ? `${task.maxTokensPerRun.toLocaleString()} token ceiling per run` : 'No per-task token ceiling';
 }
 
+const remoteTaskSession = () => typeof isHostBrowser === 'function' && !isHostBrowser() && !isStandaloneBrowser();
+const desktopRunOptions = () => remoteTaskSession() ? { headers: { Prefer: 'respond-async' } } : {};
+function showTaskHandoff(result) {
+  if (result?.accepted && result.runId) notify('Your computer saved this run. You can leave and check Tasks later.');
+}
+
 function renderTaskActionApprovals(task) {
   return (task.actionApprovals || []).map(request => {
     const isMcp = request.kind === 'chat-mcp';
@@ -40,7 +48,9 @@ function renderTaskActionApprovals(task) {
     const status = expired ? 'Expired' : request.status === 'allowed-for-task' ? 'Allowed for this task' : '';
     const ready = isMcp ? input !== undefined : Boolean(folder);
     const actionButton = (decision, label, disabled = false) => `<button type="button" class="secondary-button" data-task-action-approval="${decision}" data-task-id="${escapeHtml(task.id)}" data-task-approval-id="${escapeHtml(request.id)}"${disabled ? ' disabled' : ''}>${label}</button>`;
-    const controls = request.status === 'pending' && !expired
+    const controls = remoteTaskSession() && !expired
+      ? '<p>Manage this permission in Tasks on the computer running HexiGrid.</p>'
+      : request.status === 'pending' && !expired
       ? `${isMcp ? actionButton('review', 'Review arguments') : actionButton('choose-folder', folder ? 'Choose another folder' : 'Choose folder')}${actionButton('once', 'Approve once', !ready)}${actionButton('task', 'Allow for this task', !ready)}${actionButton('deny', 'Decline')}`
       : request.status === 'allowed-for-task' ? actionButton('revoke', 'Revoke task access') : '';
     const details = isMcp ? `<p>${escapeHtml(request.context || 'A connected tool action')}</p>${input === undefined ? '' : `<pre>${escapeHtml(JSON.stringify(input, null, 2))}</pre>`}`
@@ -82,9 +92,13 @@ function updateTaskSchedule() {
   if (deliveryField) deliveryField.hidden = assignment;
   const deliveryControl = document.querySelector('#taskDeliveryRoom');
   if (deliveryControl) deliveryControl.disabled = taskFormSaving || taskChatDeliveryAvailable !== true;
+  const conversation = document.querySelector('#taskConversationField');
+  const destination = state.data?.rooms?.find(room => room.id === deliveryControl?.value);
+  if (conversation) conversation.hidden = assignment || webhookMode || schedule !== 'initiative' || !(destination?.agentIds?.length > 1);
+  const starting = conversation && !conversation.hidden && document.querySelector('#taskConversation')?.checked;
   const deliveryHelp = deliveryField?.querySelector('small');
   if (deliveryHelp) deliveryHelp.textContent = taskChatDeliveryAvailable === true
-    ? 'Each completed run is posted to the selected chat.'
+    ? starting ? 'Only messages the agent chooses to share appear here.' : 'Each completed run is posted to the selected chat.'
     : taskChatDeliveryAvailable === false ? 'Chat delivery needs the updated HexiGrid server.'
       : taskScheduleCheckFailed ? 'Couldn’t check chat delivery. Refresh Tasks to try again.'
         : 'Checking chat delivery…';
@@ -105,14 +119,16 @@ function updateTaskSchedule() {
   if (assignmentModeField) assignmentModeField.hidden = !assignment;
   if (specialtyField) specialtyField.hidden = !openBoard;
   if (reviewerField) reviewerField.hidden = !assignment;
+  const acceptanceField = document.querySelector('#taskAcceptanceField');
+  if (acceptanceField) acceptanceField.hidden = !assignment;
   if (reviewer) reviewer.required = assignment;
   if (repeatOptions) repeatOptions.hidden = assignment || webhookMode || schedule === '0';
   if (customInterval) customInterval.hidden = schedule !== 'custom';
-  if (interval) interval.disabled = assignment || schedule !== 'custom';
-  if (intervalUnit) intervalUnit.disabled = assignment || schedule !== 'custom';
+  if (interval) interval.disabled = assignment || webhookMode || schedule !== 'custom';
+  if (intervalUnit) intervalUnit.disabled = assignment || webhookMode || schedule !== 'custom';
   if (interval && intervalUnit) interval.max = String(86400 / Number(intervalUnit.value));
   if (maxRuns) maxRuns.disabled = assignment || webhookMode || schedule === '0';
-  if (maxRunsHelp) maxRunsHelp.textContent = schedule === 'initiative'
+  if (maxRunsHelp) maxRunsHelp.textContent = starting ? '0 allows unlimited checks. Peer replies can use additional credits.' : schedule === 'initiative'
     ? '0 means no run limit. The agent pauses itself when no useful work remains; you can pause it at any time.'
     : '0 means no run limit; the schedule continues until paused or stopped.';
   followupField?.classList.toggle('hidden', !followupAvailable);
@@ -124,9 +140,12 @@ function updateTaskSchedule() {
       ? 'Eligible linked agents can claim the task from their HexiGrid connection. Their result stays open until the review agent verifies it.'
       : 'The agent must accept an assignment before it can run. Results remain open until the selected review agent verifies them.'
     : webhookMode
-      ? 'Created paused. Set up its one-time key to accept events. Each event uses the current mode, permissions and approval profile; instructions inside event data are treated as untrusted.'
-      : schedule === 'initiative' ? 'Starts paused. When started, the agent chooses useful work and whether or when to continue. It pauses itself when no useful work remains. Each action follows the current permissions and approval profile.' : 'Created paused. Run it once or start its schedule when ready. Each run uses the current mode, permissions and approval profile.';
-  if (submit && !editingTaskId && !taskFormSaving) submit.textContent = assignment ? openBoard ? 'Post to open board' : 'Offer assignment' : 'Create paused automation';
+      ? 'Connect another app using the key shown after saving. Turn off this task to pause incoming requests.'
+      : schedule === '0' ? 'Save this task, then choose Run now when you’re ready.'
+      : schedule === 'initiative' ? 'The agent starts now and decides when to check again. Choose Turn off to pause checks.'
+      : 'Saving turns on the schedule. Choose Turn off on the task to pause it.';
+  if (submit && !editingTaskId && !taskFormSaving) submit.textContent = assignment ? openBoard ? 'Post to open board' : 'Offer assignment'
+    : webhookMode ? 'Turn on and show key' : schedule === '0' ? 'Save task' : schedule === 'initiative' ? 'Start automation' : 'Save schedule';
   updateTaskBoardAvailability();
 }
 
@@ -165,16 +184,23 @@ document.querySelector('#taskKind')?.addEventListener('change', () => { updateTa
 document.querySelector('#taskAssignmentMode')?.addEventListener('change', () => { updateTaskSchedule(); renderTasks(); taskEditStanding(); });
 document.querySelector('#taskBoardSpecialty')?.addEventListener('change', updateTaskSchedule);
 document.querySelector('#taskReviewer')?.addEventListener('change', updateTaskBoardAvailability);
-document.querySelector('#taskAgent').addEventListener('change', () => { renderTasks(); taskEditStanding(); });
+document.querySelector('#taskConversation')?.addEventListener('change', event => {
+  const limit = document.querySelector('#taskMaxRuns');
+  if (event.target.checked && !editingTaskId && !limit.dataset?.edited && limit.value === '0') limit.value = '1';
+  updateTaskSchedule();
+});
+document.querySelector('#taskDeliveryRoom')?.addEventListener('change', () => {
+  document.querySelector('#taskConversation').checked = false;
+  updateTaskSchedule();
+});
+document.querySelector('#taskAgent').addEventListener('change', () => { document.querySelector('#taskConversation').checked = false; renderTasks(); taskEditStanding(); });
 updateTaskSchedule();
 
 const pendingTaskRuns = new Set();
 function openTaskCard(taskId) {
   if (!state.data?.tasks?.some(task => task.id === taskId)) return;
   showView('tasks');
-  document.querySelector('#taskSearch').value = '';
-  document.querySelector('#taskStatusFilter').value = 'all';
-  filterTaskList();
+  clearTaskFilters();
   requestAnimationFrame(() => {
     const card = document.querySelector(`#taskList [data-task-id="${CSS.escape(taskId)}"]`);
     if (!card) return;
@@ -186,19 +212,45 @@ function openTaskCard(taskId) {
   });
 }
 
+function clearTaskFilters() {
+  document.querySelector('#taskSearch').value = '';
+  document.querySelector('#taskStatusFilter').value = 'all';
+  filterTaskList();
+}
+
+function revealTaskHistory(section, filtering) {
+  if (filtering && !section.hidden && !section.open) {
+    section.open = true;
+    section.dataset.openedByFilter = 'true';
+  } else if (!filtering && section.dataset.openedByFilter) {
+    section.open = false;
+    delete section.dataset.openedByFilter;
+  }
+}
+
 function filterTaskList() {
   const query = document.querySelector('#taskSearch').value.trim().toLowerCase();
+  const terms = query.split(/\s+/);
   const status = document.querySelector('#taskStatusFilter').value;
+  const filtering = Boolean(query || status !== 'all');
   const items = [...document.querySelectorAll('#taskList .task-item')];
   let shown = 0;
   for (const item of items) {
-    const matches = (status === 'all' || item.dataset.status === status) && (!query || item.textContent.toLowerCase().includes(query));
+    let matches = status === 'attention' ? Boolean(item.closest('[data-task-lane="attention"]'))
+      : status === 'all' || item.dataset.status === status;
+    if (matches && query) {
+      // Skip action labels and one-time webhook credentials.
+      const fields = [...item.querySelectorAll(':scope > :not(.provider-actions, .task-webhook-setup)')];
+      const text = [item.dataset.taskId, item.dataset.status, ...fields.map(field => field.textContent)].join(' ').toLowerCase();
+      matches = terms.every(term => text.includes(term));
+    }
     item.hidden = !matches;
     if (matches) shown += 1;
   }
   for (const lane of document.querySelectorAll('#taskList .task-lane')) {
     const laneItems = [...lane.querySelectorAll('.task-item')];
     const visibleCount = laneItems.filter(item => !item.hidden).length;
+    lane.hidden = filtering && !visibleCount;
     const count = lane.querySelector('.task-lane-count');
     const empty = lane.querySelector('.task-lane-empty');
     if (count) count.textContent = String(visibleCount);
@@ -212,6 +264,7 @@ function filterTaskList() {
     const closedItems = [...closedSection.querySelectorAll('.task-item')];
     const visibleCount = closedItems.filter(item => !item.hidden).length;
     closedSection.hidden = visibleCount === 0;
+    revealTaskHistory(closedSection, filtering);
     closedSection.querySelector('.task-closed-count').textContent = String(visibleCount);
   }
   const automationGroup = document.querySelector('#taskList .task-automation-group');
@@ -224,15 +277,28 @@ function filterTaskList() {
     automationGroup.querySelector('.task-automation-count').textContent = String(visibleActive);
     const history = automationGroup.querySelector('.task-automation-history');
     history.hidden = visiblePast === 0;
+    revealTaskHistory(history, filtering);
     history.querySelector('.task-automation-closed-count').textContent = String(visiblePast);
   }
   const result = document.querySelector('#taskFilterResult');
-  result.textContent = items.length && (query || status !== 'all') ? `${shown} of ${items.length} tasks shown${shown ? '' : ' · No tasks match these filters'}` : '';
+  result.textContent = filtering ? `${shown} of ${items.length} tasks shown${shown ? '' : ' · No tasks match these filters'} ` : '';
+  if (filtering) {
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'text-button';
+    clear.textContent = 'Clear filters';
+    clear.addEventListener('click', () => {
+      clearTaskFilters();
+      document.querySelector('#taskSearch').focus();
+    });
+    result.append(clear);
+  }
 }
+document.querySelector('#taskStatusFilter').insertAdjacentHTML('beforeend', '<option value="attention">Assignments needing attention</option>');
 document.querySelector('#taskSearch').addEventListener('input', filterTaskList);
 document.querySelector('#taskStatusFilter').addEventListener('change', filterTaskList);
-const taskDraftFields = ['taskName', 'taskGoalId', 'taskPrompt', 'taskMustInclude', 'taskMustAvoid', 'taskAgent', 'taskKind', 'taskAssignmentMode', 'taskBoardSpecialty', 'taskReviewer', 'taskSchedule', 'taskInterval', 'taskIntervalUnit', 'taskMaxRuns', 'taskMaxRetries', 'taskWebhookMode'];
-taskDraftFields.push('taskMaxTokensPerRun', 'taskAgentMayDelay', 'taskDeliveryRoom', 'taskDailyTime');
+const taskDraftFields = ['taskName', 'taskGoalId', 'taskPrompt', 'taskAcceptanceCriteria', 'taskMustInclude', 'taskMustAvoid', 'taskAgent', 'taskKind', 'taskAssignmentMode', 'taskBoardSpecialty', 'taskReviewer', 'taskSchedule', 'taskInterval', 'taskIntervalUnit', 'taskMaxRuns', 'taskMaxRetries', 'taskWebhookMode'];
+taskDraftFields.push('taskMaxTokensPerRun', 'taskAgentMayDelay', 'taskDeliveryRoom', 'taskConversation', 'taskDailyTime');
 const taskFormFieldElements = () => taskDraftFields.map(key => document.getElementById(key)).filter(Boolean);
 function taskWebhookSetupText(setup) {
   const endpoint = `${window.location.origin}${setup.endpointPath}`;
@@ -253,11 +319,12 @@ function taskEditStanding() {
   if (document.querySelector('#taskBoardSpecialty')) document.querySelector('#taskBoardSpecialty').disabled = taskFormSaving || Boolean(editingTaskId && !mayChangeAssignee);
   if (document.querySelector('#taskKind')) document.querySelector('#taskKind').disabled = Boolean(editingTaskId) || taskFormSaving;
   if (document.querySelector('#taskReviewer')) document.querySelector('#taskReviewer').disabled = taskFormSaving || Boolean(editingTaskId && !['offered', 'declined', 'awaiting_review'].includes(task?.status));
-  for (const id of ['taskName', 'taskGoalId', 'taskPrompt', 'taskMustInclude', 'taskMustAvoid']) {
+  for (const id of ['taskName', 'taskGoalId', 'taskPrompt', 'taskAcceptanceCriteria', 'taskMustInclude', 'taskMustAvoid']) {
     const field = document.getElementById(id);
     if (field) field.disabled = taskFormSaving || Boolean(editingTaskId && editingAssignment && !['offered', 'declined'].includes(task.status));
   }
-  document.querySelector('#taskSubmit').textContent = editingTaskId ? 'Save task changes' : assignment ? 'Offer assignment' : 'Create paused automation';
+  if (editingTaskId) document.querySelector('#taskSubmit').textContent = 'Save task changes';
+  document.querySelector('#jumpToTaskForm').textContent = editingTaskId ? 'Return to edit' : 'New task';
   document.querySelector('#taskFormStanding').textContent = editingTaskId ? 'EDIT TASK' : assignment ? 'NEW ASSIGNMENT' : 'NEW AUTOMATION';
   if (document.querySelector('#taskExecutionGuidance') && editingTaskId) document.querySelector('#taskExecutionGuidance').textContent = task?.status === 'awaiting_review'
     ? 'Reassign the reviewer if needed. Assignment instructions and the submitted result stay unchanged.'
@@ -285,7 +352,7 @@ function cancelTaskEdit({ saved = false } = {}) {
     const field = document.getElementById(key);
     if (field) { if (field.type === 'checkbox') field.checked = value === true; else field.value = value; }
   }
-  editingTaskId = null; taskDraftBeforeEdit = null; taskEditStanding(); updateTaskSchedule();
+  editingTaskId = null; editingTaskRevision = undefined; taskDraftBeforeEdit = null; taskEditStanding(); updateTaskSchedule();
   document.querySelector('#taskFeedback').textContent = 'Editing cancelled. The saved task is unchanged; your previous draft is restored.';
 }
 
@@ -317,6 +384,8 @@ function draftTaskFromGoal() {
   document.querySelector('#taskGoalId').value = goal.id || 'active-goal';
   prompt.value = `Work toward this outcome: ${title}\nComplete one bounded step. Report what changed, the evidence and what remains.`;
   // A goal draft is one manual step. Keep the chosen agent and budget.
+  document.querySelector('#taskKind').value = 'automation';
+  document.querySelector('#taskAssignmentMode').value = 'direct';
   document.querySelector('#taskSchedule').value = '0';
   document.querySelector('#taskMaxRuns').value = '1';
   document.querySelector('#taskMaxRetries').value = '0';
@@ -347,6 +416,7 @@ function draftTaskFromChat() {
   document.querySelector('#taskWebhookMode').checked = false;
   document.querySelector('#taskSchedule').value = '0';
   draftTaskOriginRoomId = room && !room.archived ? room.id : '';
+  draftTaskOriginProjectId = room?.memoryProjectId || null;
   document.querySelector('#taskGoalId').value = '';
   prompt.value = text;
   renderTasks();
@@ -390,12 +460,27 @@ function checkTaskScheduleCapabilities(force = false) {
   return taskChatDeliveryCheck;
 }
 
+function savedTaskPhrases(value) {
+  return Array.isArray(value) ? value.filter(phrase => typeof phrase === 'string') : [];
+}
+
 function renderTasks() {
+  const quiet = document.querySelector('#taskQuietHours');
+  if (quiet?.dataset && state.data?.settings) {
+    const hours = state.data.settings.subagents?.quietHours;
+    quiet.querySelector('#quietHoursStatus').textContent = hours ? hours.start + ' – ' + hours.end + ' (local)' : 'Off';
+    if (!quiet.open || !quiet.dataset.loaded) {
+      quiet.querySelector('#quietEnabled').checked = Boolean(hours);
+      quiet.querySelector('#quietStart').value = hours?.start || '22:00';
+      quiet.querySelector('#quietEnd').value = hours?.end || '07:00';
+      quiet.dataset.loaded = 'true';
+    }
+  }
   const backgroundPolicy = document.querySelector('#taskBackgroundPolicy');
   if (backgroundPolicy && state.data?.settings) {
     const settings = state.data.settings;
     const approvals = state.data.policyCatalog?.approvalProfiles.find(item => item.id === settings.approvalPolicy);
-    if (approvals) backgroundPolicy.textContent = `Approvals: ${approvals.label}.`;
+    if (approvals) backgroundPolicy.textContent = `Tasks use each agent’s access. The workspace default is ${approvals.label}.`;
   }
   const activeGoal = state.data?.settings?.activeGoal;
   const goal = String(activeGoal?.title || '').trim();
@@ -447,7 +532,8 @@ function renderTasks() {
   }
   const deliverySelect = document.querySelector('#taskDeliveryRoom');
   if (deliverySelect && select) {
-    const previous = deliverySelect.value || tasks.find(task => task.id === editingTaskId)?.deliveryRoomId || '';
+    // Opening an edit seeds the saved room. An empty selection means keep results in tasks.
+    const previous = deliverySelect.value;
     const rooms = (state.data?.rooms || []).filter(room => !room.archived && room.agentIds?.includes(select.value));
     deliverySelect.innerHTML = '<option value="">Keep in tasks only</option>' + rooms.map(room => `<option value="${escapeHtml(room.id)}">${escapeHtml(room.name || room.title || 'Chat')}</option>`).join('');
     deliverySelect.value = rooms.some(room => room.id === previous) ? previous : '';
@@ -473,6 +559,20 @@ function renderTasks() {
   taskEditStanding();
   const root = document.querySelector('#taskList');
   if (!root) return;
+  const previousReviews = [...root.querySelectorAll('[data-task-review-details]')];
+  const seenAssignmentReviews = new Set(previousReviews.map(details => details.closest('[data-task-id]')?.dataset.taskId));
+  const openAssignmentReviews = new Set(previousReviews.filter(details => details.open).map(details => details.closest('[data-task-id]')?.dataset.taskId));
+  const results = new Map((state.data?.taskRuns || []).filter(run => run.id && run.kind !== 'review').map(run => [run.id, run]));
+  const activeRuns = new Set([...results.values()].filter(run => run.status === 'running').map(run => run.taskId));
+  const resultFor = task => {
+    const run = results.get(task.lastRunId);
+    return run?.taskId === task.id ? run : null;
+  };
+  // Older runs could be recorded as completed even when their checks failed.
+  const displayStatus = task => {
+    const checks = resultFor(task)?.verification;
+    return task.status === 'completed' && checks && checks.status !== 'passed' ? 'failed' : task.status;
+  };
   const summary = document.querySelector('#taskSummary');
   if (summary) {
     const assignments = tasks.filter(task => task.kind === 'assignment' && task.status !== 'cancelled');
@@ -481,8 +581,8 @@ function renderTasks() {
     const waiting = assignments.filter(task => task.status === 'offered').length;
     const running = assignments.filter(task => activeAssignmentStatuses.includes(task.status)).length;
     const review = assignments.filter(task => task.status === 'awaiting_review').length;
-    const complete = assignments.filter(task => task.status === 'completed').length;
-    const attention = assignments.filter(task => attentionStatuses.includes(task.status)
+    const complete = assignments.filter(task => displayStatus(task) === 'completed').length;
+    const attention = assignments.filter(task => attentionStatuses.includes(displayStatus(task))
       || (!['offered', ...activeAssignmentStatuses, 'awaiting_review', 'completed'].includes(task.status) && task.status !== 'cancelled')).length;
     summary.innerHTML = `<div class="task-stat task-stat-all"><strong>${assignments.length}</strong><span>Assignments</span></div><div class="task-stat task-stat-waiting"><strong>${waiting}</strong><span>Available</span></div><div class="task-stat task-stat-running"><strong>${running}</strong><span>In progress</span></div><div class="task-stat task-stat-review"><strong>${review}</strong><span>Needs review</span></div><div class="task-stat task-stat-completed"><strong>${complete}</strong><span>Verified</span></div><div class="task-stat task-stat-attention"><strong>${attention}</strong><span>Needs attention</span></div>`;
   }
@@ -491,24 +591,31 @@ function renderTasks() {
     const target = agents.find((agent) => agent.id === task.agentId);
     const reviewer = agents.find((agent) => agent.id === task.reviewerAgentId);
     const assignment = task.kind === 'assignment';
-    const pendingRun = pendingTaskRuns.has(task.id);
+    const pendingRequest = pendingTaskRuns.has(task.id);
+    const pendingRun = pendingRequest || (task.status === 'running' && activeRuns.has(task.id));
+    const resultRun = resultFor(task);
+    const cardStatus = displayStatus(task);
+    const failedChecks = resultRun?.verification && resultRun.verification.status !== 'passed';
+    const limitReached = !assignment && task.maxRuns > 0 && task.runCount >= task.maxRuns;
     const status = pendingRun ? (task.review?.verdict === 'running' ? 'review in progress' : 'work in progress')
       : task.triggerMode === 'webhook' && task.status === 'running' ? 'listening for events'
       : task.status === 'offered' && task.assignmentMode === 'open' && !task.agentId ? 'awaiting claim'
-        : ({ offered: 'awaiting acceptance', awaiting_review: 'awaiting review', needs_changes: 'changes requested', waiting_approval: 'awaiting approval' }[task.status] || String(task.status || 'paused').replace('_', ' '));
+        : ({ offered: 'awaiting acceptance', awaiting_review: 'awaiting review', needs_changes: 'changes requested', waiting_approval: 'awaiting approval' }[cardStatus] || String(cardStatus || 'paused').replace('_', ' '));
     const waiting = task.status === 'waiting_approval';
     const scheduledApproval = waiting && task.scheduleAwaitingApproval === true;
     const scheduleActive = task.status === 'running' || scheduledApproval;
-    const finished = ['completed', 'cancelled'].includes(task.status);
+    const finished = ['completed', 'cancelled'].includes(task.status) || (limitReached && task.status === 'failed');
     const latestText = task.lastError ? taskErrorMessage(task.lastError) : task.lastOutput || task.prompt || '';
     const preview = latestText.length > 240 ? `${latestText.slice(0, 240)}…` : latestText;
     let detail = pendingRun ? 'Work is running. Stop cancels the current run; the result will appear when it finishes.' : waiting ? `Approval requested for ${escapeHtml(target?.name || 'this agent')}. Review the bounded request and approve one run.` : escapeHtml(preview);
     if (!assignment && task.initiativeMode && task.status === 'paused' && task.initiativeStopReason === 'no-useful-work') detail = `${escapeHtml(target?.name || 'The agent')} paused itself because it found no useful next step. You can resume it when there is more work.`;
     else if (!assignment && task.initiativeMode && task.status === 'paused' && task.initiativeStopReason === 'agent-finished-step') detail = `${escapeHtml(target?.name || 'The agent')} finished this step without requesting another run. Review the result or resume when ready.`;
     else if (!assignment && task.initiativeMode && task.status === 'paused' && task.initiativeStopReason === 'verification-failed') detail = 'The last step did not pass its configured reply checks, so the agent paused. Review the result before resuming.';
+    else if (!assignment && task.initiativeMode && task.status === 'paused' && task.initiativeStopReason === 'repeated') detail = 'The agent repeated its last result without a new action. It paused to avoid duplicate work.';
+    else if (!assignment && task.initiativeMode && task.status === 'paused' && task.initiativeStopReason === 'action-recorded') detail = escapeHtml(task.lastError || 'Check activity before resuming to avoid repeating work.');
     if (assignment && task.status === 'offered' && task.assignmentMode === 'open' && !task.agentId) detail = `${task.source === 'agent-link-board' ? `Proposed by ${escapeHtml(agents.find(agent => agent.id === task.createdByAgentId)?.name || 'a connected agent')}. ` : ''}Posted to the open board${task.requiredSpecialty ? ` for agents focused on ${escapeHtml(task.requiredSpecialty)}` : ' for any specialty'}. A matching linked agent can claim and accept it.`;
     else if (assignment && task.status === 'offered') detail = `Offered to ${escapeHtml(target?.name || 'the assigned agent')}. It can accept from its signed Link, or you can ask it to accept and start from here.${task.lastError ? ` Last attempt: ${escapeHtml(taskErrorMessage(task.lastError))}` : ''}`;
-    if (assignment && task.status === 'accepted') detail = `${escapeHtml(target?.name || 'The agent')} accepted this assignment. Run it when the current mode and approval settings allow.`;
+    if (assignment && task.status === 'accepted') detail = `${escapeHtml(target?.name || 'The agent')} accepted this assignment. Runs follow the agent’s access and permissions.`;
     if (assignment && task.status === 'paused') detail = task.lastError === 'Emergency stop engaged by the owner.'
       ? 'Paused by emergency stop. Review the task, then resume only when you are ready.'
       : `This assignment is paused. Review the saved instructions and last result before resuming.${task.lastError ? ` ${escapeHtml(taskErrorMessage(task.lastError))}` : ''}`;
@@ -516,15 +623,21 @@ function renderTasks() {
     if (assignment && task.status === 'awaiting_review') detail = task.review?.verdict === 'running'
       ? `The submitted result is being checked by ${escapeHtml(reviewer?.name || 'the review agent')}.`
       : `The result is submitted. ${escapeHtml(reviewer?.name || 'The review agent')} must verify it before it can be completed.`;
-    if (assignment && task.status === 'needs_changes') detail = task.review?.note
-      ? `Review requested changes: ${escapeHtml(task.review.note)}`
-      : 'The reviewer requested changes. The assigned agent can run another attempt.';
+    if (assignment && task.status === 'needs_changes') detail = 'The next attempt uses the reviewer’s requested changes.';
     if (assignment && task.status === 'declined') detail = task.declineNote
       ? `The agent declined: ${escapeHtml(task.declineNote)}`
       : 'The agent declined this assignment. Reassign it or edit the instructions.';
     if (assignment && task.status === 'failed') detail = `The latest run failed. Review the error or result before retrying.${task.lastError ? ` ${escapeHtml(taskErrorMessage(task.lastError))}` : ''}`;
     if (assignment && task.status === 'waiting_approval') detail = `This run needs your approval. Review the request and approve one run when ready.${task.lastError ? ` ${escapeHtml(taskErrorMessage(task.lastError))}` : ''}`;
-    if (assignment && task.status === 'completed') detail = `Independently verified by ${escapeHtml(reviewer?.name || 'the review agent')}${task.review?.note ? ` · ${escapeHtml(task.review.note)}` : ''}`;
+    if (assignment && task.status === 'completed') detail = task.review?.reviewerAgentId === task.agentId
+      ? 'Reviewed by the assigned agent.' : 'The result passed independent review.';
+    if (failedChecks && !pendingRun && ['completed', 'failed', 'awaiting_review'].includes(task.status)) {
+      detail = resultRun.verification.status === 'unavailable'
+        ? 'The required reply checks could not be evaluated.'
+        : `The result failed its reply checks. ${escapeHtml(resultRun.verification.passed)} of ${escapeHtml(resultRun.verification.total)} passed.`;
+      if (finished) detail += ' Use again to start a new task with these instructions.';
+      else if (task.status === 'awaiting_review') detail += ' Review will request changes.';
+    }
     if (assignment && task.reviewError) detail += ` ${escapeHtml(task.reviewError)}`;
     const connectionHelp = /browser-only model/i.test(task.lastError || '')
       ? '<button type="button" class="secondary-button" data-task-local-model>Choose local AI connection</button>'
@@ -537,11 +650,19 @@ function renderTasks() {
     if (approvalExpired) detail = 'The previous approval expired. Request fresh approval to review and run this task.';
     const expiry = waiting && Number.isFinite(expiresAt) && !approvalExpired
       ? `<span>approval expires ${escapeHtml(new Date(expiresAt).toLocaleString())}</span>` : '';
-    const checks = task.verificationChecks || { mustInclude: [], mustAvoid: [] };
-    const checkCount = (checks.mustInclude?.length || 0) + (checks.mustAvoid?.length || 0);
-    const checkDetails = checkCount ? `<details class="task-instructions"><summary>Reply checks (${checkCount})</summary><p class="panel-copy">These are literal phrase checks only; independent review decides assignment completion.</p>${checks.mustInclude?.length ? `<p>Must include: ${checks.mustInclude.map(escapeHtml).join(' · ')}</p>` : ''}${checks.mustAvoid?.length ? `<p>Must avoid: ${checks.mustAvoid.map(escapeHtml).join(' · ')}</p>` : ''}</details>` : '';
-    const reviewDetails = task.review ? `<details class="task-instructions"><summary>Review by ${escapeHtml(reviewer?.name || 'review agent')} · ${escapeHtml(task.review.verdict)}</summary><p>${escapeHtml(task.review.note || task.reviewError || 'No review note was returned.')}</p></details>` : '';
-    const eligibleRun = assignment ? !(task.assignmentMode === 'open' && !task.agentId && task.status === 'offered') && (['offered', 'accepted', 'needs_changes', 'waiting_approval', 'paused', 'blocked'].includes(task.status) || (task.status === 'failed' && Boolean(task.acceptedAt))) : !['running', 'completed', 'cancelled'].includes(task.status);
+    const mustInclude = savedTaskPhrases(task.verificationChecks?.mustInclude);
+    const mustAvoid = savedTaskPhrases(task.verificationChecks?.mustAvoid);
+    const checkCount = mustInclude.length + mustAvoid.length;
+    const checkDetails = checkCount ? `<details class="task-instructions"><summary>Reply checks (${checkCount})</summary><p class="panel-copy">${assignment ? 'The submission must pass these literal phrase checks and independent review.' : 'Results must pass these literal phrase checks before chat delivery.'}</p>${mustInclude.length ? `<p>Must include: ${mustInclude.map(escapeHtml).join(' · ')}</p>` : ''}${mustAvoid.length ? `<p>Must avoid: ${mustAvoid.map(escapeHtml).join(' · ')}</p>` : ''}</details>` : '';
+    const reviewApplies = task.review?.sourceRunId && task.review.sourceRunId === task.lastRunId;
+    const assignmentReview = assignment ? `<details class="task-instructions task-assignment-review" data-task-review-details${openAssignmentReviews.has(task.id) || task.status === 'needs_changes' && !seenAssignmentReviews.has(task.id) ? ' open' : ''}>
+      <summary>Outcome &amp; review</summary>
+      <dl><div><dt>What counts as done</dt><dd>${escapeHtml(task.acceptanceCriteria || task.prompt)}</dd></div>
+      ${task.lastOutput ? `<div><dt>Submitted result</dt><dd>${escapeHtml(task.lastOutput)}</dd></div>` : ''}
+      ${resultRun?.verification?.total ? `<div><dt>Reply checks</dt><dd>${escapeHtml(resultRun.verification.passed)} of ${escapeHtml(resultRun.verification.total)} passed</dd></div>` : ''}
+      ${reviewApplies && task.review.note ? `<div><dt>${task.review.verdict === 'needs_changes' ? 'Changes requested' : 'Reviewer’s note'}</dt><dd>${escapeHtml(task.review.note)}</dd></div>` : ''}
+      </dl></details>` : '';
+    const eligibleRun = assignment ? !(task.assignmentMode === 'open' && !task.agentId && task.status === 'offered') && (['offered', 'accepted', 'needs_changes', 'waiting_approval', 'paused', 'blocked'].includes(task.status) || (task.status === 'failed' && Boolean(task.acceptedAt))) : !limitReached && !['running', 'completed', 'cancelled'].includes(task.status);
     const canEdit = assignment ? ['offered', 'declined', 'awaiting_review'].includes(task.status) : !finished && task.webhook?.enabled !== true;
     const assignmentRunLabel = task.status === 'offered' ? 'Ask agent to accept & start'
       : task.status === 'paused' ? task.acceptedAt ? 'Resume accepted task' : 'Resume assignment'
@@ -549,13 +670,13 @@ function renderTasks() {
           : task.status === 'waiting_approval' ? approvalExpired ? 'Request fresh approval' : 'Review & run once'
             : task.status === 'needs_changes' || task.status === 'failed' ? 'Run another attempt' : 'Run accepted task';
     const assignmentActions = assignment
-      ? `${task.status === 'awaiting_review' ? `<button class="primary-button" data-task-review="${escapeHtml(task.id)}" ${pendingRun ? 'disabled' : ''}>${task.review?.verdict === 'running' ? 'Reviewing…' : 'Run independent review'}</button>` : ''}${eligibleRun ? `<button class="secondary-button" data-task-run="${escapeHtml(task.id)}" ${pendingRun ? 'disabled' : ''}>${pendingRun ? 'Running…' : assignmentRunLabel}</button>` : ''}${canEdit ? `<button class="secondary-button" data-task-edit="${escapeHtml(task.id)}" ${pendingRun ? 'disabled' : ''}>${task.status === 'awaiting_review' ? 'Change reviewer' : task.status === 'declined' ? 'Reassign or edit' : 'Edit'}</button>` : ''}${finished ? `<button class="secondary-button" data-task-copy="${escapeHtml(task.id)}">Use again</button>` : !['declined'].includes(task.status) ? `<button class="ghost-button" data-task-cancel="${escapeHtml(task.id)}">Stop</button>` : ''}`
-      : `<button class="secondary-button" data-task-run="${escapeHtml(task.id)}" ${pendingRun || !eligibleRun ? 'disabled' : ''}>${pendingRun ? 'Running…' : approvalExpired ? 'Request fresh approval' : scheduledApproval ? 'Review scheduled run' : task.status === 'failed' ? 'Retry run' : 'Run now'}</button>${canEdit ? `<button class="secondary-button" data-task-edit="${escapeHtml(task.id)}" ${pendingRun || task.status === 'running' ? 'disabled' : ''}>Edit</button>` : ''}${finished ? `<button class="secondary-button" data-task-copy="${escapeHtml(task.id)}">Use again</button>` : `${task.triggerMode === 'webhook' ? task.webhook?.enabled ? `<button class="secondary-button" data-task-toggle="${escapeHtml(task.id)}" ${pendingRun ? 'disabled' : ''} data-task-status="${task.status === 'running' ? 'paused' : 'running'}">${task.status === 'running' ? 'Pause webhook' : 'Resume webhook'}</button>` : '' : `<button class="secondary-button" data-task-toggle="${escapeHtml(task.id)}" ${pendingRun ? 'disabled' : ''} data-task-status="${scheduleActive ? 'paused' : 'running'}">${scheduleActive ? 'Pause' : 'Start schedule'}</button>`}<button class="ghost-button" data-task-cancel="${escapeHtml(task.id)}">Stop</button>`}`;
+      ? `${task.status === 'awaiting_review' ? `<button class="primary-button" data-task-review="${escapeHtml(task.id)}" data-task-source-run-id="${escapeHtml(task.lastRunId || '')}" data-task-reviewer-id="${escapeHtml(task.reviewerAgentId || '')}" ${pendingRun ? 'disabled' : ''}>${task.review?.verdict === 'running' ? 'Reviewing…' : 'Run independent review'}</button>` : ''}${eligibleRun ? `<button class="secondary-button" data-task-run="${escapeHtml(task.id)}" ${pendingRun ? 'disabled' : ''}>${pendingRun ? 'Running…' : assignmentRunLabel}</button>` : ''}${canEdit ? `<button class="secondary-button" data-task-edit="${escapeHtml(task.id)}" ${pendingRun ? 'disabled' : ''}>${task.status === 'awaiting_review' ? 'Change reviewer' : task.status === 'declined' ? 'Reassign or edit' : 'Edit'}</button>` : ''}${finished ? `<button class="secondary-button" data-task-copy="${escapeHtml(task.id)}">Use again</button>` : !['declined'].includes(task.status) ? `<button class="ghost-button" data-task-cancel="${escapeHtml(task.id)}">Stop</button>` : ''}`
+      : `<button class="secondary-button" data-task-run="${escapeHtml(task.id)}" ${pendingRun || !eligibleRun ? 'disabled' : ''}>${pendingRun ? 'Running…' : approvalExpired ? 'Request fresh approval' : scheduledApproval ? 'Review scheduled run' : task.status === 'failed' ? 'Retry run' : 'Run now'}</button>${canEdit ? `<button class="secondary-button" data-task-edit="${escapeHtml(task.id)}" ${pendingRun || task.status === 'running' ? 'disabled' : ''}>Edit</button>` : ''}${finished ? `<button class="secondary-button" data-task-copy="${escapeHtml(task.id)}">Use again</button>` : `${task.triggerMode === 'webhook' ? task.webhook?.enabled ? `<button class="secondary-button" data-task-toggle="${escapeHtml(task.id)}" ${pendingRequest ? 'disabled' : ''} data-task-status="${task.status === 'running' ? 'paused' : 'running'}">${task.status === 'running' ? 'Turn off' : 'Turn on'}</button>` : '' : `<button class="secondary-button" data-task-toggle="${escapeHtml(task.id)}" ${pendingRequest ? 'disabled' : ''} data-task-status="${scheduleActive ? 'paused' : 'running'}">${scheduleActive ? 'Turn off' : 'Turn on'}</button>`}<button class="ghost-button" data-task-cancel="${escapeHtml(task.id)}">Stop</button>`}`;
     const kindLabel = assignment ? task.source === 'agent-link-board' ? 'Agent-proposed · open board' : task.source === 'agent-link' ? 'Agent-proposed assignment' : task.assignmentMode === 'open' ? 'Open board assignment' : 'Agent assignment' : task.triggerMode === 'webhook' ? 'Incoming webhook automation' : 'Scheduled automation';
     const proposer = task.createdByAgentId && (task.source === 'agent-link-board' || task.createdByAgentId !== task.agentId)
       ? agents.find(agent => agent.id === task.createdByAgentId) : null;
     const proposerMeta = proposer ? `<span>Proposed by ${escapeHtml(agentListLabel(proposer))}</span>` : '';
-    const nextCheck = !assignment && task.triggerMode !== 'webhook' && task.status === 'running'
+    const nextCheck = task.runAt && task.status === 'paused' ? '<span>Scheduled for ' + escapeHtml(new Date(task.runAt).toLocaleString()) + ' · paused</span>' : !assignment && task.triggerMode !== 'webhook' && task.status === 'running'
       && Number.isFinite(Date.parse(task.nextRunAt)) ? `<span>Next check ${escapeHtml(new Date(task.nextRunAt).toLocaleString())}</span>` : '';
     const followup = task.agentMayDelay ? '<span>Agent can delay a check</span>' : '';
     const linkedGoal = task.goalId ? [state.data?.settings?.activeGoal, ...(state.data?.settings?.goalHistory || [])]
@@ -569,12 +690,12 @@ function renderTasks() {
     const webhookSetup = taskWebhookSetups.get(task.id);
     const webhookDetails = !assignment && task.triggerMode === 'webhook' && webhookSetup
       ? `<details class="task-instructions task-webhook-setup" open><summary>One-time webhook key · save it now</summary><p>Endpoint: <code>${escapeHtml(`${window.location.origin}${webhookSetup.endpointPath}`)}</code></p><p>Authorization: <code>Bearer ${escapeHtml(webhookSetup.secret)}</code></p><p>Send a fresh timestamp and unique idempotency key with each JSON object. The event body is private local task input.</p><div class="provider-actions"><button class="secondary-button" data-task-webhook-copy="${escapeHtml(task.id)}">Copy setup</button><button class="ghost-button" data-task-webhook-hide="${escapeHtml(task.id)}">Hide key</button></div></details>` : '';
-    const webhookActions = !assignment && task.triggerMode === 'webhook'
-      ? `<button class="secondary-button" data-task-webhook="${escapeHtml(task.id)}">${task.webhook?.enabled ? 'Rotate key and show' : 'Set up webhook key'}</button>${task.webhook?.enabled ? `<button class="ghost-button" data-task-webhook-revoke="${escapeHtml(task.id)}">Revoke webhook</button>` : ''}` : '';
+    const webhookActions = !assignment && !finished && task.triggerMode === 'webhook'
+      ? `<button class="secondary-button" data-task-webhook="${escapeHtml(task.id)}">${task.webhook?.enabled ? 'Rotate key and show' : 'Turn on and show key'}</button>${task.webhook?.enabled ? `<button class="ghost-button" data-task-webhook-revoke="${escapeHtml(task.id)}">Revoke webhook</button>` : ''}` : '';
     const origin = (state.data.rooms || []).find(room => room.id === task.originRoomId && !room.archived);
     const chatLink = origin ? `<button type="button" class="text-button" data-action="open-assignment-chat" data-room-id="${escapeHtml(origin.id)}">Back to ${escapeHtml(origin.name)}</button>` : '';
-    const deliveryStatus = task.lastDelivery?.status === 'unavailable' ? `<p class="work-outcome">Chat delivery: ${escapeHtml(task.lastDelivery.reason)}</p>` : '';
-    return `<article class="task-item ${assignment ? 'task-item-assignment' : 'task-item-automation'} ${task.assignmentMode === 'open' ? 'task-item-open-board' : ''}" data-task-id="${escapeHtml(task.id)}" data-status="${escapeHtml(task.status || 'paused')}"><div class="task-item-heading"><strong>${escapeHtml(task.name)}</strong><small>${kindLabel} · ${escapeHtml(status)}</small></div><p>${detail}</p><div class="task-meta">${metadata}${checkCount ? `<span>${checkCount} reply checks</span>` : ''}${expiry}</div>${deliveryStatus}${renderTaskActionApprovals(task)}<details class="task-instructions"><summary>Instructions</summary><p>${escapeHtml(task.prompt)}</p></details>${webhookDetails}${checkDetails}${reviewDetails}${window.HexiGridViewRenderers.taskHistoryHtml(task, state.data?.taskRuns)}<div class="provider-actions">${connectionHelp}${assignmentActions}${webhookActions}${chatLink}</div></article>`;
+    const deliveryStatus = (task.startConversations ? '<p>Can start group conversations</p>' : '') + (task.lastDelivery?.status === 'unavailable' ? `<p class="work-outcome">Chat delivery: ${escapeHtml(task.lastDelivery.reason)}</p>` : '');
+    return `<article class="task-item ${assignment ? 'task-item-assignment' : 'task-item-automation'} ${task.assignmentMode === 'open' ? 'task-item-open-board' : ''}" data-task-id="${escapeHtml(task.id)}" data-status="${escapeHtml(task.status || 'paused')}"><div class="task-item-heading"><strong>${escapeHtml(task.name)}</strong><small>${kindLabel} · ${escapeHtml(status)}</small></div><p>${detail}</p><div class="task-meta">${metadata}${expiry}</div>${deliveryStatus}${renderTaskActionApprovals(task)}${assignmentReview}${!assignment || task.acceptanceCriteria ? `<details class="task-instructions"><summary>Instructions</summary><p>${escapeHtml(task.prompt)}</p></details>` : ''}${webhookDetails}${checkDetails}${window.HexiGridViewRenderers.taskHistoryHtml(task, state.data?.taskRuns, { includeLatest: !assignment })}<div class="provider-actions">${connectionHelp}${assignmentActions}${webhookActions}${chatLink}</div></article>`;
   }).join('') || (agents.length
     ? '<div class="empty-state"><strong>No work yet</strong><p>Offer a task to one agent, post it to the open board, or set up a recurring automation.</p></div>'
     : '<div class="empty-state"><strong>No work yet</strong><p>Create or connect an agent first. Then offer a focused assignment or schedule an automation.</p><button type="button" class="secondary-button" data-view-target="agents">Create or connect an agent</button></div>');
@@ -626,25 +747,28 @@ async function taskRequest(id, action, extra) {
   if (activeAction && pendingTaskRuns.has(id)) return;
   if (activeAction) { pendingTaskRuns.add(id); renderTasks(); }
   let approval = false;
+  let expectedRevision = extra?.expectedRevision ?? state.data?.tasks?.find(task => task.id === id)?.editRevision;
   try {
-    const request = api(`/api/tasks/${id}/${action}`, { method: 'POST', body: JSON.stringify(extra || {}) });
+    const request = api(`/api/tasks/${id}/${action}`, { method: 'POST', ...(action === 'run' ? desktopRunOptions() : {}), body: JSON.stringify({ ...extra, expectedRevision }) });
     // Observe the server while the invocation is pending; this is state only,
     // never a second model request. A failed refresh cannot discard the run.
     request.catch(() => {});
     if (activeAction) await refresh().catch(() => {});
-    await request;
+    showTaskHandoff(await request);
     await refresh();
   } catch (error) {
     await refresh().catch(() => {});
     // A cancelled invocation is an expected result, not a broken connection.
     if (activeAction && state.data?.tasks?.find(task => task.id === id)?.status === 'cancelled') return;
+    expectedRevision = error.body?.editRevision ?? expectedRevision;
     approval = !extra?.approved && error.body?.approvalRequired && window.hexigridModal
       && await window.hexigridModal({ title: 'Approve task action?', message: error.message, accept: 'Approve once', danger: true });
-    if (!approval) notify(taskErrorMessage(error.message), true);
+    if (!approval) notify(action === 'run' && remoteTaskSession() && error.body?.code === 'HOST_UNAVAILABLE'
+      ? 'Connection lost. Check Tasks on reconnect before starting another run.' : taskErrorMessage(error.message), true);
   } finally {
     if (activeAction) { pendingTaskRuns.delete(id); renderTasks(); }
   }
-  if (approval) return taskRequest(id, action, { ...(extra || {}), approved: true });
+  if (approval) return taskRequest(id, action, { ...extra, expectedRevision, approved: true });
 }
 
 async function taskActionApprovalRequest(button) {
@@ -660,6 +784,7 @@ async function taskActionApprovalRequest(button) {
     if (decision === 'review') {
       const result = await api(endpoint);
       taskApprovalInputs.set(approvalId, result.input);
+      if (button.closest('#messageList')) return renderRooms();
       renderTasks();
       return;
     }
@@ -672,6 +797,7 @@ async function taskActionApprovalRequest(button) {
           : null;
       if (typeof folder === 'string' && folder.trim()) {
         taskApprovalFolders.set(approvalId, folder.trim());
+        if (button.closest('#messageList')) return renderRooms();
         renderTasks();
       }
       return;
@@ -699,7 +825,12 @@ async function taskWebhookRequest(id, revoke = false) {
     await refresh();
     if (!revoke) notify('The one-time key is shown on the task card. Save it now or rotate it to create another key.');
     else notify('Webhook revoked.');
-  } catch (error) { notify(error.message, true); }
+    return true;
+  } catch (error) {
+    notify(error.message, true);
+    await refresh().catch(() => {});
+    return false;
+  }
 }
 
 document.querySelector('#taskForm').addEventListener('submit', async (event) => {
@@ -715,46 +846,60 @@ document.querySelector('#taskForm').addEventListener('submit', async (event) => 
     const assignment = kind === 'assignment';
     const assignmentMode = assignment ? document.querySelector('#taskAssignmentMode').value : 'direct';
     const openBoard = assignment && assignmentMode === 'open';
-    const webhookMode = !editId && !assignment && document.querySelector('#taskWebhookMode')?.checked === true;
     const existingTask = editId ? state.data?.tasks?.find(task => task.id === editId) : null;
-    const intervalSeconds = assignment ? 0 : taskScheduleSeconds();
+    const webhookMode = !assignment && (editId ? existingTask?.triggerMode === 'webhook' : document.querySelector('#taskWebhookMode')?.checked === true);
+    const reviewerOnlyEdit = assignment && existingTask?.status === 'awaiting_review';
+    const intervalSeconds = assignment || webhookMode ? 0 : taskScheduleSeconds();
     const assignmentFields = assignment
       ? { assignmentMode, agentId: openBoard ? null : document.querySelector('#taskAgent').value, requiredSpecialty: openBoard ? document.querySelector('#taskBoardSpecialty').value : '' }
       : { agentId: document.querySelector('#taskAgent').value };
     const maxTokensPerRunValue = document.querySelector('#taskMaxTokensPerRun').value.trim();
     const initiativeMode = !assignment && !webhookMode && document.querySelector('#taskSchedule').value === 'initiative';
     const agentMayDelay = intervalSeconds > 0 && !initiativeMode && document.querySelector('#taskSchedule').value !== 'daily-time' && document.querySelector('#taskAgentMayDelay')?.checked === true;
-    const body = {
+    const body = reviewerOnlyEdit ? { reviewerAgentId: document.querySelector('#taskReviewer').value } : {
       ...(editId ? (existingTask?.kind === 'assignment' ? assignmentFields : { status: 'paused' }) : { ...assignmentFields, kind }),
       ...(!assignment && taskChatDeliveryAvailable === true ? { deliveryRoomId: document.querySelector('#taskDeliveryRoom')?.value || '' } : {}),
-      ...(!assignment ? { dailyTime: document.querySelector('#taskSchedule').value === 'daily-time' ? document.querySelector('#taskDailyTime').value : '' } : {}),
+      ...(!assignment && !webhookMode ? { dailyTime: document.querySelector('#taskSchedule').value === 'daily-time' ? document.querySelector('#taskDailyTime').value : '' } : {}),
       ...(editId ? { goalId: document.querySelector('#taskGoalId').value } : document.querySelector('#taskGoalId').value ? { goalId: document.querySelector('#taskGoalId').value } : {}),
       ...(!editId && webhookMode ? { triggerMode: 'webhook' } : {}),
-      ...(!editId && assignment && draftTaskOriginRoomId ? { originRoomId: draftTaskOriginRoomId } : {}),
+      ...(!editId && intervalSeconds > 0 ? { startOnSave: true } : {}),
+      ...(!editId && assignment && draftTaskOriginRoomId ? { originRoomId: draftTaskOriginRoomId, originProjectId: draftTaskOriginProjectId } : {}),
       ...(assignment ? { reviewerAgentId: document.querySelector('#taskReviewer').value } : {}),
       name: document.querySelector('#taskName').value,
       prompt: document.querySelector('#taskPrompt').value,
       verificationChecks: { mustInclude: taskCheckLines('taskMustInclude'), mustAvoid: taskCheckLines('taskMustAvoid') },
+      ...(assignment ? { acceptanceCriteria: document.querySelector('#taskAcceptanceCriteria')?.value || '' } : {}),
       intervalSeconds, maxRuns: assignment ? 1 : webhookMode ? 0 : intervalSeconds === 0 ? 1 : Number(document.querySelector('#taskMaxRuns').value),
       ...(agentMayDelay || existingTask?.agentMayDelay ? { agentMayDelay } : {}),
+      ...((initiativeMode && document.querySelector('#taskConversation')?.checked && !document.querySelector('#taskConversationField')?.hidden)
+        ? { startConversations:true } : existingTask?.startConversations ? { startConversations:false } : {}),
       ...(initiativeMode || existingTask?.initiativeMode ? { initiativeMode } : {}),
       maxRetries: assignment ? 0 : Number(document.querySelector('#taskMaxRetries').value),
       maxTokensPerRun: maxTokensPerRunValue ? Number(maxTokensPerRunValue) : null
     };
-    const saved = await api(editId ? `/api/tasks/${editId}` : '/api/tasks', { method: editId ? 'PATCH' : 'POST', body: JSON.stringify(body) });
+    if (editId) body.expectedRevision = editingTaskRevision;
+    const result = await api(editId ? `/api/tasks/${editId}` : '/api/tasks', { method: editId ? 'PATCH' : 'POST', body: JSON.stringify(body) });
     if (!editId) draftTaskOriginRoomId = '';
     if (!editId && webhookMode) {
-      const setup = await api(`/api/tasks/${saved.task.id}/webhook`, { method: 'POST', body: JSON.stringify({}) });
-      taskWebhookSetups.set(saved.task.id, setup);
+      const enabled = await taskWebhookRequest(result.task.id);
+      document.querySelector('#taskFeedback').textContent = enabled
+        ? 'On. Copy the one-time key from this task to the app that sends requests.'
+        : 'Task saved. Check the task before trying again. Use its key button if setup is incomplete.';
+      return;
     }
-    if (editId) { cancelTaskEdit({ saved: true }); document.querySelector('#taskFeedback').textContent = existingTask?.kind === 'assignment' ? 'Assignment updated. Its previous run history is retained.' : 'Changes saved. The automation stays paused; its run history is kept.'; }
+    if (editId) { cancelTaskEdit({ saved: true }); document.querySelector('#taskFeedback').textContent = existingTask?.kind === 'assignment' ? 'Assignment updated. Its previous run history is retained.' : 'Changes saved. The task stays off until you turn it on.'; }
     else document.querySelector('#taskFeedback').textContent = assignment ? openBoard
       ? 'Posted to the open board. Matching linked agents can claim it; the result still needs independent review.'
       : 'Offered to the agent. It stays idle until accepted, and its result needs independent review.'
-      : webhookMode ? 'Created event-driven automation and activated its incoming webhook. Save the one-time key from the task card.'
-        : 'Created paused. Start it when ready. Runs use the background policy shown on the work board.';
+      : !body.startOnSave ? 'Saved. Choose Run now when you’re ready.'
+      : result?.task?.status !== 'running' ? 'Saved but off. Choose Turn on on the task.'
+      : result.task.nextRunAt ? `On. Next check ${new Date(result.task.nextRunAt).toLocaleString()}.` : 'On. Choose Turn off to pause.';
     await refresh();
-  } catch (error) { document.querySelector('#taskFeedback').textContent = error.message; }
+  } catch (error) {
+    if (error.body?.staleTask) await refresh().catch(() => {});
+    document.querySelector('#taskFeedback').textContent = error.body?.staleTask
+      ? 'This task changed. Copy any unsaved text, cancel this edit and reopen the latest version.' : error.message;
+  }
   finally {
     taskFormSaving = false;
     for (const field of taskFormFieldElements()) field.disabled = false;
@@ -793,7 +938,9 @@ document.addEventListener('click', async (event) => {
     return;
   }
   if (target.dataset.taskRun) return taskRequest(target.dataset.taskRun, 'run');
-  if (target.dataset.taskReview) return taskRequest(target.dataset.taskReview, 'review');
+  if (target.dataset.taskReview) return taskRequest(target.dataset.taskReview, 'review', {
+    sourceRunId: target.dataset.taskSourceRunId, reviewerAgentId: target.dataset.taskReviewerId
+  });
   if (target.dataset.taskCancel) return taskRequest(target.dataset.taskCancel, 'cancel');
   if (target.dataset.taskCopy || target.dataset.taskEdit) {
     if (taskFormSaving) return;
@@ -804,6 +951,7 @@ document.addEventListener('click', async (event) => {
       if (pendingTaskRuns.has(task.id) || ['running', 'completed', 'cancelled'].includes(task.status)) return;
       taskDraftBeforeEdit = Object.fromEntries(taskFormFieldElements().map(field => [field.id, field.type === 'checkbox' ? field.checked : field.value]));
       editingTaskId = task.id;
+      editingTaskRevision = task.editRevision;
     } else { draftTaskOriginRoomId = ''; document.querySelector('#taskGoalId').value = ''; }
     if (document.querySelector('#taskKind')) document.querySelector('#taskKind').value = task.kind === 'assignment' ? 'assignment' : 'automation';
     if (document.querySelector('#taskWebhookMode')) document.querySelector('#taskWebhookMode').checked = task.triggerMode === 'webhook';
@@ -819,10 +967,13 @@ document.addEventListener('click', async (event) => {
     taskEditStanding();
     document.querySelector('#taskName').value = task.name;
     document.querySelector('#taskPrompt').value = task.prompt;
-    document.querySelector('#taskMustInclude').value = (task.verificationChecks?.mustInclude || []).join('\n');
-    document.querySelector('#taskMustAvoid').value = (task.verificationChecks?.mustAvoid || []).join('\n');
+    const acceptanceField = document.querySelector('#taskAcceptanceCriteria');
+    if (acceptanceField) acceptanceField.value = task.acceptanceCriteria || '';
+    document.querySelector('#taskMustInclude').value = savedTaskPhrases(task.verificationChecks?.mustInclude).join('\n');
+    document.querySelector('#taskMustAvoid').value = savedTaskPhrases(task.verificationChecks?.mustAvoid).join('\n');
     if (document.querySelector('#taskBoardSpecialty')) document.querySelector('#taskBoardSpecialty').value = task.requiredSpecialty || '';
     if (document.querySelector('#taskReviewer')) document.querySelector('#taskReviewer').value = task.reviewerAgentId || '';
+    document.querySelector('#taskConversation').checked = task.startConversations === true;
     const seconds = task.intervalSeconds || 0;
     document.querySelector('#taskSchedule').value = task.initiativeMode ? 'initiative' : task.dailyTime ? 'daily-time' : [0, 900, 3600, 86400].includes(seconds) ? String(seconds) : 'custom';
     if (document.querySelector('#taskDailyTime')) document.querySelector('#taskDailyTime').value = task.dailyTime || '09:00';
@@ -834,19 +985,21 @@ document.addEventListener('click', async (event) => {
     if (document.querySelector('#taskAgentMayDelay')) document.querySelector('#taskAgentMayDelay').checked = task.agentMayDelay === true;
     updateTaskSchedule();
     updateTaskSchedule(); taskEditStanding();
-    document.querySelector('#taskFeedback').textContent = editingTaskId ? task.kind === 'assignment' ? 'Update the offer audience or reviewer. Its run history stays with this task.' : 'Edit this automation, then save it paused. Its run history is kept.' : task.kind === 'assignment' ? task.assignmentMode === 'open' ? 'Loaded an open-board assignment draft. Review its specialty and independent reviewer before posting.' : 'Loaded a new assignment draft. Choose the assigned and review agents before offering it.' : 'Loaded an automation copy. Review it and create a new paused task; the original history is kept.';
+    document.querySelector('#taskFeedback').textContent = editingTaskId ? task.kind === 'assignment' ? 'Update the offer audience or reviewer. Its run history stays with this task.' : 'Editing keeps this task off. You can turn it on after saving.' : task.kind === 'assignment' ? task.assignmentMode === 'open' ? 'Loaded an open-board assignment draft. Review its specialty and independent reviewer before posting.' : 'Loaded a new assignment draft. Choose the assigned and review agents before offering it.' : 'Review the copy before saving. The original task and its history stay unchanged.';
     document.querySelector('#taskName').focus({ preventScroll: true });
     document.querySelector('#taskForm').scrollIntoView({ block: 'start', behavior: 'smooth' });
     return;
   }
   if (!target.dataset.taskToggle) return;
+  const expectedRevision = state.data?.tasks?.find(task => task.id === target.dataset.taskToggle)?.editRevision;
+  const startOptions = target.dataset.taskStatus === 'running' ? desktopRunOptions() : {};
   try {
-    await api(`/api/tasks/${target.dataset.taskToggle}`, { method: 'PATCH', body: JSON.stringify({ status: target.dataset.taskStatus }) });
+    showTaskHandoff(await api(`/api/tasks/${target.dataset.taskToggle}`, { method: 'PATCH', ...startOptions, body: JSON.stringify({ status: target.dataset.taskStatus, expectedRevision }) }));
     await refresh();
   } catch (error) {
     if (error.body?.approvalRequired && window.hexigridModal && await window.hexigridModal({ title: 'Approve starting this task?', message: error.message, accept: 'Approve once', danger: true })) {
       try {
-        await api(`/api/tasks/${target.dataset.taskToggle}`, { method: 'PATCH', body: JSON.stringify({ status: target.dataset.taskStatus, approved: true }) });
+        showTaskHandoff(await api(`/api/tasks/${target.dataset.taskToggle}`, { method: 'PATCH', ...startOptions, body: JSON.stringify({ status: target.dataset.taskStatus, expectedRevision: error.body.editRevision ?? expectedRevision, approved: true }) }));
         await refresh();
       } catch (approvedError) { notify(approvedError.message, true); }
     } else notify(error.message, true);

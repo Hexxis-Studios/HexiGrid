@@ -6,6 +6,36 @@ import { portableAgentProfiles, encryptAgentProfileSnapshot, synchronizeAgentPro
 
 const readSource = (relativePath) => readFileSync(new URL(relativePath, import.meta.url), 'utf8');
 
+test('native Google setup opens after a verified import and refresh, tracking reconciliation errors on the same account', async () => {
+  const finish = between(readSource('../public/google-backup.js'), 'window.finishHexiGridGoogleSetup =', 'function retryGoogleWorkspaceOnReconnect()')
+    .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(workspaceModule)');
+  const account = { uid: 'workspace-owner' };
+  const record = { fileId:'file' };
+  const pending = Promise.withResolvers();
+  const order = [];
+  const context = {
+    googleAccount:account, state:{data:{settings:{sync:{canRestoreGoogleWorkspace:true}}}},
+    window:{HexiGridGoogle:{native:true,current:()=>account}}, document:{querySelector:()=>null},
+    workspaceModule:{googleWorkspaceKeys:()=>({read:async()=>{order.push('read');return record;}})},
+    resumeGoogleWorkspace:async (owner,opts,key)=>{ assert.equal(key,record); assert.equal(owner,account); order.push('import'); return true; },
+    refresh:async()=>{order.push('refresh');return true;},
+    workspaceRecoveryIssue:'',workspaceSyncIssue:'',nextAgentProfileSync:0,
+    renderGoogleSummary:()=>order.push('notice'),
+    startGoogleAgentProfileSync:(interactive,key)=>{assert.equal(key,record);order.push('sync');return pending.promise;},
+  };
+  const open = runInNewContext(finish + '\nwindow.finishHexiGridGoogleSetup', context);
+  assert.equal(await open(account,{reportProgress:()=>{}}),true);
+  assert.deepEqual(order,['read','import','refresh','sync']);
+  assert.ok(context.nextAgentProfileSync > Date.now());
+  pending.reject(new Error('Sync paused'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(context.workspaceSyncIssue,'Sync paused');
+  assert.equal(order.at(-1),'notice');
+  context.refresh = async()=>false;
+  await assert.rejects(open(account,{reportProgress:()=>{}}),/could not load/);
+  assert.equal(order.filter(step=>step==='sync').length,1);
+});
+
 function between(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start + startMarker.length);
@@ -20,19 +50,152 @@ function sourceLine(source, marker) {
   return source.slice(start, end).trimEnd();
 }
 
-test('workspace sync labels follow enablement, recovery, and review', () => {
+test('desktop identity alone cannot create a Drive backup, including an interrupted first upload', async () => {
   const source = readSource('../public/google-backup.js');
-  const state = { data: { settings: { sync: {} } } };
-  const context = { state, agentProfileSyncNeedsReview: false, workspaceRecordsConflict: false };
-  const readLabel = runInNewContext(`${between(source, 'function workspaceSyncActionLabel()', 'function renderSync()')}
-    workspaceSyncActionLabel`, context);
-  assert.equal(readLabel(), 'Enable workspace sync');
-  state.data.settings.sync.workspaceAgentProfilesEnabled = true;
-  assert.equal(readLabel(), 'Sync workspace now');
-  context.agentProfileSyncNeedsReview = true;
-  assert.equal(readLabel(), 'Review workspace sync');
-  state.data.settings.sync.canRestoreGoogleWorkspace = true;
-  assert.equal(readLabel(), 'Open saved workspace');
+  const render = between(source, 'function renderSync()', 'function renderGoogleSummary()');
+  assert.match(render, /<details><summary>Manual backups<\/summary>[\s\S]*?googleBackupPassphrase[\s\S]*?<\/details>/);
+  assert.doesNotMatch(render, /Backup history password/);
+  const finish = between(source, 'window.finishHexiGridGoogleSetup = async', 'function retryGoogleWorkspaceOnReconnect()')
+    .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(workspaceModule)');
+  const account = { uid: 'fixture-workspace-owner' };
+  for (const record of [null, { fileId: '' }]) {
+    const signIn = runInNewContext(finish + '\nwindow.finishHexiGridGoogleSetup', {
+      googleAccount: account, state: { data: { settings: { auth: { googleLinked: true } } } },
+      window: { HexiGridGoogle: { current: () => account } },
+      workspaceModule: { googleWorkspaceKeys: () => ({ read: async () => record }) },
+      enableGoogleWorkspaceSync: () => assert.fail('A desktop identity must not initiate the first upload'),
+    });
+    assert.equal(await signIn(account), false);
+    assert.equal(await signIn(account, { interactive: false }), false);
+  }
+});
+
+test('workspace sign-in starts encrypted sync after matching Drive consent and respects sync-off', async () => {
+  const source = readSource('../public/google-backup.js');
+  const code = (between(source, 'async function enableGoogleWorkspaceSync()', 'async function backupToGoogle()') +
+    between(source, 'window.finishHexiGridGoogleSetup = async', 'function retryGoogleWorkspaceOnReconnect()'))
+    .replaceAll("import('/google-workspace-backup.mjs')", 'Promise.resolve(workspaceModule)');
+  const account = { uid: 'workspace-owner' };
+  const sync = { canOpenGoogleWorkspace: true, workspaceSyncTracked: false };
+  const calls = [];
+  const context = {
+    googleAccount: account, workspaceSyncInFlight: false, workspaceRecoveryIssue: '',
+    navigator: { onLine: true }, renderGoogleSummary() {}, scheduleAgentProfileSync() {},
+    document: { documentElement: { dataset: {} }, querySelector: () => null },
+    state: { data: { settings: { auth: { googleLinked: true }, sync } } },
+    window: { HexiGridGoogle: { current: () => account, async openAgentProfileDrive({ uid, interactive }) {
+      assert.equal(uid, account.uid);
+      assert.equal(interactive, true);
+      calls.push('Drive grant');
+      return { async listRevisions() { calls.push('verify Drive'); return []; }, async uploadWorkspaceBackup(envelope) {
+        assert.deepEqual(envelope, { purpose: 'google-workspace' });
+        calls.push('upload envelope');
+        return 'workspace-file';
+      } };
+    } } },
+    workspaceModule: { googleWorkspaceKeys(google, uid) {
+      assert.equal(uid, account.uid);
+      return {
+        read: async () => null,
+        create: async () => { calls.push('create key'); return { key: '7'.repeat(64) }; },
+        publish: async (record, fileId) => { calls.push('publish'); return { ...record, fileId }; },
+      };
+    } },
+    async api(route, options) {
+      calls.push(route);
+      const body = JSON.parse(options.body);
+      if (route === '/api/backup/export') {
+        assert.equal(body.googleWorkspace, true);
+        assert.equal(body.passphrase, '7'.repeat(64));
+        return { envelope: { purpose: 'google-workspace' }, fingerprint: 'fingerprint' };
+      }
+      assert.deepEqual(body, { fileId: 'workspace-file', fingerprint: 'fingerprint', expectedFileId: null });
+    },
+    refresh: async () => calls.push('refresh'),
+    startGoogleAgentProfileSync: async (interactive, record) => {
+      assert.equal(record.fileId, 'workspace-file');
+      calls.push('sync');
+    },
+  };
+  const signIn = runInNewContext(code + '\nwindow.finishHexiGridGoogleSetup', context);
+  const options = { workspaceSignIn: true };
+  sync.workspaceSyncDisabled = true;
+  assert.equal(await signIn(account, options), false);
+  sync.workspaceSyncDisabled = false;
+  assert.equal(await signIn(account, { ...options, interactive: false }), false);
+  assert.deepEqual(calls, []);
+  assert.equal(await signIn(account, options), true);
+  assert.deepEqual(calls.splice(0), ['Drive grant', 'verify Drive', 'create key', '/api/backup/export', 'upload envelope',
+    'publish', '/api/workspace-sync', 'refresh', 'sync']);
+  context.window.HexiGridGoogle.openAgentProfileDrive = async () => { throw new Error('Google Drive access was not approved.'); };
+  assert.equal(await signIn(account, options), false);
+  assert.match(context.workspaceRecoveryIssue, /not approved/);
+  context.window.HexiGridGoogle.openAgentProfileDrive = async () => ({
+    async listRevisions() { throw new Error('Google Drive access is required.'); },
+  });
+  assert.equal(await signIn(account, options), false);
+  assert.match(context.workspaceRecoveryIssue, /access is required/);
+  context.window.HexiGridGoogle.openAgentProfileDrive = async () => { context.googleAccount = { uid: 'other' }; };
+  await assert.rejects(signIn(account, options), /account changed/);
+  assert.deepEqual(calls, []);
+});
+
+test('untracked local data stays separate when a remote workspace exists until the owner agrees', async () => {
+  const source = readSource('../public/google-backup.js');
+  const code = (between(source, 'function workspaceCanSyncProfiles(', 'function canAutoSyncAgentProfiles()') +
+    between(source, 'window.finishHexiGridGoogleSetup =', 'function retryGoogleWorkspaceOnReconnect()'))
+    .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(workspaceModule)');
+  const account = { uid: 'workspace-owner' };
+  const settings = { auth: { googleLinked: true }, sync: { workspaceSyncTracked: false, canOpenGoogleWorkspace: false } };
+  let approve = false;
+  const calls = [];
+  const context = {
+    googleAccount: account, state: { data: { settings } }, window: { HexiGridGoogle: { current: () => account } },
+    workspaceModule: { googleWorkspaceKeys: () => ({ read: async () => ({ fileId: 'workspace-file' }) }) },
+    userConfirm: async () => { calls.push('confirm'); return approve; },
+    startGoogleAgentProfileSync: async () => { calls.push('merge'); return { status: 'synced' }; },
+    document: { querySelector: () => null }, renderGoogleSummary() {}, workspaceRecoveryIssue: '',
+  };
+  const { signIn, canSync } = runInNewContext(code + '\n({signIn: window.finishHexiGridGoogleSetup, canSync: workspaceCanSyncProfiles})', context);
+  assert.equal(canSync(settings), false);
+  assert.equal(await signIn(account, { interactive: false }), false);
+  assert.deepEqual(calls, []);
+  assert.equal(await signIn(account, { workspaceSignIn: true }), false);
+  assert.deepEqual(calls, ['confirm']);
+  approve = true;
+  assert.equal(await signIn(account, { workspaceSignIn: true }), true);
+  assert.deepEqual(calls, ['confirm', 'confirm', 'merge']);
+  settings.sync.workspaceSyncTracked = true;
+  assert.equal(canSync(settings), true);
+  settings.sync.workspaceSyncDisabled = true;
+  assert.equal(canSync(settings), false);
+});
+
+test('the sync control reuses the same sign-in reconciliation', async () => {
+  const action = between(readSource('../public/google-backup.js'), 'async function enableGoogleWorkspaceSync()', 'async function backupToGoogle()')
+    .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(workspaceModule)');
+  const account = { uid: 'fixture-workspace-owner' };
+  const calls = [];
+  const context = {
+    googleAccount: account, workspaceSyncInFlight: false,
+    navigator: { onLine: true }, renderGoogleSummary() {},
+    state: { data: { settings: { auth: { googleLinked: true }, sync: {} } } },
+    window: { HexiGridGoogle: { current: () => account }, async finishHexiGridGoogleSetup(value) {
+      assert.equal(value, account);
+      calls.push('reconcile');
+      return true;
+    } },
+    workspaceModule: { googleWorkspaceKeys: () => ({ read: async () => ({ fileId: 'saved-workspace' }) }) },
+    scheduleAgentProfileSync() {},
+  };
+  const enable = runInNewContext(action + '\nenableGoogleWorkspaceSync', context);
+  await enable();
+  assert.deepEqual(calls, ['reconcile']);
+  context.state.data.settings.sync.workspaceAgentProfilesEnabled = true;
+  context.workspaceModule.googleWorkspaceKeys = () => ({ read: async () => null });
+  await assert.rejects(enable(), /could not find/);
+  assert.match(context.workspaceRecoveryIssue, /local data is safe/);
+  assert.equal(context.workspaceSyncInFlight, false);
 });
 
 test('saved chat changes bring forward the existing encrypted workspace sync', () => {
@@ -49,14 +212,15 @@ test('saved chat changes bring forward the existing encrypted workspace sync', (
     setTimeout: (_callback, delay) => { timers.set(++timerId, delay); return timerId; },
     clearTimeout: id => timers.delete(id),
   };
-  const { render, inFlight } = runInNewContext(`
+  const { render, inFlight, schedule } = runInNewContext(`
     let googleAccount = { uid: 'fixture-subject' };
     let agentProfileSyncNeedsReview = false, workspaceSyncInFlight = false, agentProfileSyncInFlight = false;
     let lastAgentProfileSync, agentProfileSyncTimer, lastRenderedWorkspaceRevision;
     let nextAgentProfileSync = Date.now() + 30_000;
     ${between(source, 'function workspaceCanSyncProfiles(', 'async function reviewGoogleAgentProfiles(')}
     ${between(source, 'function scheduleRenderedWorkspaceSync(', "window.addEventListener('hexigrid:rendered'")}
-    ({ render: scheduleRenderedWorkspaceSync, inFlight: () => { agentProfileSyncInFlight = true; } });
+    ({ render: scheduleRenderedWorkspaceSync, schedule: scheduleAgentProfileSync,
+      inFlight: active => { agentProfileSyncInFlight = active; if (active) nextAgentProfileSync = Date.now() + 30_000; } });
   `, context);
   assert.match(source, /addEventListener\('hexigrid:rooms-synced', scheduleRenderedWorkspaceSync\)/);
   render();
@@ -67,13 +231,88 @@ test('saved chat changes bring forward the existing encrypted workspace sync', (
   assert.deepEqual([...timers.entries()], [[regular[0] + 1, 2_000]]);
   render();
   assert.equal(timerId, regular[0] + 1);
-  inFlight();
+  inFlight(true);
   state.data.rooms[0].messages.push({ id: 'received-message' });
   render();
   assert.equal(timerId, regular[0] + 1);
+  assert.equal(timers.size, 0);
+  inFlight(false);
+  schedule();
+  assert.deepEqual([...timers.values()], [2_000]);
+  state.data.media = [{ id: 'saved-image', size: 8000 }];
+  render();
+  assert.equal(timerId, regular[0] + 2, 'an edit burst keeps its earliest scheduled sync');
   context.document.hidden = true;
   render();
   assert.equal(timers.size, 0);
+  context.document.hidden = false;
+  schedule();
+  assert.deepEqual([...timers.values()], [2_000]);
+});
+
+test('a linked desktop session that opened offline resumes through owner verification, never while signed out or locked', async () => {
+  const source = readSource('../public/google-backup.js');
+  const account = { uid: 'fixture-owner' };
+  const calls = [];
+  let locked = false, signedOut = false;
+  const window = {
+    HexiGridPreferences: { getItem: () => signedOut ? 'yes' : 'no' },
+    HexiGridGoogle: {
+      prepare: async () => account, idToken: async () => 'fixture-id-token', current: () => account,
+    },
+    finishHexiGridGoogleSetup: async (value, options) => {
+      assert.equal(value, account);
+      assert.equal(options.interactive, false);
+      calls.push('resume');
+    },
+  };
+  const context = {
+    window, navigator: { onLine: true }, state: { data: { settings: { auth: { googleLinked: true } } } },
+    document: { querySelector: () => ({ classList: { contains: () => !locked } }) },
+    googleAccount: null, workspaceSyncInFlight: false, workspaceRecovery: undefined,
+    AbortSignal, googleReady: () => true, isStandaloneBrowser: () => false,
+    setGoogleAccount: value => { context.googleAccount = value; }, renderSync() {},
+    api: async (path, options) => {
+      assert.equal(JSON.parse(options.body).resume, true);
+      calls.push(path);
+    },
+  };
+  const reconnect = runInNewContext(between(source, 'function retryGoogleWorkspaceOnReconnect()', "document.addEventListener('click'") +
+    source.slice(source.indexOf('async function initializeGoogle(')) + '\nretryGoogleWorkspaceOnReconnect', context);
+  signedOut = true;
+  await reconnect();
+  signedOut = false;
+  locked = true;
+  await reconnect();
+  assert.deepEqual(calls, []);
+  locked = false;
+  await reconnect();
+  assert.deepEqual(calls, ['/api/auth/google/firebase', 'resume']);
+});
+
+test('queued interactive sync cannot reuse a workspace key after the Google account changes', async () => {
+  const source = readSource('../public/google-backup.js');
+  const first = { uid: 'fixture-a' }, second = { uid: 'fixture-b' };
+  const calls = [];
+  let release;
+  const context = {
+    scheduleAgentProfileSync() {},
+    async syncGoogleAgentProfiles(interactive, record) {
+      calls.push([interactive, record.fileId]);
+      if (record.fileId === 'first') await new Promise(resolve => { release = resolve; });
+    },
+  };
+  const { start, select } = runInNewContext(between(source, 'let googleAccount =', 'function setGoogleAccount(') +
+    between(source, 'function startGoogleAgentProfileSync(', 'window.flushHexiGridTemporaryGoogleWorkspace') +
+    '\n({ start: startGoogleAgentProfileSync, select: value => { googleAccount = value; } })', context);
+  select(first);
+  const active = start(false, { fileId: 'first' });
+  const queued = start(true, { fileId: 'stale' });
+  select(second);
+  const latest = start(false, { fileId: 'second' });
+  release();
+  await Promise.all([active, queued, latest]);
+  assert.deepEqual(calls, [[false, 'first'], [false, 'second']]);
 });
 
 test('temporary Google sign-in stays open when the workspace fails to load and retries without changing the local choice', async () => {
@@ -137,7 +376,8 @@ test('an interrupted Android workspace restore retries on reconnect without repl
   const source = readSource('../public/google-backup.js');
   const resume = between(source, 'let workspaceRecovery;', 'async function enableGoogleWorkspaceSync')
     .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(keysModule)');
-  const finish = between(source, 'window.finishHexiGridGoogleSetup =', "document.addEventListener('click'");
+  const finish = between(source, 'window.finishHexiGridGoogleSetup =', "document.addEventListener('click'")
+    .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(keysModule)');
   assert.match(source, /addEventListener\('online', retryGoogleWorkspaceOnReconnect\)/);
   const account = { uid: 'fixture-owner' };
   let current = account, reads = 0, writes = 0, locked = false, failDrive = false;
@@ -166,6 +406,7 @@ test('an interrupted Android workspace restore retries on reconnect without repl
       return { state: { settings: {} } };
     },
     async refresh() { sync.canRestoreGoogleWorkspace = false; },
+    async startGoogleAgentProfileSync() { return { status: 'in-sync' }; },
   };
   const reconnect = runInNewContext(resume + '\n' + finish + '\nretryGoogleWorkspaceOnReconnect', context);
   await assert.rejects(window.finishHexiGridGoogleSetup(account), /Reconnect to the internet/);
@@ -198,20 +439,221 @@ test('an interrupted Android workspace restore retries on reconnect without repl
   assert.deepEqual(driveOptions, [false, false, false]);
 });
 
+test('signing into an empty device automatically opens the saved workspace', async () => {
+  const source = readSource('../public/google-backup.js');
+  const finish = between(source, 'window.finishHexiGridGoogleSetup =', 'function retryGoogleWorkspaceOnReconnect()')
+    .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(workspaceModule)');
+  const account = { uid: 'fixture-owner' };
+  const calls = [];
+  const feedback = { textContent: '' };
+  const context = {
+    googleAccount: account,
+    workspaceRecordsConflict: false,
+    workspaceRecoveryIssue: '',
+    workspaceProfileRecord: undefined,
+    state: { data: { settings: { sync: { canOpenGoogleWorkspace: true } } } },
+    window: {
+      HexiGridGoogle: { current: () => account },
+      resumeHexiGridGoogleWorkspace: async (value, options) => {
+        assert.equal(value, account);
+        assert.equal(options.replaceExisting, undefined);
+        calls.push('restore');
+        return true;
+      },
+    },
+    workspaceModule: {
+      googleWorkspaceKeys: () => ({ read: async () => ({ key: 'fixture-key', fileId: 'saved-workspace' }) }),
+      googleWorkspaceChange: value => {
+        assert.equal(value.cloudFileId, 'saved-workspace');
+        calls.push('compare');
+        return 'download';
+      },
+    },
+    document: { querySelector: id => id === '#syncFeedback' ? feedback : null },
+    api: async route => { assert.equal(route, '/api/workspace-sync'); calls.push('read-local-checkpoint'); return { fileId: 'existing-checkpoint' }; },
+    refresh: async () => calls.push('refresh'),
+    startGoogleAgentProfileSync: async () => ({ status: 'in-sync' }),
+    renderGoogleSummary() {},
+    Date,
+  };
+  const finishWorkspace = runInNewContext(`${finish}\nwindow.finishHexiGridGoogleSetup`, context);
+  assert.equal(await finishWorkspace(account), true);
+  assert.deepEqual(calls, ['restore', 'refresh']);
+});
+
+test('sign-in reconciles a tracked workspace with edits on both devices before considering a full restore', async () => {
+  const source = readSource('../public/google-backup.js');
+  const finish = between(source, 'window.finishHexiGridGoogleSetup =', 'function retryGoogleWorkspaceOnReconnect()')
+    .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(workspaceModule)');
+  const account = { uid: 'owner-fixture' };
+  const calls = [];
+  const feedback = { textContent: '' };
+  let status = 'synced';
+  const context = {
+    googleAccount: account,
+    workspaceRecordsConflict: true,
+    workspaceRecoveryIssue: '',
+    state: { data: { settings: { sync: {} } } },
+    window: { HexiGridGoogle: { current: () => account },
+      resumeHexiGridGoogleWorkspace: () => assert.fail('A tracked workspace must reconcile existing records'),
+      hexigridModal: () => assert.fail('This sign-in must not prompt to replace the workspace') },
+    workspaceModule: { googleWorkspaceKeys: () => ({ read: async () => ({ fileId: 'cloud-head' }) }),
+      googleWorkspaceChange: () => 'conflict' },
+    api: async () => ({ recordsFileId: 'device-head' }),
+    document: { querySelector: () => feedback },
+    renderGoogleSummary() {},
+    startGoogleAgentProfileSync: async (interactive, record) => {
+      calls.push([interactive, record.fileId]);
+      return { status: 'synced', workspaceRecordsStatus: status };
+    }
+  };
+  const signIn = runInNewContext(`${finish}\nwindow.finishHexiGridGoogleSetup`, context);
+  assert.equal(await signIn(account, { interactive: false }), true);
+  status = 'conflict';
+  assert.equal(await signIn(account, { interactive: true }), false);
+  assert.match(feedback.textContent, /changed on both devices/);
+  assert.deepEqual(calls, [[false, 'cloud-head'], [true, 'cloud-head']]);
+});
+
+test('the mobile header signals an initial background transfer only in the signed-in workspace', () => {
+  const summary = between(readSource('../public/google-backup.js'), 'function renderGoogleSummary() {', 'async function connectGoogle(');
+  const progress = { hidden:true };
+  const context = { googleAccount:{ uid:'owner' }, workspaceRecoveryIssue:'', workspaceSyncIssue:'',
+    state:{ data:{ settings:{ sync:{ googleWorkspaceRestoreAvailable:true } } } },
+    window:{ HexiGridGoogle:{ native:true } }, workspaceSyncInFlight:false, agentProfileSyncInFlight:true,
+    lastWorkspaceSyncAt:undefined, navigator:{ onLine:true }, workspaceRecordsConflict:false, agentProfileSyncNeedsReview:false,
+    document:{ querySelector:id => id === '#mobileWorkspaceProgress' ? progress : null } };
+  const update = runInNewContext(summary + '\nrenderGoogleSummary', context);
+  update();
+  assert.equal(progress.hidden, false);
+  for (const changes of [{ agentProfileSyncInFlight:false }, { googleAccount:null }, { lastWorkspaceSyncAt:1 },
+    { workspaceSyncIssue:'Sync paused' }, { workspaceRecordsConflict:true }]) {
+    const [field] = Object.keys(changes);
+    const previous = context[field];
+    Object.assign(context, changes);
+    update();
+    assert.equal(progress.hidden, true, field);
+    context[field] = previous;
+    update();
+    assert.equal(progress.hidden, false, field);
+  }
+});
+
 test('a signed-in Google account exposes workspace sync when it supports it', () => {
   const source = readSource('../public/google-backup.js');
   const summary = between(source, 'function renderGoogleSummary() {', 'async function connectGoogle(');
-  const elements = Object.fromEntries(['#googleSummaryBadge', '#googleSummaryCopy', '#googleSummaryButton'].map(id => [id, { textContent: '', dataset: {}, classList: { toggle() {} } }]));
-  const context = { googleAccount: { email: 'owner@example.test' }, state: { data: { settings: { sync: {} } } },
+  const elements = Object.fromEntries(['#googleWorkspaceReview', '#googleWorkspaceStatus', '#googleSummaryBadge', '#googleSummaryCopy', '#googleSummaryButton', '#neuralMapSyncNotice'].map(id => [id, { textContent: '', dataset: {}, classList: { toggle() {} } }]));
+  const context = { googleAccount: { email: 'owner@example.test' }, workspaceRecoveryIssue: '', workspaceSyncIssue: '', state: { data: { settings: { sync: {} } } },
+    workspaceSyncInFlight: false, agentProfileSyncInFlight: false, lastWorkspaceSyncAt: undefined,
+    navigator: { onLine: true }, workspaceRecordsConflict: false, agentProfileSyncNeedsReview: false,
     googleReady: () => true, document: { querySelector: id => elements[id] } };
   runInNewContext(`${summary}\nrenderGoogleSummary();`, context);
   assert.equal(elements['#googleSummaryBadge'].textContent, 'IDENTITY CONNECTED');
-  assert.match(elements['#googleSummaryCopy'].textContent, /Enable encrypted sync/);
-  assert.equal(elements['#googleSummaryButton'].dataset.googleAction, 'sync-agents');
+  const verifyAction = label => {
+    assert.equal(elements['#googleSummaryCopy'].textContent, elements['#googleWorkspaceStatus'].textContent);
+    for (const id of ['#googleSummaryButton', '#googleWorkspaceReview']) {
+      assert.equal(elements[id].textContent, label);
+      assert.equal(elements[id].dataset.googleAction, 'workspace-sync');
+      assert.equal(elements[id].hidden, false);
+    }
+  };
+  verifyAction('Enable workspace sync');
+  context.state.data.settings.sync.agentProfilesEnabled = true;
+  runInNewContext('renderGoogleSummary();', context);
+  verifyAction('Enable workspace sync');
+  context.workspaceSyncInFlight = true;
+  runInNewContext('renderGoogleSummary();', context);
+  verifyAction('Syncing…');
+  assert.equal(elements['#googleWorkspaceReview'].disabled, true);
+  context.workspaceSyncInFlight = false;
+  context.workspaceRecoveryIssue = 'Drive authorization expired.';
+  runInNewContext('renderGoogleSummary();', context);
+  verifyAction('Retry workspace sync');
+  assert.equal(elements['#googleWorkspaceReview'].disabled, false);
+  context.workspaceRecoveryIssue = 'storageQuotaExceeded';
+  runInNewContext('renderGoogleSummary();', context);
+  verifyAction('Retry workspace sync');
+  assert.match(elements['#googleWorkspaceStatus'].textContent, /Drive is full.*Free space.*change the Google account/);
+  context.workspaceRecoveryIssue = '';
+  context.state.data.settings.sync.workspaceAgentProfilesEnabled = true;
+  context.lastWorkspaceSyncAt = Date.now();
+  runInNewContext('renderGoogleSummary();', context);
+  verifyAction('Sync now');
+  assert.match(elements['#googleWorkspaceStatus'].textContent, /syncs automatically.*Last successful sync/);
+  context.pendingWorkspaceRecords = 1;
+  runInNewContext('renderGoogleSummary();', context);
+  assert.match(elements['#googleWorkspaceStatus'].textContent, /retry automatically/);
+  assert.match(elements['#neuralMapSyncNotice'].textContent, /Waiting for matching/);
+  context.pendingWorkspaceRecords = 0;
+  context.navigator.onLine = false;
+  runInNewContext('renderGoogleSummary();', context);
+  assert.match(elements['#googleSummaryCopy'].textContent, /Offline/);
+  assert.equal(elements['#googleSummaryButton'].disabled, true);
+  context.navigator.onLine = true;
+  context.workspaceRecordsConflict = true;
+  runInNewContext('renderGoogleSummary();', context);
+  verifyAction('Review workspace changes');
+  assert.match(elements['#googleSummaryCopy'].textContent, /Both copies were kept/);
   context.googleAccount = null;
   runInNewContext('renderGoogleSummary();', context);
   assert.equal(elements['#googleSummaryBadge'].textContent, 'OPTIONAL');
   assert.equal(elements['#googleSummaryButton'].dataset.googleAction, 'connect');
+});
+
+test('Android routes a local workspace through lock before selecting the synced account', () => {
+  const source = readSource('../public/google-backup.js');
+  const nodes = new Map();
+  const element = id => {
+    if (!nodes.has(id)) nodes.set(id, { dataset: {}, classList: { toggle() {} } });
+    return nodes.get(id);
+  };
+  const sync = { googleWorkspaceRestoreAvailable: false };
+  const context = { window: { HexiGridGoogle: { native: true, available: () => true } },
+    workspaceSyncInFlight: false, agentProfileSyncInFlight: false, lastWorkspaceSyncAt: undefined,
+    document: { querySelector: element }, state: { data: { settings: { sync } } },
+    googleAccount: { uid: 'existing' }, navigator: { onLine: true }, escapeHtml: String,
+    workspaceRecordsConflict: false, agentProfileSyncNeedsReview: false, workspaceSyncIssue: '', workspaceRecoveryIssue: '' };
+  const render = runInNewContext(between(source, 'function googleReady()', 'async function connectGoogle(')
+    + '\n() => { renderSync(); renderGoogleSummary(); }', context);
+  render();
+  const summary = element('#googleSummaryButton');
+  assert.deepEqual(summary.dataset, { authAction: 'lock' });
+  assert.match(element('#syncTools').innerHTML, /data-auth-action="lock"/);
+  assert.doesNotMatch(element('#syncTools').innerHTML, /data-google-action/);
+  sync.googleWorkspaceRestoreAvailable = true;
+  sync.workspaceAgentProfilesEnabled = true;
+  render();
+  assert.equal(summary.dataset.authAction, undefined);
+  assert.equal(summary.dataset.googleAction, 'workspace-sync');
+  assert.match(element('#googleWorkspaceStatus').textContent, /syncs automatically/);
+  assert.doesNotMatch(element('#syncTools').innerHTML, /data-google-action="connect"/);
+});
+
+test('an existing private address reveals the computer control when network discovery completes', () => {
+  const source = readSource('../public/google-backup.js');
+  const nodes = new Map();
+  const element = id => {
+    if (!nodes.has(id)) nodes.set(id, { classList: { toggle() {} } });
+    return nodes.get(id);
+  };
+  const state = { data: { settings: { sync: { workspaceAgentProfilesEnabled: true } } } };
+  const context = { state, document: { querySelector: element }, googleAccount: { uid: 'account' },
+    tailnetBusy: false, tailnetChecking: false, computerBusy: false,
+    isHostBrowser: () => true, isStandaloneBrowser: () => false, localStorage: { getItem: () => null } };
+  context.window = context;
+  const render = runInNewContext(between(source, 'function computerPreference(', 'async function syncComputerDirectory(')
+    + between(readSource('../public/integrations.js'), 'function renderTailnetLink()', 'window.renderTailnetLink =')
+    + '\nrenderTailnetLink', context);
+  const control = element('#workspaceComputer');
+  render();
+  assert.equal(control.hidden, true);
+  state.network = { tailnet: { running: true, online: true, url: 'https://pc.example.ts.net' } };
+  render();
+  assert.equal(control.hidden, false);
+  assert.equal(control.textContent, 'Show this PC on my devices');
+  state.network = {};
+  render();
+  assert.equal(control.hidden, true);
 });
 
 test('Google workspace recovery uses its own authenticated record and rejects a stale publish', async () => {
@@ -347,6 +789,32 @@ test('workspace record sync publishes and receives against the same base without
   assert.equal(stalled.status, 'conflict');
   assert.equal(android.records['preference:display-name'], 'Phone edit');
   assert.equal(files.get(fileId)['preference:display-name'], 'Desktop edit');
+});
+
+test('an older device without a record checkpoint retains both workspace histories', async () => {
+  const { synchronizeGoogleWorkspaceRecords } = await import('../public/google-workspace-backup.mjs');
+  const imageKey = 'image:shared';
+  const image = { size: 4, sha256: 'f'.repeat(64) };
+  const base = { [imageKey]: image, 'message:room:old': { content: 'Earlier chat' } };
+  const remote = { ...base, 'message:room:cloud': { content: 'Newer cloud chat' } };
+  const local = { 'message:room:offline': { content: 'Work from an older installation' } };
+  let committed;
+  const result = await synchronizeGoogleWorkspaceRecords({
+    local: { read: async () => ({ fileId: null, records: local, mediaReady: true }),
+      commit: async change => { committed = change; } },
+    cloud: {
+      head: async () => ({ fileId: 'cloud-head', baseFileId: 'root-file', records: remote }),
+      read: async () => base,
+      publish: async (_head, records) => {
+        assert.deepEqual(records, { ...remote, ...local });
+        return 'merged-head';
+      },
+      media: async (_head, key) => { assert.equal(key, imageKey); return 'image-bytes'; },
+    }
+  });
+  assert.equal(result.status, 'synced');
+  assert.equal(committed.changes.find(change => change.key === imageKey).after, image);
+  assert.equal(committed.mediaData[image.sha256], 'image-bytes');
 });
 
 test('the exact assistant model survives encrypted workspace revisions without replacing the device default', async () => {
@@ -504,6 +972,15 @@ test('encrypted work mode edits sync once per chat and surface conflicts', async
   assert.equal(chatWorkMode(fresh.rooms.find(room => room.id === 'build-chat')), 'build');
 });
 
+test('workspace sync preserves the connected plans setting without enabling all models', async () => {
+  const { applyGoogleWorkspaceRecordChanges, googleWorkspaceRecordChanges, projectGoogleWorkspaceRecords } = await import('../public/google-workspace-backup.mjs');
+  const records = projectGoogleWorkspaceRecords({ settings: { modelPolicy: 'free-and-plans' } });
+  assert.equal(records['preference:model-policy'], 'free-and-plans');
+  const target = { rooms: [], memories: [], settings: { modelPolicy: 'free-only' } };
+  applyGoogleWorkspaceRecordChanges(target, googleWorkspaceRecordChanges(projectGoogleWorkspaceRecords(target), records));
+  assert.equal(target.settings.modelPolicy, 'free-and-plans');
+});
+
 test('workspace sync upgrades the legacy revision and preserves device credentials and connection policy', async () => {
   await import('../public/browser-crypto.js');
   const crypto = globalThis.HexiGridBrowserCrypto;
@@ -567,6 +1044,26 @@ test('workspace sync upgrades the legacy revision and preserves device credentia
   assert.throws(() => applyGoogleWorkspaceRecordChanges(phone, providerChange({ ...before, baseUrl: 'https://other.example.test/v1' })), { status: 409 });
   assert.equal(phone.providers[0].baseUrl, provider.baseUrl);
   assert.equal(phone.providers[0].secret, 'different-phone-key');
+});
+
+test('removing a ChatGPT connection syncs without deleting the agent or its chat', async () => {
+  const { applyGoogleWorkspaceRecordChanges, googleWorkspaceRecordChanges, mergeGoogleWorkspaceRecords,
+    projectGoogleWorkspaceRecords } = await import('../public/google-workspace-backup.mjs');
+  const provider = { id: 'provider-chatgpt-qa', apiStyle: 'chatgpt-plan', name: 'QA ChatGPT',
+    baseUrl: 'https://api.openai.com/v1', modelIds: ['qa-model'], capabilities: ['chat'] };
+  const model = `provider:${provider.id}:qa-model`;
+  const workspace = { settings: { model }, providers: [provider],
+    agents: [{ id: 'agent-qa', transport: 'browser', model }], rooms: [], memories: [] };
+  const base = projectGoogleWorkspaceRecords(workspace);
+  assert.ok(base[`provider:${provider.id}`]);
+  assert.ok(base['provider-route:agent-qa']);
+  const local = projectGoogleWorkspaceRecords({ ...workspace, providers: [] });
+  const merged = mergeGoogleWorkspaceRecords({ base, local: base, remote: local });
+  assert.deepEqual(merged.conflicts, []);
+  const next = applyGoogleWorkspaceRecordChanges(workspace, googleWorkspaceRecordChanges(base, merged.records));
+  assert.deepEqual(next.providers, []);
+  assert.equal(next.agents[0].model, model);
+  assert.deepEqual(next.rooms, []);
 });
 
 test('workspace goals travel with later encrypted revisions without sharing device permissions', async () => {
@@ -677,6 +1174,133 @@ test('workspace record sync keeps Chat Memory projects and their original messag
   const other = workspace.projectGoogleWorkspaceRecords(beforeClear);
   other['scope:project-room'] = { projectId: 'other-project' };
   assert.equal(workspace.mergeGoogleWorkspaceRecords({ base: records, local: cleared, remote: other }).conflicts[0].key, 'scope:project-room');
+});
+
+test('workspace sync transfers the full skill history to the matching agent and lineage', async () => {
+  const { createAgentSkill, reviseAgentSkill } = await import('../public/agent-skills.mjs');
+  const { projectGoogleWorkspaceRecords, googleWorkspaceRecordChanges, applyGoogleWorkspaceRecordChanges,
+    mergeGoogleWorkspaceRecords } = await import('../public/google-workspace-backup.mjs');
+  const agentId = 'agent-sync';
+  const lineageId = 'lineage-11111111-1111-4111-8111-111111111111';
+  const workspace = { agents: [{ id: agentId, continuityLineage: { id: lineageId } }], rooms: [], memories: [], settings: {} };
+  const remote = structuredClone(workspace);
+  const original = createAgentSkill({ name: 'Review the draft', whenToUse: 'A draft is ready', procedure: 'Read the draft and identify missing details.',
+    successCheck: 'Review notes are written.' }, { agentId, lineageId, by: 'owner', why: 'Set up review', at: '2026-12-01T12:00:00.000Z' });
+  const revised = reviseAgentSkill(original, { status: 'retired' }, { agentId, lineageId, expectedRevision: 1,
+    by: 'owner', why: 'Review complete', at: '2026-12-02T12:00:00.000Z' });
+  remote.agentSkills = [revised];
+  const base = projectGoogleWorkspaceRecords(workspace);
+  const incoming = projectGoogleWorkspaceRecords(remote);
+  const { records, conflicts } = mergeGoogleWorkspaceRecords({ base, local: base, remote: incoming });
+  assert.deepEqual(conflicts, []);
+  const changes = googleWorkspaceRecordChanges(base, records);
+  const different = structuredClone(workspace);
+  different.agents[0].continuityLineage.id = 'lineage-22222222-2222-4222-8222-222222222222';
+  assert.throws(() => applyGoogleWorkspaceRecordChanges(different, changes), { status: 409 });
+  assert.deepEqual(applyGoogleWorkspaceRecordChanges(workspace, changes).agentSkills, [revised]);
+});
+
+test('encrypted workspace records sync profile photos and distinguish removal from a missing photo', async () => {
+  await import('../public/browser-crypto.js');
+  const { setProfilePhoto } = await import('../public/profile-photo.mjs');
+  const { projectGoogleWorkspaceRecords, applyGoogleWorkspaceRecordChanges, mergeGoogleWorkspaceRecords,
+    googleWorkspaceRecordChanges, sealGoogleWorkspaceRecords, openGoogleWorkspaceRecords } =
+    await import('../public/google-workspace-backup.mjs');
+  const ownerPhoto = 'data:image/png;base64,aGVsbG8=';
+  const agentPhoto = 'data:image/jpeg;base64,d29ybGQ=';
+  const device = { agents: [{ id: 'agent-fixture', model: 'device-model' }], rooms: [], memories: [], settings: { owner: {} } };
+  const remote = structuredClone(device);
+  setProfilePhoto(remote.settings.owner, ownerPhoto);
+  setProfilePhoto(remote.agents[0], agentPhoto);
+  const base = projectGoogleWorkspaceRecords(device);
+  const newRecords = projectGoogleWorkspaceRecords(remote);
+  const key = 'fixture workspace encryption phrase';
+  const envelope = await sealGoogleWorkspaceRecords({ subject: 'fixture-user', baseFileId: 'fixture-base', records: newRecords }, key);
+  assert.equal(envelope.purpose, 'google-workspace-records-v24');
+  const { records } = await openGoogleWorkspaceRecords({ subject: 'fixture-user', envelope }, key);
+  const restored = applyGoogleWorkspaceRecordChanges(device, googleWorkspaceRecordChanges(base, records));
+  assert.equal(restored.settings.owner.avatarImage, ownerPhoto);
+  assert.equal(restored.agents[0].avatarImage, agentPhoto);
+  assert.equal(restored.agents[0].model, 'device-model');
+  assert.deepEqual(mergeGoogleWorkspaceRecords({ base: records, local: records, remote: base }).records, records);
+  setProfilePhoto(remote.agents[0], '');
+  const removed = projectGoogleWorkspaceRecords(remote);
+  const updated = applyGoogleWorkspaceRecordChanges(restored, googleWorkspaceRecordChanges(records, removed));
+  assert.equal(updated.agents[0].avatarImage, '');
+  assert.equal(updated.agents[0].avatarImageRemoved, true);
+});
+
+test('workspace sync routes a native iLands inbox to its exact paired profile without carrying Gmail credentials', async () => {
+  const { projectGoogleWorkspaceRecords, applyGoogleWorkspaceRecordChanges, googleWorkspaceRecordChanges, mergeGoogleWorkspaceRecords } =
+    await import('../public/google-workspace-backup.mjs');
+  const inbox = 'recipient@example.test';
+  const confirmedSender = 'sender@example.test';
+  const link = { id: 'link-wake', agentId: 'agent-native', status: 'connected', identity: { framework: 'iLands' } };
+  const fixture = { rooms: [], memories: [], settings: {}, agentLinks: [link],
+    agents: [{ id: 'agent-native' }, { id: 'agent-other' }] };
+  const configured = structuredClone(fixture);
+  Object.assign(configured.agents[0], { externalEmail: inbox, ilandsChatEmail: true,
+    ilandsChatEmailSender: confirmedSender, refreshToken: 'fixture-token-excluded' });
+  const blank = projectGoogleWorkspaceRecords(fixture);
+  const saved = projectGoogleWorkspaceRecords(configured);
+  assert.deepEqual(saved, { 'agent-wake-email:agent-native': { inbox, confirmedSender } });
+  const disabled = structuredClone(fixture);
+  disabled.agentLinks[0].status = 'revoked';
+  assert.equal(applyGoogleWorkspaceRecordChanges(disabled, googleWorkspaceRecordChanges(blank, saved)).agents[0].externalEmail, undefined);
+  const updated = applyGoogleWorkspaceRecordChanges(fixture, googleWorkspaceRecordChanges(blank, saved));
+  assert.equal(updated.agents[0].externalEmail, inbox);
+  assert.equal(updated.agents[0].ilandsChatEmailSender, confirmedSender);
+  assert.equal(updated.agents[1].externalEmail, undefined);
+  assert.deepEqual(mergeGoogleWorkspaceRecords({ base: saved, local: blank, remote: saved }).records, saved);
+  Object.assign(configured.agents[0], { externalEmail: '', ilandsChatEmail: false, ilandsChatSettingsSaved: true });
+  const cleared = projectGoogleWorkspaceRecords(configured);
+  assert.equal(applyGoogleWorkspaceRecordChanges(updated, googleWorkspaceRecordChanges(saved, cleared)).agents[0].ilandsChatEmail, false);
+});
+
+test('managed desktop sync reuses Drive consent from the same browser sign-in', async () => {
+  const source = readSource('../public/google-backup.js');
+  const consent = Object.assign(new Error('Drive authorization required'), { body: { code: 'GOOGLE_DRIVE_CONSENT' } });
+  const desktopCalls = [];
+  const browserCalls = [];
+  const context = {
+    state: { data: { settings: { sync: { desktopAgentDrive: true } } } },
+    openDesktopAgentDrive: async ({ interactive }) => {
+      desktopCalls.push(interactive);
+      if (!interactive) throw consent;
+      return 'desktop grant';
+    }
+  };
+  const open = runInNewContext(between(source, 'async function openWorkspaceProfileDrive(',
+    'async function syncGoogleWorkspaceRecords(') + '\nopenWorkspaceProfileDrive;', context);
+  const options = { account: { uid: 'signed-in-owner' }, managed: true, checkAccount() {},
+    headers: {}, approved: true, interactive: false,
+    google: { openAgentProfileDrive: async request => { browserCalls.push(request); return 'browser grant'; } } };
+  assert.equal(await open(options), 'browser grant');
+  assert.deepEqual(desktopCalls, [false]);
+  assert.equal(browserCalls[0].uid, 'signed-in-owner');
+  assert.equal(browserCalls[0].interactive, false);
+  options.google.openAgentProfileDrive = async () => { throw new Error('No browser grant'); };
+  await assert.rejects(open(options), error => error === consent);
+  assert.deepEqual(desktopCalls, [false, false]);
+  assert.equal(await open({ ...options, interactive: true }), 'desktop grant');
+  assert.deepEqual(desktopCalls, [false, false, false, true]);
+});
+
+test('a pending pairing restore cannot publish a deletion of the saved pairing', async () => {
+  const { synchronizeGoogleWorkspaceRecords, portableAgentLink } = await import('../public/google-workspace-backup.mjs');
+  const link = portableAgentLink({ id: 'link-pending', agentId: 'agent-fixture', tokenHash: 'a'.repeat(43),
+    status: 'connected', identity: { name: 'Fixture', framework: 'external' }, capabilities: ['messages'],
+    selfManagementEnabled: false, connectedAt: '2026-12-08T12:00:00.000Z' });
+  assert.ok(link);
+  const records = { 'agent-link:link-pending': link };
+  let changes;
+  await synchronizeGoogleWorkspaceRecords({
+    local: { read: async () => ({ records: {}, fileId: 'fixture-head', pendingAgentLinkIds: [link.id] }),
+      commit: async request => { changes = request.changes; } },
+    cloud: { head: async () => ({ records, fileId: 'fixture-head', baseFileId: 'fixture-root' }),
+      publish: () => assert.fail('A pending local restore must not replace the cloud revision') },
+  });
+  assert.deepEqual(changes, [{ key: 'agent-link:link-pending', before: null, after: link }]);
 });
 
 test('workspace record sync carries selected voices and preserves local calling permission', async () => {
@@ -808,7 +1432,7 @@ test('Android sign-in sets an offline PIN without opening legacy profile sync', 
       calls.push('protect-sync-password');
     },
   };
-  const sync = between(readSource('../public/google-backup.js'), 'async function syncGoogleAgentProfiles(', "document.addEventListener('click'")
+  const sync = between(readSource('../public/google-backup.js'), 'async function openWorkspaceProfileDrive(', "document.addEventListener('click'")
     .replace("import('/agent-profile-sync.mjs')", 'Promise.resolve(syncModule)');
   window.resumeHexiGridGoogleWorkspace = async value => {
     assert.equal(value, account);
@@ -818,6 +1442,12 @@ test('Android sign-in sets an offline PIN without opening legacy profile sync', 
     return true;
   };
   const runLegacySync = runInNewContext(sync + '\n' + readSource('../public/auth-ui.js') + '\nsyncGoogleAgentProfiles', context);
+  context.workspaceSyncIssue = '';
+  window.finishHexiGridGoogleSetup = async value => {
+    const restored = await window.resumeHexiGridGoogleWorkspace(value);
+    if (restored) await context.refresh();
+    return restored;
+  };
   assert.equal(await window.checkWorkspaceAuth(), false);
   await handlers.get('#authGoogle:click')();
   assert.deepEqual(calls, ['google']);
@@ -1045,7 +1675,7 @@ test('Google startup resumes only an identity already linked to this workspace',
   assert.equal(standaloneWorkspace.account, null);
 });
 
-function driveHarness() {
+function driveHarness(request = () => new Response('{}')) {
   const source = readSource('../client/firebase-google.js');
   const declarations = ['driveToken', 'driveAccountUid', 'connectionPromise', 'driveConnectionPromise']
     .map(name => sourceLine(source, `let ${name} =`)).join('\n');
@@ -1054,10 +1684,10 @@ function driveHarness() {
   let result = { user: owner, credential: { accessToken: 'drive-owner-token' } };
   let popups = 0;
   let driveRequests = 0;
-  const context = { auth, provider: {}, driveProvider: {}, authPersistence: {},
+  const context = { auth, provider: {}, driveProvider: {}, authPersistence: {}, AbortSignal,
     setPersistence: async () => {}, GoogleAuthProvider: { credentialFromResult: value => value.credential },
     createDriveAgentProfileStore: request => ({ request }),
-    fetch: async () => { driveRequests++; return new Response('{}'); },
+    fetch: async (...args) => { driveRequests++; return request(...args); },
     signInWithPopup: async () => { popups++; auth.currentUser = result.user; return result; } };
   const client = runInNewContext(`${declarations}\n${between(source, 'function publicAccount(', 'async function listBackups(')}\n({account, requireDriveToken, openAgentProfileDrive})`, context);
   return { client, auth, get popups() { return popups; }, get driveRequests() { return driveRequests; }, setResult(value) { result = value; } };
@@ -1075,6 +1705,63 @@ test('agent sync opens Drive only with consent and stops using it when the accou
   h.auth.currentUser = { uid: 'fixture-other' };
   await assert.rejects(store.request('https://www.googleapis.com/drive/v3/files'), /access is unavailable/);
   assert.equal(h.driveRequests, 1);
+});
+
+test('a denied Drive scope can be renewed without prompting again for quota errors', async () => {
+  let reason = 'rateLimitExceeded';
+  const h = driveHarness((url, options) => {
+    assert.ok(options.signal instanceof AbortSignal);
+    return Response.json({ error: { errors: [{ reason }] } }, { status: 403 });
+  });
+  const options = { uid: 'fixture-owner', interactive: true };
+  const store = await h.client.openAgentProfileDrive(options);
+  await assert.rejects(store.request('https://www.googleapis.com/drive/v3/files'), /could not complete/);
+  await h.client.openAgentProfileDrive(options);
+  assert.equal(h.popups, 1);
+  reason = 'insufficientPermissions';
+  await assert.rejects(store.request('https://www.googleapis.com/drive/v3/files'), /approve Drive access/);
+  await assert.rejects(h.client.openAgentProfileDrive({ ...options, interactive: false }), /authorization is required/);
+  assert.equal(h.popups, 1);
+  await h.client.openAgentProfileDrive(options);
+  assert.equal(h.popups, 2);
+});
+
+test('desktop workspace retry renews a missing Drive grant once and checks the owner before download', async () => {
+  const source = readSource('../public/google-backup.js');
+  const connect = between(source, 'async function connectGoogle(', 'window.connectHexiGridGoogle =');
+  const restore = between(source, 'let workspaceRecovery;', 'async function enableGoogleWorkspaceSync')
+    .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(keysModule)');
+  const h = driveHarness();
+  const account = h.client.account(null);
+  const requests = [];
+  const context = {
+    googleAccount: account, navigator: { onLine: true }, googleReady: () => true,
+    isStandaloneBrowser: () => false, setGoogleAccount() {}, renderSync() {},
+    window: { HexiGridGoogle: {
+      ...h.client, current: () => h.client.account(null),
+      connect: async options => { assert.equal(options.openWorkspace, false); return account; },
+      idToken: async () => 'fixture-id',
+      downloadBackup: async (id, options) => {
+        assert.equal(options.uid, account.uid);
+        assert.equal(id, 'fixture-backup');
+        await h.client.openAgentProfileDrive({ uid: options.uid });
+        return {};
+      },
+    } },
+    keysModule: { googleWorkspaceKeys: () => ({ read: async () => ({ fileId: 'fixture-backup' }) }) },
+    api: async route => { requests.push(route); return {}; },
+  };
+  const signIn = runInNewContext(connect + restore + '\nconnectGoogle', context);
+  await signIn();
+  const resume = context.window.resumeHexiGridGoogleWorkspace;
+  await assert.rejects(resume(account, { interactive: false }), /authorization is required/);
+  assert.equal(h.popups, 0);
+  assert.equal(await resume(account), true);
+  assert.equal(await resume(account, { interactive: false }), true);
+  assert.equal(h.popups, 1);
+  h.auth.currentUser = { uid: 'fixture-other' };
+  await assert.rejects(resume(account), /account changed/);
+  assert.deepEqual(requests, ['/api/auth/google/firebase', '/api/backup/import', '/api/backup/import']);
 });
 
 test('the Agent profiles control waits for the owner before opening Drive', async () => {
@@ -1159,6 +1846,7 @@ test('a saved Google workspace enables managed agent edits without another passw
   const workspaceKey = '7'.repeat(64);
   const calls = [];
   let disabled = false;
+  let conflict;
   const context = {
     googleAccount: account,
     agentProfileSyncInFlight: false,
@@ -1176,7 +1864,14 @@ test('a saved Google workspace enables managed agent edits without another passw
     workspaceModule: {
       googleWorkspaceKeys: () => ({ read: async () => { calls.push('workspace key'); return { key: workspaceKey, fileId: 'fixture-workspace-revision' }; } }),
       googleWorkspaceRecordCloud: ({ subject }) => { assert.equal(subject, account.uid); return {}; },
-      synchronizeGoogleWorkspaceRecords: async ({ local }) => { await local.read(); calls.push('sync workspace records'); return { status: 'in-sync' }; },
+      synchronizeGoogleChatEdits: (await import('../public/google-workspace-backup.mjs')).synchronizeGoogleChatEdits,
+      synchronizeGoogleWorkspaceRecords: async ({ local, review }) => {
+        assert.equal(review, undefined);
+        await local.read();
+        calls.push('sync workspace records');
+        if (conflict === 'waiting') return { status: 'synced', awaitingProfile: 1, keptDeviceModels: ['local'] };
+        return { status: conflict === 'records' ? 'conflict' : 'in-sync' };
+      },
     },
     window: {
       hexigridModal: () => assert.fail('A synced Google workspace must not require a second password.'),
@@ -1198,18 +1893,168 @@ test('a saved Google workspace enables managed agent edits without another passw
       assert.equal(options.passphrase, workspaceKey);
       assert.equal(options.enable, true);
       assert.equal(options.approved, true);
+      assert.equal(options.reviewConflicts, undefined);
       calls.push('sync');
+      if (conflict === 'profiles') return { status: 'conflict' };
       return { status: 'synced', local: { version: 'fixture-checkpoint' } };
     } },
     refresh: async () => calls.push('refresh'),
   };
   const sync = runInNewContext(action + '\nsyncGoogleAgentProfiles', context);
+  context.state.data.settings.approvalPolicy = 'ask';
   await sync(false);
+  assert.ok(context.lastWorkspaceSyncAt > 0);
+  context.lastWorkspaceSyncAt = 1;
   assert.deepEqual(calls, ['workspace key', 'managed checkpoint', 'silent Drive', 'sync', 'refresh', 'workspace key', 'workspace records', 'sync workspace records']);
+  conflict = 'profiles';
+  assert.equal((await sync(false)).status, 'conflict');
+  assert.equal(context.agentProfileSyncNeedsReview, true);
+  conflict = 'records';
+  assert.equal((await sync(false)).workspaceRecordsStatus, 'conflict');
+  assert.deepEqual(calls.slice(-3), ['sync workspace records', 'workspace key', 'workspace records']);
+  assert.equal(context.agentProfileSyncNeedsReview, false);
+  assert.equal(context.workspaceRecordsConflict, true);
+  assert.equal(context.lastWorkspaceSyncAt, 1);
+  conflict = 'waiting';
+  assert.equal((await sync(false)).workspaceRecordsStatus, 'profile-needed');
+  assert.equal(context.workspaceSyncIssue, '');
+  assert.equal(context.workspaceRecordsConflict, false);
+  assert.equal(context.lastWorkspaceSyncAt, 1);
+  assert.equal(context.pendingWorkspaceRecords, 1);
+  conflict = undefined;
+  assert.equal((await sync(false)).workspaceRecordsStatus, 'in-sync');
+  assert.equal(context.pendingWorkspaceRecords, 0);
+  assert.ok(context.lastWorkspaceSyncAt > 1);
+  assert.equal(context.workspaceRecordsConflict, false);
   disabled = true;
   calls.length = 0;
   await sync(false);
   assert.deepEqual(calls, ['managed checkpoint']);
+});
+
+test('Accounts and devices keeps a single Google action and Simple steps', () => {
+  const card = between(readSource('../public/index.html'), 'id="googleSummaryBadge"', 'class="panel connection-card network-card"');
+  assert.match(card, /data-guide="backup"\s*>\s*Simple steps/);
+  assert.match(card, /id="googleSummaryButton"/);
+  assert.equal(card.match(/data-action="configure-google"/g)?.length, 1);
+  assert.doesNotMatch(card, /Open Google Drive/);
+});
+
+test('workspace conflict review handles more than one page without committing partial choices', async () => {
+  const { synchronizeGoogleWorkspaceRecords, synchronizeGoogleChatEdits } = await import('../public/google-workspace-backup.mjs');
+  const source = between(readSource('../public/google-backup.js'), 'async function syncGoogleWorkspaceRecords(', 'async function syncGoogleAgentProfiles(')
+    .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(workspaceModule)');
+  const notes = content => Object.fromEntries(Array.from({ length: 41 }, (_, i) =>
+    ['note:note-' + i, { id: 'note-' + i, content: content + i }]));
+  const commits = [];
+  const pages = [];
+  let cancel = true;
+  const context = {
+    workspaceRecordsConflict: false, workspaceRecordsCache: new Map(),
+    document: { documentElement: { dataset: {} } },
+    window: { hexigridModal: async ({ fields, accept }) => {
+      pages.push(fields.length);
+      assert.ok(fields.every(field => field.required && field.placeholder));
+      assert.equal(fields[0].options[1].value, 'remote');
+      if (accept === 'Sync selected versions' && cancel) return null;
+      return fields.map(() => 'remote');
+    } },
+    api: async (route, options) => {
+      assert.equal(route, '/api/workspace-sync/records');
+      if (options.method === 'PUT') commits.push(JSON.parse(options.body));
+      return { fileId: 'previous', records: notes('device') };
+    },
+    workspaceModule: {
+      synchronizeGoogleWorkspaceRecords, synchronizeGoogleChatEdits,
+      googleWorkspaceKeys: () => ({ read: async () => ({ fileId: 'previous' }) }),
+      googleWorkspaceRecordCloud: () => ({
+        head: async () => ({ fileId: 'next', baseFileId: 'previous', records: notes('cloud') }),
+        read: async () => notes('initial'),
+        publish: () => assert.fail('Choosing the cloud copy must not publish another revision.'),
+      }),
+    },
+  };
+  const sync = runInNewContext(source + '\nsyncGoogleWorkspaceRecords', context);
+  const options = { account: { uid: 'fixture-owner' }, checkAccount() {}, interactive: true };
+  assert.equal(await sync(options), 'conflict');
+  assert.deepEqual(pages, [40, 1]);
+  assert.equal(commits.length, 0);
+  cancel = false;
+  assert.equal(await sync(options), 'synced');
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0].changes.length, 41);
+  assert.ok(commits[0].changes.every(change => change.after.content.startsWith('cloud')));
+});
+
+test('workspace review identifies what differs when chats have the same title', async () => {
+  const source = between(readSource('../public/google-backup.js'), 'async function syncGoogleWorkspaceRecords(', 'async function syncGoogleAgentProfiles(')
+    .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(workspaceModule)');
+  const common = { name: 'Group', createdAt: '2026-12-16T15:00:00Z' };
+  const local = { ...common, archived: true, agentIds: ['id-123456'], description: 'Old project' };
+  const remote = { ...common, archived: false, agentIds: ['id-654321'], description: 'New project' };
+  const context = {
+    workspaceRecordsConflict: false, workspaceRecordsCache: new Map(),
+    state: { data: { agents: ['id-123456', 'id-654321'].map(id => ({ id, name: 'Ryder' })) } },
+    window: { hexigridModal: async ({fields}) => {
+      const [device, drive] = fields[0].options;
+      assert.match(device.label, /Archived.*Ryder …123456.*Old project.*Group/);
+      assert.match(drive.label, /Active.*Ryder …654321.*New project.*Group/);
+      return null;
+    } },
+    workspaceModule: {
+      googleWorkspaceKeys: () => ({ read: async () => ({ fileId: 'previous' }) }),
+      googleWorkspaceRecordCloud: () => ({}),
+      synchronizeGoogleWorkspaceRecords: async ({review}) => {
+        assert.equal(await review([{key: 'chat:one', local, remote}]), null);
+        return { status: 'conflict' };
+      },
+      synchronizeGoogleChatEdits: async () => ({status: 'deferred'}),
+    },
+  };
+  const sync = runInNewContext(source + '\nsyncGoogleWorkspaceRecords', context);
+  assert.equal(await sync({account:{uid:'fixture'}, checkAccount() {}, interactive:true}), 'conflict');
+});
+
+test('workspace review can recover a one-sided edit and never offers a broken connection as a restore', async () => {
+  const workspaceModule = await import('../public/google-workspace-backup.mjs');
+  const source = between(readSource('../public/google-backup.js'), 'async function syncGoogleWorkspaceRecords(', 'async function syncGoogleAgentProfiles(')
+    .replace("import('/google-workspace-backup.mjs')", 'Promise.resolve(workspaceModule)');
+  const original = { 'note:note-1': { id: 'note-1', content: 'original' } };
+  let records = { 'note:note-1': { id: 'note-1', content: 'edited elsewhere' } };
+  let saved, accept = false;
+  const context = {
+    workspaceRecordsConflict: false, workspaceRecordsCache: new Map(), document: { documentElement: { dataset: {} } },
+    window: { hexigridModal: async ({ fields }) => {
+      assert.equal(fields.length, 1);
+      assert.match(fields[0].description, /Missing on this device/);
+      assert.equal(fields[0].options.length, 1);
+      assert.equal(fields[0].options[0].value, 'remote');
+      return accept ? ['remote'] : null;
+    } },
+    api: async (route, options) => {
+      if (options.method === 'PUT') saved = JSON.parse(options.body);
+      return { fileId: 'previous', records: {} };
+    },
+    workspaceModule: { ...workspaceModule,
+      googleWorkspaceKeys: () => ({ read: async () => ({ fileId: 'previous' }) }),
+      googleWorkspaceRecordCloud: () => ({
+        head: async () => ({ fileId: 'next', baseFileId: 'previous', records }),
+        read: async () => original,
+        publish: () => assert.fail('Should not overwrite Drive'),
+      })
+    }
+  };
+  const sync = runInNewContext(source + '\nsyncGoogleWorkspaceRecords', context);
+  const options = { account: { uid: 'fixture-owner' }, checkAccount() {}, interactive: true };
+  assert.equal(await sync(options), 'conflict');
+  assert.equal(saved, undefined);
+  accept = true;
+  assert.equal(await sync(options), 'synced');
+  assert.equal(saved.changes[0].after.content, 'edited elsewhere');
+  saved = undefined;
+  records = { 'agent-link:incomplete': { id: 'incomplete', status: 'connected' } };
+  await assert.rejects(sync(options), /paired connection could not be verified/);
+  assert.equal(saved, undefined);
 });
 
 test('agent profile conflict review shows both versions and asks for an explicit choice', async () => {

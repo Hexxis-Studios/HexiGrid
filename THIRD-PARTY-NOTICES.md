@@ -1,5 +1,30 @@
 # Third-party notices
 
+## Dot HTTPS relay
+
+The optional Dot connection uses [ssh2 1.17.0](https://github.com/mscdex/ssh2/tree/v1.17.0) under the MIT license. Its notice is included in `node_modules/ssh2/LICENSE`. HexiGrid follows the public address derivation in [xmit-dev/srv.us](https://github.com/xmit-dev/srv.us/tree/c153c354fbb622dfa786e73e8f767e50449ba8d1) under 0BSD. It uses the published service protocol and does not bundle its backend.
+
+The [relay operator](https://docs.srv.us/) terminates HTTPS and can see connection metadata and requests to the public client and enrollment endpoints. Link content has separate application encryption. The desktop API stays on the PC. The address comes from a per-workspace key held in the OS vault. Availability depends on the service, network access and HexiGrid remaining open.
+
+## Desktop engine dependencies
+
+The Windows installer includes the engine under `resources/engine`. Most npm packages keep their own notices in `node_modules`. The following entries explain where to find notices for packages that ship without a separate license file in their own directory.
+
+| Component | Notice |
+| --- | --- |
+| @lit-labs/ssr-dom-shim 1.6.0 | [BSD-3-Clause](docs/licenses/lit-ssr-dom-shim-1.6.0-BSD-3-Clause.txt) from [Lit](https://github.com/lit/lit/blob/20afabd3c5bfd49fdcdf1b8518e05c7f99a46db6/LICENSE). Individual source files retain their copyright headers. |
+| werift 0.24.4 | [MIT](docs/licenses/werift-0.24.4-MIT.txt) from the [published revision](https://github.com/shinyoshiaki/werift-webrtc/blob/b530e6270b05ff9f9e8bdae8ea8025aca005d028/LICENSE). |
+| onnxruntime-node and onnxruntime-common 1.30.0, onnxruntime-web 1.31.0-dev.20260914-8d85527a0 and its nested common 1.31.0-dev.20260911-2a43ec07e | [MIT](docs/licenses/onnxruntime-MIT.txt) from [Microsoft](https://github.com/microsoft/onnxruntime/blob/v1.30.0/LICENSE), identical for the [web](https://github.com/microsoft/onnxruntime/blob/8d85527a0/LICENSE) and [common](https://github.com/microsoft/onnxruntime/blob/2a43ec07e/LICENSE) revisions. |
+| @napi-rs/canvas-win32-x64-msvc 1.1.1 | MIT, included with the matching @napi-rs/canvas package in its LICENSE file. |
+| growly 1.3.0 and isarray 1.0.0 | Each package includes its MIT notice in README.md. |
+| guid-typescript 1.0.9 | The [npm package](https://www.npmjs.com/package/guid-typescript/v/1.0.9) lists author nicolas and ISC. The package does not include a separate copyright notice. The [ISC reference](docs/licenses/ISC-reference.txt) comes from [SPDX 3.27.0](https://github.com/spdx/license-list-data/blob/v3.27.0/text/ISC.txt). |
+
+The desktop engine includes @modelcontextprotocol/client 2.4.0 and @modelcontextprotocol/ext-tasks 0.2.3. The client's LICENSE file describes the transition to Apache-2.0 and the MIT terms that continue to apply to earlier contributions. The tasks extension includes its own Apache-2.0 license.
+
+## Chat emoji catalog
+
+The offline reaction picker derives its Unicode emoji, English search labels, skin tones, and text emoticons from [Emojibase Data 17.0.0](https://github.com/milesj/emojibase/releases), Copyright (c) 2017–2019 Miles Johnson, under the MIT license. HexiGrid provides the picker and additional text emotes. The original license is in `public/licenses/emojibase.txt`.
+
 ## Connection marks
 
 HexiGrid displays provider marks only to identify the associated connection; the marks belong to their respective owners and do not imply endorsement. The monochrome OpenCode, Claude, Claude Code, Anthropic, Google Gemini, Google Drive, Hugging Face, Ollama, LM Studio, and Meta paths are from [Simple Icons](https://github.com/simple-icons/simple-icons) 16.39.0 (the collection is CC0-1.0; individual marks remain subject to their owners' rights and guidelines). The OpenAI mark is from the [OpenAI Cookbook](https://github.com/openai/openai-cookbook/blob/45bd8db2a1c514ecf7315306d2e7085d6036489a/examples/agents_sdk/deployment_manager/frontend/src/openai-logomark.svg) and follows [OpenAI's design guidelines](https://openai.com/brand/). The Grok mark uses the glyph paths from [Grok's own favicon](https://grok.com/images/favicon.svg). The iLands wordmark is from [iLands' website](https://ilands.ai/brand/ilands-wordmark.png), SHA-256 `c69ad2080df8de4d42f279d252e22b290162ad456c34b8ebd86acea3e186ce94`. Marks are bundled locally and rendered in a single theme-aware foreground color; no connection data is sent to an image service.

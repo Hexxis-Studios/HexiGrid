@@ -19,10 +19,17 @@
       .sort((a, b) => (Date.parse(b.connectedAt || 0) || 0) - (Date.parse(a.connectedAt || 0) || 0))[0] || null;
   }
   function rosterModel(item, state) {
-    return rosterLink(item, state) || ['ilands-link', 'agent-link'].includes(item.transport)
-      ? 'Managed in agent’s app' : item.model || 'not-configured';
+    if (rosterLink(item, state)) return 'Managed in agent’s app';
+    return ['ilands-link', 'agent-link'].includes(item.transport) ? 'No active link' : item.model || 'not-configured';
   }
   const interfaceRoot = document.querySelector('#agentInterface');
+  const phoneDialog = window.frameElement?.closest?.('dialog#phoneWorkbench');
+  if (phoneDialog) {
+    document.querySelector('header a[href="/"]').hidden = true;
+    const manifestLink = document.querySelector('header a[href="/api/agent-interface"]');
+    manifestLink.textContent = 'API actions';
+    manifestLink.href = '#api-actions';
+  }
   const statusRoot = document.querySelector('#agentStatus');
   const workspaceContent = document.querySelector('#agentWorkspaceContent');
   const refreshButton = document.querySelector('#agentWorkspaceRefresh');
@@ -51,7 +58,7 @@
   window.HexiGridPoolStatus = accountId => Date.now() - poolStatusCheckedAt < 600000 ? poolStatuses.get(accountId) || '' : '';
   async function refreshWorkbenchPool() {
     clearTimeout(poolStatusTimer);
-    if (poolStatusStopped || !latestState?.agents?.some(agent => agent.codexPoolAccountId)) return;
+    if (phoneDialog || poolStatusStopped || !latestState?.agents?.some(agent => agent.codexPoolAccountId)) return;
     if (document.hidden) { poolStatusTimer = setTimeout(refreshWorkbenchPool, 300000); return; }
     if (poolStatusRequest) return;
     if (Date.now() - poolStatusCheckedAt < 300000) {
@@ -98,6 +105,14 @@
   }
 
   async function request(path, options = {}) {
+    if (phoneDialog) {
+      const host = phoneDialog.ownerDocument.defaultView;
+      if (!phoneDialog.open || !phoneDialog.isConnected || !host.HexiGridStandalone?.isActive()
+          || !host.document.querySelector('#authGate.hidden')) {
+        throw Object.assign(new Error('Reopen the workspace to continue.'), { status:401 });
+      }
+      return host.HexiGridStandalone.request(path, options);
+    }
     if (window.HexiGridStandalone?.isActive()) return window.HexiGridStandalone.request(path, options);
     try {
       const method = String(options.method || 'GET').toUpperCase();
@@ -447,9 +462,14 @@
     const online = links.filter((link) => (link.heartbeat?.state || link.status) === 'online').length;
     document.querySelector('#agentStatus').classList.remove('error');
     const presence = window.HexiGridViewRenderers.linkPresence(activeLink || {});
-    const sessionLabel = !bridge.enabled ? 'Off' : !activeLink ? 'No authorized Link' : presence.state !== 'online' ? `Enabled · ${presence.label.toLowerCase()}` : bridge.agentControlActive ? 'Agent control active' : 'Session active · owner control';
+    const sessionLabel = phoneDialog ? 'Manage on your computer' : !bridge.enabled ? 'Off' : !activeLink ? 'No authorized Link' : presence.state !== 'online' ? `Enabled · ${presence.label.toLowerCase()}` : bridge.agentControlActive ? 'Agent control active' : 'Session active · owner control';
     const checkedAt = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(new Date());
-    document.querySelector('#agentStatus').innerHTML = `<h2>Workspace connected</h2><dl class="workspace-snapshot"><div><dt>Session</dt><dd>${state.security?.standaloneBrowser ? 'Browser vault' : 'Signed-in owner'}</dd></div><div><dt>Agent Links</dt><dd>${links.length} paired · ${online} online</dd></div><div><dt>Computer session</dt><dd>${escape(sessionLabel)}</dd></div></dl><small>Updated ${escape(checkedAt)}</small>${activeLink ? `<p class="connection-contact">${escape(presence.detail)}</p>` : ''}`;
+    const linkSummary = state.phoneLinkUnavailable
+      ? phoneDialog?.ownerDocument.defaultView.HexiGridStandalone?.isTemporarySession?.()
+        ? 'Phone Link is off for shared sessions. On your own device, choose Personal when signing in.'
+        : 'Phone Link unavailable. Check Paired agents on this device.'
+      : `${links.length} paired · ${online} online`;
+    document.querySelector('#agentStatus').innerHTML = `<h2>Workspace connected</h2><dl class="workspace-snapshot"><div><dt>Session</dt><dd>${phoneDialog ? 'Phone workspace' : state.security?.standaloneBrowser ? 'Browser vault' : 'Signed-in owner'}</dd></div><div><dt>Agent Links</dt><dd>${escape(linkSummary)}</dd></div><div><dt>Computer session</dt><dd>${escape(sessionLabel)}</dd></div></dl><small>Updated ${escape(checkedAt)}</small>${activeLink ? `<p class="connection-contact">${escape(presence.detail)}</p>` : ''}`;
     document.querySelector('#agentRules').innerHTML = manifest.operatingRules.map((rule) => `<li>${escape(rule)}</li>`).join('');
     document.querySelector('#agentPolicy').innerHTML = `<div><dt>Approval profile</dt><dd><code>${escape(state.settings.approvalPolicy)}</code></dd></div><div><dt>Default model</dt><dd><code>${escape(state.settings.model || 'not-configured')}</code></dd></div><div><dt>Secret values exposed</dt><dd>No</dd></div>`;
     renderCodexRelaySettings(state);
@@ -558,6 +578,7 @@
     }
   }
   function monitorRoster() {
+    if (phoneDialog) return;
     if (rosterStream || typeof EventSource !== 'function') return;
     rosterStream = new EventSource('/api/rooms/events');
     const invalidate = () => { rosterPending = true; void refreshRoster(); };
@@ -604,6 +625,14 @@
         return;
       }
       const [manifest, state] = await Promise.all([request('/api/agent-interface'), request('/api/bootstrap')]);
+      if (phoneDialog) {
+        // Bootstrap deliberately omits native phone connections. Don't turn
+        // an unavailable phone Link service into a false zero-pairings report.
+        const links = await request('/api/agent-links?messages=0').catch(() => null);
+        if (!phoneDialog.open || !phoneDialog.isConnected) return;
+        state.agentLinks = links?.connections || [];
+        state.phoneLinkUnavailable = !Array.isArray(links?.connections);
+      }
       render(manifest, state);
       monitorRoster();
       void refreshWorkbenchPool();

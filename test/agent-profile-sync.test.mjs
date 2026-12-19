@@ -35,6 +35,35 @@ test('first sync combines independently created agents without guessing identity
   assert.deepEqual(conflicts, []);
 });
 
+test('an interrupted first workspace sync restores agents from the encrypted workspace', async () => {
+  await import('../public/browser-crypto.js');
+  const revision = 'fixture-first-revision';
+  const history = normalizeContinuityLineage({}, { agentId: scout.id });
+  const revisions = new Map();
+  let device = { version: 'first-device-version', enabled: false, profiles: [planner], checkpoint: null };
+  const result = await synchronizeAgentProfiles({ subject, passphrase, managed: true, enable: true, approved: true,
+    readInitialProfiles: async () => [{ ...scout, continuityLineage: history }],
+    local: {
+      read: async () => device,
+      write: async ({ expectedVersion, profiles, checkpoint }) => {
+        assert.equal(expectedVersion, device.version);
+        device = { version: device.version + '-next', enabled: true, profiles, checkpoint };
+        return device;
+      },
+    },
+    cloud: {
+      listRevisions: async () => [...revisions.keys()],
+      reserveRevision: async () => revision,
+      publishRevision: async (id, envelope) => revisions.set(id, envelope),
+    },
+  });
+  assert.equal(result.status, 'synced');
+  assert.deepEqual(device.profiles.map(profile => profile.id), [planner.id, scout.id]);
+  assert.equal(device.profiles.find(profile => profile.id === scout.id).memoryLineageId, history.id);
+  assert.deepEqual((await decryptAgentProfileSnapshot({ subject, revision, envelope: revisions.get(revision), passphrase, managed: true })).profiles,
+    device.profiles);
+});
+
 test('independent offline edits combine with the same result from each device', () => {
   const base = [scout];
   const local = [{ ...scout, personality: 'Curious' }, planner];
@@ -127,6 +156,16 @@ test('managed workspace sync preserves new agents’ exact memory identities thr
   assert.deepEqual(workspace.agents[0].grantedCapabilities, []);
   const opened = await decryptAgentProfileSnapshot({ subject, revision: repaired, envelope: files.get(repaired), passphrase, managed: true });
   assert.equal(opened.profiles[0].memoryLineageId, lineageId);
+  // Already enrolled, current Drive revision, but an earlier client kept only
+  // the visible profile fields. Recover its history even with Ask on for agents.
+  delete workspace.agents[0].continuityLineage;
+  workspace.settings.approvalPolicy = 'ask';
+  await synchronizeAgentProfiles({ subject, passphrase, managed: true, local: { read, write: async request => {
+    assert.equal(request.approved, false);
+    writeAgentProfileSync(workspace, { subject, request, createMemoryLineage, version: 'rebound', at, managed: true });
+    return read();
+  } }, cloud: { listRevisions: async () => [...files.keys()], readRevision: async id => files.get(id) } });
+  assert.equal(workspace.agents[0].continuityLineage.id, lineageId);
   const existing = { ...scout, continuityLineage: createMemoryLineage(scout.id, 'lineage-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') };
   const next = applyAgentProfileSync({ agents: [existing], expectedProfiles: readAgentProfileSync({ agents: [existing] }, subject, true).profiles,
     profiles: [{ ...portable, personality: 'Updated', memoryLineageId: lineageId }, { ...planner, memoryLineageId: existing.continuityLineage.id }],
@@ -170,6 +209,41 @@ test('a password write completing after revocation removes only its retired cred
     request: { approved: true, passphrase, expectedVersion: 'first-enrollment' },
   }), { status: 409 });
   assert.deepEqual([...credentials.keys()], ['agent-sync-next-enrollment']);
+});
+
+test('profile history reads overlap in bounded batches and incomplete history never commits', async () => {
+  await import('../public/browser-crypto.js');
+  const listing = Array.from({ length: 9 }, (_, i) => `account-revision-${i}`);
+  const first = listing[0];
+  const profiles = portableAgentProfiles([scout]);
+  const seed = await encryptAgentProfileSnapshot({ subject, revision: first, agents: [scout], passphrase });
+  const crypto = globalThis.HexiGridBrowserCrypto;
+  const key = await crypto.deriveKey(passphrase, crypto.base64ToBytes(seed.salt));
+  const payload = await crypto.open(seed, key);
+  const records = [seed];
+  for (const [i, revision] of listing.entries()) if (i) {
+    records.push(await crypto.seal({ ...payload, revision, parents: [listing[i-1]] }, key, { purpose: seed.purpose, salt: seed.salt }));
+  }
+  let concurrent = 0, peak = 0, fail = false, reads = 0;
+  const local = { read: async () => ({ enabled:true, profiles, checkpoint:{ revision: listing.at(-1), profiles } }),
+    write: async () => assert.fail('An unchanged or incomplete listing must not be written') };
+  const cloud = { listRevisions: async () => [...listing].reverse(), async readRevision(id) {
+    reads++;
+    peak = Math.max(peak, ++concurrent);
+    await new Promise(resolve => setImmediate(resolve));
+    concurrent--;
+    if (fail && id === first) throw new Error('Interrupted revision');
+    return records[listing.indexOf(id)];
+  } };
+  const sync = () => synchronizeAgentProfiles({ subject, passphrase, local, cloud });
+  assert.equal((await sync()).status, 'synced');
+  assert.equal(peak, 4);
+  assert.equal(reads, listing.length);
+  reads = 0;
+  fail = true;
+  await assert.rejects(sync(), /Interrupted revision/);
+  assert.equal(reads, 4);
+  assert.equal(concurrent, 0);
 });
 
 test('an unchanged automatic sync lists Drive without downloading revisions again', async () => {

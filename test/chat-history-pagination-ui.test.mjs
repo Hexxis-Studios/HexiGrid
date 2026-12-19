@@ -102,4 +102,22 @@ test('long room history renders the latest page and loads earlier messages witho
   });
   context.renderRooms();
   assert.equal(writes, 0, 'redrawing the room does not repeat the announcement');
+
+  let historyReads = 0;
+  const history = [{ role: 'agent', createdAt: '2026-10-20' }, { role: 'agent', delivery: 'completed-link', createdAt: '2026-12-20' }];
+  state.data.rooms.push(
+    { id: 'earlier', name: 'Earlier', get messages() { historyReads++; return history; } },
+    { id: 'later', name: 'Later', messages: [{ role: 'user', createdAt: '2026-11-20' }] }
+  );
+  context.updateMessageSelectionToolbar();
+  assert.equal(historyReads, 0, 'a hidden move picker must not scan other histories');
+  vm.runInContext('messageSelectionMode = true', context);
+  context.updateMessageSelectionToolbar();
+  const destination = $('#messageMoveDestination');
+  assert.match(destination.innerHTML, /Later.*Earlier.*1 message</);
+  assert.doesNotMatch(destination.innerHTML, /Long discussion/);
+  $('#messageMoveSearch').value = 'earlier';
+  context.updateMessageSelectionToolbar();
+  assert.match(destination.innerHTML, /Earlier/);
+  assert.doesNotMatch(destination.innerHTML, /Later/);
 });

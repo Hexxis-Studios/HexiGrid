@@ -25,7 +25,7 @@ function reviewFixture(request) {
   const nodes = new Map(['#memoryReviewList', '#memoryReviewCount', '#memoryReviewStatus', '#memoryReviewRefresh'].map((key) => [key, {
     innerHTML: '', textContent: '', disabled: false, listeners: {}, addEventListener(event, callback) { this.listeners[event] = callback; }
   }]));
-  const review = createMemoryReview({ root: { querySelector: (selector) => nodes.get(selector) }, request, agents: () => [{ id: 'a', name: 'Serenity' }] });
+  const review = createMemoryReview({ root: { querySelector: (selector) => nodes.get(selector) }, request, agents: () => [{ id: 'a', name: 'Aster' }] });
   const proposal = { id: 'proposal/1', agentId: 'a', kind: 'create', payload: { text: '<script>private fact</script>', valid_while: 'test mode' } };
   function decisionEvent(decision, reason = '') {
     const button = { dataset: { memoryDecision: decision }, disabled: false, closest(selector) { return selector === '[data-memory-review-id]' ? card : null; } };

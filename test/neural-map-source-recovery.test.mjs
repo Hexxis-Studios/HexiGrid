@@ -3,6 +3,53 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 
+test('the map controller registers its handlers before the app script runs', async () => {
+  const source = await readFile(new URL('../public/neural-map-ui.js', import.meta.url), 'utf8');
+  const handlers = new Map();
+  const register = (name, handler) => handlers.set(name, handler);
+  const window = { addEventListener: register };
+  const document = {
+    addEventListener: register,
+    querySelector: selector => selector === '#neuralMapRetry' ? { addEventListener: register } : null
+  };
+  vm.runInNewContext(source, { window, document });
+  assert.equal(typeof handlers.get('message'), 'function');
+  assert.equal(typeof handlers.get('click'), 'function');
+  assert.equal(typeof window._nmImport, 'function');
+});
+
+test('unchanged profile refreshes leave the map alone and active input changes schedule a reread', async () => {
+  const source = await readFile(new URL('../public/neural-map-ui.js', import.meta.url), 'utf8');
+  const window = new EventTarget();
+  window.location = { origin: 'http://localhost' };
+  const document = new EventTarget();
+  document.querySelector = () => null;
+  const sent = [];
+  const frame = { dataset:{ready:'true'}, contentWindow:{ postMessage: message => sent.push(message.type) } };
+  const state = { activeView:'neural', data:{ agents:[{id:'a',name:'Active'}, {id:'b',name:'Other'}], settings:{} } };
+  let reads = 0;
+  const context = vm.createContext({ window, document, state, $:() => frame,
+    agentListLabel: profile => profile.name, modelInfo:() => null, scheduleNeuralRecordRefresh:() => reads++ });
+  vm.runInContext(source + "\nneuralMapActiveAgentId = 'a';", context);
+  const sync = () => { context.syncNeuralMapTypes(); context.syncNeuralMapProfiles(); };
+  sync();
+  state.data.agents = structuredClone(state.data.agents);
+  state.data.agents[0].lastSeenAt = Date.now();
+  sync();
+  assert.deepEqual(sent, ['hexigrid-map-types','sync-buddies']);
+  assert.equal(reads, 1);
+  state.data.agents[1].name = 'Changed';
+  sync();
+  assert.equal(sent.length, 3);
+  assert.equal(reads, 1);
+  state.data.agents[0].rules = 'New rules';
+  sync();
+  state.data.settings.activeGoal = {title:'Current goal'};
+  sync();
+  assert.equal(reads, 3);
+  assert.equal(sent.length, 3);
+});
+
 test('repeated identical activity polls do not replace the live-region caption', async () => {
   const source = await readFile(new URL('../public/neural-map-core/js/main.js', import.meta.url), 'utf8');
   const helper = source.slice(source.indexOf('  function showContextActivity('), source.indexOf("  window.addEventListener('message'", source.indexOf('  function showContextActivity(')));
@@ -72,8 +119,51 @@ test('a failed source keeps that agent’s existing nodes until a successful ref
   assert.equal(ns.sourceNodes.length,0,'successful empty result removes an outdated node');
 });
 
+test('phone re-entry reuses only the same complete map and discards partial or stale reads', async () => {
+  const source = await readFile(new URL('../public/neural-map-ui.js', import.meta.url), 'utf8');
+  const window = new EventTarget(), document = new EventTarget();
+  let revision = 1, warning = '', writes = 0;
+  window.location = {origin:'http://localhost'};
+  Object.assign(window, {setTimeout, clearTimeout, HexiGridStandalone:{mapRevision:()=>revision}});
+  document.querySelector = () => null;
+  const frame = {dataset:{ready:'true'}, contentWindow:{postMessage(){writes++;}}};
+  const state = {activeView:'neural',data:{agents:[{id:'a',name:'Alpha'},{id:'b',name:'Beta'}],settings:{}}};
+  const status = {dataset:{}};
+  const context = vm.createContext({window,document,state,AbortController,URLSearchParams,
+    $:s=>s==='#neuralMapFrame'?frame:s==='#neuralMapStatus'?status:null,isStandaloneBrowser:()=>true,agentListLabel:p=>p.name,
+    modelInfo:()=>null,api:async()=>({facts:[],memories:[],skills:[],archiveWarning:warning})});
+  const run = code => vm.runInContext(code,context);
+  run(source + "\nneuralMapActiveAgentId='a';neuralMapSourceKey='initial';");
+  const current = () => Boolean(context.phoneMapIsCurrent());
+  assert.equal(current(), false);
+  await context.loadNeuralMapSources();
+  assert.equal(status.textContent, 'Alpha · 1 record on this device');
+  for(let i=0;i<50;i++) assert.equal(current(),true);
+  assert.equal(writes,1);
+  run("neuralMapActiveAgentId='b'");
+  assert.equal(current(),false);
+  run("neuralMapActiveAgentId='a';neuralMapSourceKey='edited'");
+  assert.equal(current(),false);
+  await context.loadNeuralMapSources();
+  assert.equal(current(),true);
+  revision++;
+  assert.equal(current(),false);
+  warning = 'Archive unreadable';
+  await context.loadNeuralMapSources();
+  assert.equal(current(),false);
+  warning = '';
+  const pending = context.loadNeuralMapSources();
+  revision++;
+  await pending;
+  assert.equal(current(),false);
+  await context.loadNeuralMapSources();
+  assert.equal(current(),true);
+  run("neuralMapNextSourceRefresh=0");
+  assert.equal(current(),false);
+});
+
 test('incomplete memory and skill responses retain their corresponding map sources', async () => {
-  const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../public/neural-map-ui.js',import.meta.url),'utf8');
   const block=source.slice(source.indexOf('async function loadNeuralMapSources('),source.indexOf("\nwindow.addEventListener('message'",source.indexOf('async function loadNeuralMapSources(')));
   const sent=[];
   const frame={dataset:{ready:'true'},contentWindow:{postMessage(message){sent.push(message);}}};
@@ -92,7 +182,7 @@ test('incomplete memory and skill responses retain their corresponding map sourc
 });
 
 test('map refresh replaces revised records and drops denied sources while preserving transient failures', async () => {
-  const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../public/neural-map-ui.js',import.meta.url),'utf8');
   const block=source.slice(source.indexOf('async function loadNeuralMapSources('),source.indexOf("\nwindow.addEventListener('message'",source.indexOf('async function loadNeuralMapSources(')));
   const sent=[];
   const frame={dataset:{ready:'true'},contentWindow:{postMessage(message){sent.push(message);}}};
@@ -142,7 +232,7 @@ test('map refresh replaces revised records and drops denied sources while preser
 });
 
 test('a repeated page cursor preserves the prior map source instead of replacing it with partial data', async () => {
-  const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../public/neural-map-ui.js',import.meta.url),'utf8');
   const block=source.slice(source.indexOf('async function loadNeuralMapSources('),source.indexOf("\nwindow.addEventListener('message'",source.indexOf('async function loadNeuralMapSources(')));
   const sent=[];
   const frame={dataset:{ready:'true'},contentWindow:{postMessage(message){sent.push(message);}}};
@@ -162,7 +252,7 @@ test('a repeated page cursor preserves the prior map source instead of replacing
 });
 
 test('a hung source request times out and preserves its previous nodes', async () => {
-  const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../public/neural-map-ui.js',import.meta.url),'utf8');
   const block=source.slice(source.indexOf('async function loadNeuralMapSources('),source.indexOf("\nwindow.addEventListener('message'",source.indexOf('async function loadNeuralMapSources(')));
   const sent=[], timers=[], requests=[];
   const frame={dataset:{ready:'true'},contentWindow:{postMessage(message){sent.push(message);}}};
@@ -185,13 +275,19 @@ test('a hung source request times out and preserves its previous nodes', async (
   vm.runInContext(block,context);
   const pending=context.loadNeuralMapSources('agent');
   assert.equal(requests.length, 3, 'a stalled memory request does not delay notes and skills');
+  let followups = 0;
+  context.scheduleNeuralRecordRefresh = () => followups++;
+  await context.loadNeuralMapSources('agent');
+  await context.loadNeuralMapSources('agent');
+  assert.equal(requests.length, 3, 'updates leave in-flight requests intact');
   timers.find(timer=>timer.delay===15000).fn();
   await pending;
   assert.ok(Array.from(sent[0].preserveSources).includes('memory-fact'));
+  assert.equal(followups, 1);
 });
 
 test('a stalled activity request is released so the next poll can recover', async () => {
-  const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+  const source=await readFile(new URL('../public/neural-map-ui.js',import.meta.url),'utf8');
   const block=source.slice(source.indexOf('let neuralActivityController = null;'),source.indexOf('let neuralActivityTimer;'));
   const messages=[]; let calls=0, timeout;
   const context=vm.createContext({
@@ -211,8 +307,8 @@ test('a stalled activity request is released so the next poll can recover', asyn
 });
 
 test('activity reads stop off-map or in the background and share the canonical roster fallback', async () => {
-  const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
-  const block=source.slice(source.indexOf('let neuralActivityController = null;'),source.indexOf('const $ = '));
+  const source=await readFile(new URL('../public/neural-map-ui.js',import.meta.url),'utf8');
+  const block=source.slice(source.indexOf('let neuralActivityController = null;'),source.indexOf('function ensureNeuralMap('));
   const handlers={}, messages=[], calls=[];
   const state={activeView:'room',data:{agents:[{id:'agent',name:'Edited'}],settings:{activeGoal:{title:'Current'}}}};
   let poll, lastSignal, finishRequest, rosterReads=0, sourceReads=0;

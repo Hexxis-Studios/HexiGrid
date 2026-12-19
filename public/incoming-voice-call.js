@@ -857,7 +857,7 @@
     bridge = next.bridge || bridge || {};
     window.HexiGridDesktopMedia?.setCallIdentity?.(['offered', 'ringing', 'active'].includes(call.status) ? call : {});
     window.HexiGridDesktopMedia?.setCallAgentName?.(call.status === 'active' ? callDisplayName() : '');
-    window.HexiGridLiveCall?.renderCallDirectory?.();
+    window.HexiGridLiveCall?.renderCallDirectory?.({ poll: true });
     const media = next.media || window.HexiGridDesktopMedia?.state?.() || {};
     if (Array.isArray(next.transcripts)) callTranscripts = next.transcripts.filter((item) => item && typeof item.text === 'string').slice(-40);
     currentCallId = nextCallId;

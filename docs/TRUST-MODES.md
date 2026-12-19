@@ -1,28 +1,34 @@
 # Trust, modes, and approvals
 
-HexiGrid uses intersecting constraints. The effective permission is always the narrowest result of:
+## Set a default once
 
-`work mode ∩ approval profile ∩ agent grant ∩ plugin scope ∩ connector scope ∩ device scope`
+Open **Configure → Workspace permissions → Workspace default access**. Each agent follows this setting until you choose a different level under **Agents → Agent profiles → Edit profile → Agent access**. Choosing **Workspace default** there makes the agent follow the workspace again.
 
-Open **Agents → Chat** and choose **Agent mode** in the composer’s **+** menu. It applies to agent actions in that conversation. New chats start in Converse and existing chats keep their saved mode. The approval picker beside **+** changes that chat on this device. Actions outside Chat use the relevant permissions and the default approvals in **Configure → Workspace permissions**. Individual agent grants are in **Agents → Agent profiles**.
+In **Agents → Chat**, the menu beside **+** can override access for one conversation. Use **Follow defaults** to remove that override. **Per agent** means members have different defaults. Open the menu to see which level each one uses.
 
-## Approval profiles
+Open **+ → Chat mode** to choose what agents can do in this conversation. New chats start in Converse. Choose Build for project edits and general tool use. Changing the mode in one chat leaves other chats and independent tasks alone. The agent still needs permission for the specific action, connector, plugin and device.
 
-### Ask for approval
+## Approval levels
 
-Every permitted tool action pauses for the owner. Conversation itself does not prompt. Approval is specific to the exact action and scope; the owner can deny, approve once, approve for the session, or promote a recurring grant.
+### Always ask
 
-### Approve for me
+Pause for permission before each tool action, including a read outside the conversation. Ordinary conversation continues.
 
-Routine, reversible, in-scope work proceeds. High- or critical-risk actions pause. Risk review checks destructive changes, credential access, privacy/export risk, external communication, spending, persistent permission changes, unsafe device motion, and difficult-to-reverse actions. Uncertain reviews fail closed and ask.
+### Review
 
-### No prompts within grants
+Routine work can proceed. High-risk and critical actions require approval. For example, if a paired agent requests a worker, the host shows the model and request. Choose **Allow once** or **Decline**. A pending worker request expires in five minutes.
 
-HexiGrid skips per-action prompts for actions already allowed by the active mode and existing grants. This profile was previously labeled Full access. Device administrator access is handled by the operating system.
+### Full access
+
+Skip per-action prompts within the permissions already granted. A Plan chat still allows only reading and planning. The operating system controls administrator access.
+
+## Background tasks
+
+A task follows its agent’s approval level. A delivery chat can show the result and the same approval request as Tasks. **Allow once** permits one action. **Allow for this task** keeps the permission with the task. Other tasks and chats keep their own permissions.
 
 ## Work modes
 
-- Converse: no tool actions.
+- **Converse** allows conversation. With the relevant permissions, each agent can search or save its own private memories. Other tools stay off.
 - Connect: set up models, accounts, devices, and tools while agent work remains paused.
 - Plan: read and plan only; no writes, execution, delegation, schedules, purchases, or external changes.
 - Goal: pursue a named outcome, checkpoint progress, and delegate within the goal budget.

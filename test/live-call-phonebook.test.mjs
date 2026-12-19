@@ -18,12 +18,12 @@ test('Calls starts online paired agents and keeps heartbeat and access restricti
   const list = { innerHTML: '' };
   const status = { textContent: '', classList: { toggle() {} } };
   const listeners = {};
-  const bridge = { enabled: true, linkId: 'link-serenity', mediaGrants: { microphone: true, speaker: true } };
+  const bridge = { enabled: true, linkId: 'link-aster', mediaGrants: { microphone: true, speaker: true } };
   const state = { data: {
     settings: { desktopBridge: bridge },
-    agents: [{ id: 'agent-serenity', name: 'Serenity', accountLabel: 'Muse' }, { id: 'agent-other', name: 'Another agent' }],
+    agents: [{ id: 'agent-aster', name: 'Aster', accountLabel: 'Muse' }, { id: 'agent-other', name: 'Another agent' }],
     agentLinks: [
-      { id: 'link-serenity', agentId: 'agent-serenity', status: 'online', authorizationStatus: 'connected', identity: { name: 'Serenity', provider: 'Muse' }, capabilities: ['messages'], grantedCapabilities: ['microphone-listen', 'speaker-output', 'camera-view'] },
+      { id: 'link-aster', agentId: 'agent-aster', status: 'online', authorizationStatus: 'connected', identity: { name: 'Aster', provider: 'Muse' }, capabilities: ['messages', 'status'], grantedCapabilities: ['microphone-listen', 'speaker-output', 'camera-view'] },
       { id: 'link-other', agentId: 'agent-other', status: 'connected', identity: { name: 'Another agent', provider: 'Local' }, capabilities: ['messages'] }
     ]
   } };
@@ -53,21 +53,21 @@ test('Calls starts online paired agents and keeps heartbeat and access restricti
     if (pathname === '/api/desktop-bridge') return { bridge };
     if (pathname === '/api/desktop-bridge/voice-call/start') {
       callRequests.push(JSON.parse(options.body));
-      return { voiceCall: { id: 'call-1', linkId: 'link-serenity', direction: 'owner-to-agent', status: 'offered' } };
+      return { voiceCall: { id: 'call-1', linkId: 'link-aster', direction: 'owner-to-agent', status: 'offered' } };
     }
     throw new Error(`Unexpected call: ${pathname}`);
   };
   vm.runInNewContext(profileLabelSource + source, { document, window, state, api, modelInfo: id => id === 'ready-model' ? { id } : null, linkedAgentName: link => link?.identity?.name || 'Agent', notify: (...args) => notifications.push(args), location: { search: '' }, URLSearchParams, setTimeout() {}, clearTimeout, Date, String, Number, Boolean, Math, Promise, console });
   window.HexiGridLiveCall.renderCallDirectory();
-  assert.match(list.innerHTML, /Serenity/);
-  assert.match(list.innerHTML, /data-call-start="link-serenity"/);
-  assert.match(list.innerHTML, /data-call-video="true"[^>]*aria-label="Video call Serenity"/);
-  assert.doesNotMatch(list.innerHTML, /data-call-start="link-serenity" disabled/);
+  assert.match(list.innerHTML, /Aster/);
+  assert.match(list.innerHTML, /data-call-start="link-aster"/);
+  assert.match(list.innerHTML, /data-call-video="true"[^>]*aria-label="Video call Aster"/);
+  assert.doesNotMatch(list.innerHTML, /data-call-start="link-aster" disabled/);
   assert.match(list.innerHTML, /Ready to call/);
   assert.doesNotMatch(list.innerHTML, /Reconnect this agent to call/);
   assert.match(list.innerHTML, /data-call-start="link-other" disabled/);
 
-  const target = { dataset: { callStart: 'link-serenity' } };
+  const target = { dataset: { callStart: 'link-aster' } };
   listeners.click({ target: { closest: selector => selector === '[data-call-start]' ? target : null } });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls.slice(0, 5), [
@@ -84,45 +84,70 @@ test('Calls starts online paired agents and keeps heartbeat and access restricti
   assert.equal(callRequests.at(-1).video, true);
 
   const pairedLink = state.data.agentLinks[0];
+  const portraits = [];
+  window.HexiGridAvatarMarkup = agent => { portraits.push(agent.id); return '<i>Portrait</i>'; };
+  state.activeView = 'integrations';
+  window.HexiGridLiveCall.renderCallDirectory({poll:true});
+  assert.equal(portraits.length,0,'a background ring check never decodes portraits in another view');
+  state.activeView = 'live';
+  window.HexiGridLiveCall.renderCallDirectory({poll:true});
+  const firstRender = portraits.length;
+  assert.ok(firstRender > 0);
+  window.HexiGridLiveCall.renderCallDirectory({poll:true});
+  assert.equal(portraits.length,firstRender,'an unchanged poll reuses the visible phonebook');
+  window.HexiGridLiveCall.renderCallDirectory();
+  const afterExplicitRender = portraits.length;
+  window.HexiGridLiveCall.renderCallDirectory({poll:true});
+  assert.equal(portraits.length,afterExplicitRender,'the first poll after a profile refresh keeps focused controls');
+  window.HexiGridIncomingVoiceCall.participants = () => [{linkId:'link-aster',onHold:true}];
+  window.HexiGridLiveCall.renderCallDirectory({poll:true});
+  assert.match(list.innerHTML,/On hold/);
+  delete window.HexiGridIncomingVoiceCall.participants;
+  delete window.HexiGridAvatarMarkup;
+  pairedLink.capabilities = ['messages'];
+  window.HexiGridLiveCall.renderCallDirectory();
+  assert.match(list.innerHTML, /data-call-start="link-aster" disabled/);
+  assert.match(list.innerHTML, /Allow status updates in Manage access/);
+  pairedLink.capabilities.push('status');
   for (const heartbeat of ['degraded', 'offline']) {
     pairedLink.status = heartbeat;
     window.HexiGridLiveCall.renderCallDirectory();
-    assert.match(list.innerHTML, /data-call-start="link-serenity" disabled/);
+    assert.match(list.innerHTML, /data-call-start="link-aster" disabled/);
   }
   pairedLink.status = 'online';
   const permissions = pairedLink.grantedCapabilities;
   pairedLink.grantedCapabilities = ['microphone-listen'];
   window.HexiGridLiveCall.renderCallDirectory();
-  assert.match(list.innerHTML, /data-call-start="link-serenity" disabled/);
+  assert.match(list.innerHTML, /data-call-start="link-aster" disabled/);
   pairedLink.grantedCapabilities = permissions;
   bridge.enabled = false;
   window.HexiGridLiveCall.renderCallDirectory();
-  assert.match(list.innerHTML, /data-call-start="link-serenity" disabled/);
+  assert.match(list.innerHTML, /data-call-start="link-aster" disabled/);
   bridge.enabled = true;
   pairedLink.authorizationStatus = 'stale';
   window.HexiGridLiveCall.renderCallDirectory();
-  assert.match(list.innerHTML, /data-call-start="link-serenity" disabled/);
+  assert.match(list.innerHTML, /data-call-start="link-aster" disabled/);
   const attemptsBefore = calls.length;
   listeners.click({ target: { closest: selector => selector === '[data-call-start]' ? target : null } });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, attemptsBefore, 'an invalid Link never starts capture or calls the API');
   pairedLink.authorizationStatus = 'revoked';
   window.HexiGridLiveCall.renderCallDirectory();
-  assert.doesNotMatch(list.innerHTML, /data-call-start="link-serenity"/);
+  assert.doesNotMatch(list.innerHTML, /data-call-start="link-aster"/);
   listeners.click({ target: { closest: selector => selector === '[data-call-start]' ? target : null } });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, attemptsBefore, 'a revoked Link cannot start capture or calls');
   pairedLink.authorizationStatus = 'connected';
   state.data.agents[0].name = state.data.agents[1].name;
   window.HexiGridLiveCall.renderCallDirectory();
-  assert.match(list.innerHTML, /data-call-start="link-serenity"\s+aria-label="Call Another agent · renity"/);
+  assert.match(list.innerHTML, /data-call-start="link-aster"\s+aria-label="Call Another agent · renity"/);
   assert.match(list.innerHTML, /Open Another agent · -other profile/);
 
   const linkSnapshot = JSON.stringify(state.data.agentLinks);
   await window.HexiGridLiveCall.setContactVisibility('link-other', false);
   assert.deepEqual([...state.data.settings.hiddenCallContacts], ['agent-other']);
   assert.doesNotMatch(list.innerHTML, /data-call-start="link-other"/);
-  assert.match(list.innerHTML, /data-call-start="link-serenity"/);
+  assert.match(list.innerHTML, /data-call-start="link-aster"/);
   window.HexiGridLiveCall.renderCallDirectory();
   assert.doesNotMatch(list.innerHTML, /data-call-start="link-other"/, 'refresh respects the saved workspace preference');
   await window.HexiGridLiveCall.setContactVisibility('link-other', true);

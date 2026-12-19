@@ -24,13 +24,74 @@ const NEURAL_PARTICLE_PALETTES = {
   'moss-light':[95,125,150,170,185,45],
   'storybook-light':[24,35,45,355,145,195]
 };
+// Generate only the shapes in the current transition. Positions use doubles
+// to preserve the exact spring targets and depth ordering at every zoom.
+const NEURAL_CELL_SHAPES = ['Cells','Disc','Column','Ring','Twin clusters','Star cloud','Wave','Double helix','Globe','Hourglass',
+  'Cube','Sphere','Orbit','Loop','Figure eight','Cone','Cylinder','Spiral','Twin rings','Orbit wave','Flower','Vortex'];
+function cellShapePoint(index,cell,i) {
+  const {x,y,z:depth,angle,latitude:z}=cell;
+  const sample = seed => { const n = Math.sin((i + 1) * seed) * 43758.5453; return n - Math.floor(n); };
+  const strand=i%2 ? 1 : -1;
+  const height=cell.height, u=cell.u, turn=u*Math.PI*2;
+  switch (index) {
+    case 0: return [x,y,depth];
+    case 1: return [x*1.12,y*0.56,depth*1.12];
+    case 2: return [x*0.72,y*1.18,depth*0.72];
+    case 3: {
+      const tubeAngle=sample(52.17)*Math.PI*2, tube=Math.sqrt(sample(91.71))*0.28;
+      const torusRadius=0.67+tube*Math.cos(tubeAngle);
+      return [torusRadius*Math.cos(angle),tube*Math.sin(tubeAngle),torusRadius*Math.sin(angle)];
+    }
+    case 4: return [x*0.55+strand*0.38,y*0.83,depth*0.78];
+    case 5: {
+      const star=0.72+0.26*Math.cos(5*angle);
+      return [x*star,y*star,depth*0.7];
+    }
+    case 6: return [x*1.05,0.24*Math.sin(x*4+depth*2)+y*0.22,depth*1.05];
+    case 7: {
+      const helixAngle=height*4.5+strand*Math.PI/2;
+      return [0.55*Math.cos(helixAngle)+x*0.19,height*0.95,0.55*Math.sin(helixAngle)+depth*0.19];
+    }
+    case 8: return [Math.cos(angle)*Math.sqrt(1-z*z)*0.86,z*0.86,Math.sin(angle)*Math.sqrt(1-z*z)*0.86];
+    case 9: {
+      const hourglass=(0.18+0.68*Math.abs(height))*Math.sqrt(sample(21.81));
+      return [hourglass*Math.cos(angle),height*0.95,hourglass*Math.sin(angle)];
+    }
+    case 10: {
+      const edge=(u*12)|0, p=sample(27.19)*2-1;
+      const cube=edge<4 ? [p,edge&1?0.8:-0.8,edge&2?0.8:-0.8]
+        : edge<8 ? [edge&1?0.8:-0.8,p,edge&2?0.8:-0.8] : [edge&1?0.8:-0.8,edge&2?0.8:-0.8,p];
+      return cube;
+    }
+    case 11: {
+      const sphereRadius=0.83, sphereRing=Math.sqrt(1-z*z)*sphereRadius;
+      return [sphereRing*Math.cos(angle),z*sphereRadius,sphereRing*Math.sin(angle)];
+    }
+    case 12: return [(0.68+0.18*Math.cos(turn*3))*Math.cos(turn),0.18*Math.sin(turn*3),(0.68+0.18*Math.cos(turn*3))*Math.sin(turn)];
+    case 13: return [0.85*Math.cos(turn),0.85*Math.sin(turn)*Math.cos(u*Math.PI*4),0.85*Math.sin(turn)*Math.sin(u*Math.PI*4)];
+    case 14: return [0.7*Math.sin(turn),0.7*Math.sin(turn)*Math.cos(turn),0.7*Math.cos(turn)];
+    case 15: return [0.7*Math.cos(turn)*(1-u),1.6*u-0.8,0.7*Math.sin(turn)*(1-u)];
+    case 16: return [0.62*Math.cos(turn),height*0.8,0.62*Math.sin(turn)];
+    case 17: return [(0.4+0.35*u)*Math.cos(turn*3),1.6*u-0.8,(0.4+0.35*u)*Math.sin(turn*3)];
+    case 18: return [strand*0.46+0.32*Math.cos(turn),0.32*Math.sin(turn),height*0.55];
+    case 19: return [0.72*Math.cos(turn),0.22*Math.sin(turn*3),0.72*Math.sin(turn)];
+    case 20: {
+      const w=sample(41.77);
+      return [0.8*Math.cos(turn)*(0.5+0.5*w),0.8*Math.sin(turn)*(0.5+0.5*w),0.35*Math.sin(turn*5)];
+    }
+    case 21: return [(0.22+0.58*u)*Math.cos(turn*4),0.6*Math.sin(turn*2), (0.22+0.58*u)*Math.sin(turn*4)];
+  }
+}
 // A living cluster of small cells, projected through the same camera as the map.
 class SlimeRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.projected = [];
-    this.particlePaints = new Map();
+    this.visible = [];
+    this.depthOffsets = new Uint32Array(4096);
+    this.layer = new ParticleLayer();
+    this.targetCache = new Map();
     const count = 9600;
     this.cells = Array.from({length:count}, (_,i) => {
       const sample = seed => { const n = Math.sin((i + 1) * seed) * 43758.5453; return n - Math.floor(n); };
@@ -39,41 +100,7 @@ class SlimeRenderer {
       const shell = Math.cbrt(sample(39.346));
       const ring = Math.sqrt(1-z*z) * shell;
       const x=Math.cos(angle)*ring, y=Math.sin(angle)*ring, depth=z*shell;
-      const tubeAngle=sample(52.17)*Math.PI*2, tube=Math.sqrt(sample(91.71))*0.28;
-      const torusRadius=0.67+tube*Math.cos(tubeAngle);
-      const strand=(i%2 ? 1 : -1), height=sample(64.11)*2-1;
-      const helixAngle=height*4.5+strand*Math.PI/2;
-      const radial=Math.sqrt(sample(21.81));
-      const star=0.72+0.26*Math.cos(5*angle);
-      const hourglass=(0.18+0.68*Math.abs(height))*radial;
-      const u=sample(102.31), v=sample(27.19), w=sample(41.77), turn=u*Math.PI*2;
-      const edge=(u*12)|0, p=v*2-1;
-      const cube=edge<4 ? [p,edge&1?0.8:-0.8,edge&2?0.8:-0.8]
-        : edge<8 ? [edge&1?0.8:-0.8,p,edge&2?0.8:-0.8] : [edge&1?0.8:-0.8,edge&2?0.8:-0.8,p];
-      const sphereRadius=0.83;
-      const sphereRing=Math.sqrt(1-z*z)*sphereRadius;
-      return { x, y, z:depth,
-        shapes:[
-          [x,y,depth], [x*1.12,y*0.56,depth*1.12], [x*0.72,y*1.18,depth*0.72],
-          [torusRadius*Math.cos(angle),tube*Math.sin(tubeAngle),torusRadius*Math.sin(angle)],
-          [x*0.55+strand*0.38,y*0.83,depth*0.78], [x*star,y*star,depth*0.7],
-          [x*1.05,0.24*Math.sin(x*4+depth*2)+y*0.22,depth*1.05],
-          [0.55*Math.cos(helixAngle)+x*0.19,height*0.95,0.55*Math.sin(helixAngle)+depth*0.19],
-          [Math.cos(angle)*Math.sqrt(1-z*z)*0.86,z*0.86,Math.sin(angle)*Math.sqrt(1-z*z)*0.86],
-          [hourglass*Math.cos(angle),height*0.95,hourglass*Math.sin(angle)],
-          cube,
-          [sphereRing*Math.cos(angle),z*sphereRadius,sphereRing*Math.sin(angle)],
-          [(0.68+0.18*Math.cos(turn*3))*Math.cos(turn),0.18*Math.sin(turn*3),(0.68+0.18*Math.cos(turn*3))*Math.sin(turn)],
-          [0.85*Math.cos(turn),0.85*Math.sin(turn)*Math.cos(u*Math.PI*4),0.85*Math.sin(turn)*Math.sin(u*Math.PI*4)],
-          [0.7*Math.sin(turn),0.7*Math.sin(turn)*Math.cos(turn),0.7*Math.cos(turn)],
-          [0.7*Math.cos(turn)*(1-u),1.6*u-0.8,0.7*Math.sin(turn)*(1-u)],
-          [0.62*Math.cos(turn),height*0.8,0.62*Math.sin(turn)],
-          [(0.4+0.35*u)*Math.cos(turn*3),1.6*u-0.8,(0.4+0.35*u)*Math.sin(turn*3)],
-          [strand*0.46+0.32*Math.cos(turn),0.32*Math.sin(turn),height*0.55],
-          [0.72*Math.cos(turn),0.22*Math.sin(turn*3),0.72*Math.sin(turn)],
-          [0.8*Math.cos(turn)*(0.5+0.5*w),0.8*Math.sin(turn)*(0.5+0.5*w),0.35*Math.sin(turn*5)],
-          [(0.22+0.58*u)*Math.cos(turn*4),0.6*Math.sin(turn*2), (0.22+0.58*u)*Math.sin(turn*4)]
-        ],
+      return { x, y, z:depth, angle, latitude:z, height:sample(64.11)*2-1, u:sample(102.31),
         phase:i*1.731, size:0.65+(i%7)*0.09, position:null, velocity:[0,0,0], projection:{}, paletteIndex:i%6,
         colorWave:Math.sin(i*1.731), lightWave:Math.sin(i*1.731*0.7) };
     });
@@ -82,8 +109,7 @@ class SlimeRenderer {
     this.shapeFrom=0; this.shapeTo=0; this.shapeClock=0; this.transitionClock=4; this.lastFrame=null; this.automatic=true;
   }
   shapeNames() {
-    return ['Cells','Disc','Column','Ring','Twin clusters','Star cloud','Wave','Double helix','Globe','Hourglass',
-      'Cube','Sphere','Orbit','Loop','Figure eight','Cone','Cylinder','Spiral','Twin rings','Orbit wave','Flower','Vortex',
+    return [...NEURAL_CELL_SHAPES,
       'Anatomical heart','Brain','Light bulb','Key','Star','Rocket','Sparkle','Saturn',
       'Gem','Eye','Balloon','Wire cube','Map pin','Infinity','Droplet','Heartbeat','Starburst','Diamond',
       'Molecule','DNA','Pencil','Mona Lisa','Starry Night','Butterfly','Cat','Music note',
@@ -92,7 +118,7 @@ class SlimeRenderer {
       ...[this.ownerName,this.agentName].filter(Boolean)];
   }
   selectShape(index) {
-    const count=this.cells[0].shapes.length+this.pictureShapes.length;
+    const count=NEURAL_CELL_SHAPES.length+this.pictureShapes.length;
     if(!Number.isInteger(index)||index<0||index>=count) return;
     this.shapeFrom=this.shapeTo; this.shapeTo=index; this.transitionClock=0; this.shapeClock=0; this.automatic=false;
   }
@@ -102,6 +128,9 @@ class SlimeRenderer {
     if (this.ownerName===nextOwner && this.agentName===nextAgent) return;
     this.ownerName=nextOwner; this.agentName=nextAgent;
     this.buildPictureShapes();
+    const count=NEURAL_CELL_SHAPES.length+this.pictureShapes.length;
+    if(this.shapeFrom>=count) this.shapeFrom=0;
+    if(this.shapeTo>=count) this.shapeTo=0;
   }
   buildPictureShapes() {
     const canvas=document.createElement('canvas'); canvas.width=160; canvas.height=160;
@@ -160,6 +189,7 @@ class SlimeRenderer {
     for (const name of [this.ownerName,this.agentName]) if (name) pictures.push(c=>{
       c.font='bold 70px sans-serif'; c.textAlign='center'; c.textBaseline='middle'; c.fillText(name,80,80,140);
     });
+    this.targetCache.clear();
     this.pictureShapes=pictures.map(draw=>()=>{
       ctx.clearRect(0,0,160,160);ctx.strokeStyle='#fff';ctx.fillStyle='#fff';draw(ctx);
       const pixels=ctx.getImageData(0,0,160,160).data, points=[], edges=[];
@@ -197,6 +227,37 @@ class SlimeRenderer {
       if (!collided) break;
     }
   }
+  static orderByDepth(visible,ordered,offsets,min,max) {
+    const count=visible.length;
+    ordered.length=count;
+    // Stable counting pass puts nearby depths together. Keep the full precision
+    // for the final comparison so overlapping translucent cells blend as before.
+    offsets.fill(0);
+    const scale=max>min ? (offsets.length-1)/(max-min) : 0;
+    for (const cell of visible) offsets[Math.floor((cell.projection.d-min)*scale)]++;
+    for (let i=0, start=0;i<offsets.length;i++) {
+      const size=offsets[i];
+      offsets[i]=start;
+      start+=size;
+    }
+    for (const cell of visible) ordered[offsets[Math.floor((cell.projection.d-min)*scale)]++]=cell;
+    let moves=0;
+    for (let i=1;i<count;i++) {
+      const cell=ordered[i], depth=cell.projection.d;
+      let j=i;
+      while (j>0 && ordered[j-1].projection.d>depth) {
+        ordered[j]=ordered[j-1];
+        j--;
+      }
+      ordered[j]=cell;
+      moves+=i-j;
+      // Bound insertion work if a view concentrates most cells in one bucket.
+      if (moves>count*8) {
+        ordered.sort((a,b)=>a.projection.d-b.projection.d);
+        break;
+      }
+    }
+  }
   render(fluid,hue,camera,hull) {
     const ctx=this.ctx;
     ctx.clearRect(0,0,this.canvas.width,this.canvas.height);
@@ -218,19 +279,19 @@ class SlimeRenderer {
       this.shapeClock+=dt;
       if (this.shapeClock>=14 && this.transitionClock>=4) {
         this.shapeFrom=this.shapeTo;
-        const shapeCount=this.cells[0].shapes.length+this.pictureShapes.length;
+        const shapeCount=NEURAL_CELL_SHAPES.length+this.pictureShapes.length;
         this.shapeTo=(this.shapeFrom+1+Math.floor(Math.random()*(shapeCount-1)))%shapeCount;
         this.shapeClock=0; this.transitionClock=0;
       }
     }
     const u=this.transitionClock/4, blend=u*u*(3-2*u);
     for (const index of [this.shapeFrom,this.shapeTo]) {
-      const slot=index-this.cells[0].shapes.length;
+      const slot=index-NEURAL_CELL_SHAPES.length;
       if(typeof this.pictureShapes[slot]==='function') this.pictureShapes[slot]=this.pictureShapes[slot]();
     }
-    const projected=this.projected;
-    projected.length=0;
-    const paints=this.particlePaints;
+    const visible=this.visible;
+    let visibleCount=0, minDepth=Infinity, maxDepth=-Infinity;
+    let left=Infinity, top=Infinity, right=-Infinity, bottom=-Infinity;
     const palette=NEURAL_PARTICLE_PALETTES[this.theme];
     const paletteShift=Math.sin(t*0.2)*5;
     // Anchor pictorial forms to Reset View, not to the moving camera.
@@ -241,12 +302,12 @@ class SlimeRenderer {
     const ux=-rz*fy, uy=rz*fx-rx*fz, uz=rx*fy;
     const shaped=(this.shapeFrom!==0 ? 1-blend : 0)+(this.shapeTo!==0 ? blend : 0);
     const position=(index,cell,i)=>{
-        if(index<cell.shapes.length) return cell.shapes[index];
-        const pictureIndex=index-cell.shapes.length;
+        if(index<NEURAL_CELL_SHAPES.length) return cellShapePoint(index,cell,i);
+        const pictureIndex=index-NEURAL_CELL_SHAPES.length;
         const shape=this.pictureShapes[pictureIndex] || this.pictureShapes[0];
         const side=cell.paletteIndex<3;
         const points=side ? shape?.edges : shape?.points;
-        if(!points?.length) return cell.shapes[0];
+        if(!points?.length) return [cell.x,cell.y,cell.z];
         // Spread each of the six interleaved cohorts across the whole mask.
         // Offset successive cohorts so front, back and edges sample different pixels.
         const rank=Math.floor(i/6), cohort=cell.paletteIndex;
@@ -264,27 +325,31 @@ class SlimeRenderer {
           (-py*uy+depth*fy)*2.0/0.84,
           (px*rz-py*uz+depth*fz)*2.0];
       };
-    const activePictures=this.pictureShapes;
-    if(this.cachedPictures!==activePictures) {
-      this.targetCache=new Map();
-      this.cachedPictures=activePictures;
-    }
     const sourceIndex=blend===1 ? this.shapeTo : this.shapeFrom;
     for(const index of this.targetCache.keys()) {
       if(index!==sourceIndex && index!==this.shapeTo) this.targetCache.delete(index);
     }
     const targets=index=>{
-      if(!this.targetCache.has(index)) this.targetCache.set(index,this.cells.map((cell,i)=>position(index,cell,i)));
+      if(!this.targetCache.has(index)) {
+        const xyz=new Float64Array(this.cells.length*3);
+        for(let i=0;i<this.cells.length;i++) xyz.set(position(index,this.cells[i],i),i*3);
+        this.targetCache.set(index,xyz);
+      }
       return this.targetCache.get(index);
     };
     const destinations=targets(this.shapeTo), origins=targets(sourceIndex);
-    const steps=Math.max(1,Math.ceil(dt/0.0167)), step=Math.min(dt,0.05)/steps;
+    // An overloaded frame advances at most 50 ms. Subdivide that same span
+    // so dropped frames never trigger extra catch-up passes over all cells.
+    const elapsed=Math.min(dt,0.05);
+    const steps=Math.max(1,Math.ceil(elapsed/0.0167)), step=elapsed/steps;
     const target=[0,0,0];
     const idleMotion=this.reducedMotion ? 0.15 : 1;
     const flow=(0.11-0.102*shaped)*(idleMotion+energy*0.3);
     for(let i=0;i<this.cells.length;i++) {
-      const cell=this.cells[i], to=destinations[i], from=origins[i];
-      const x=from[0]+(to[0]-from[0])*blend, y=from[1]+(to[1]-from[1])*blend, z=from[2]+(to[2]-from[2])*blend;
+      const cell=this.cells[i], j=3*i;
+      const x=origins[j]+(destinations[j]-origins[j])*blend;
+      const y=origins[j+1]+(destinations[j+1]-origins[j+1])*blend;
+      const z=origins[j+2]+(destinations[j+2]-origins[j+2])*blend;
       const wave=1.16+0.08*idleMotion*(1-shaped)*Math.sin(t*0.9+y*3)+0.12*energy*(1-shaped*0.8);
       target[0]=m.x*0.22+x*m.r*wave+flow*Math.sin(t*0.9+y*3+z*2);
       target[1]=m.y*0.22+y*m.r*wave*0.84+flow*Math.sin(t*0.8+z*3-x*2);
@@ -298,14 +363,22 @@ class SlimeRenderer {
         this.constrainCell(cell);
       }
       const p=camera.project(cell.position[0],cell.position[1],cell.position[2],cell.projection);
-      if (!p.behind) projected.push(cell);
+      if (!p.behind) {
+        visible[visibleCount++]=cell;
+        left=Math.min(left,p.sx); right=Math.max(right,p.sx);
+        top=Math.min(top,p.sy); bottom=Math.max(bottom,p.sy);
+        minDepth=Math.min(minDepth,p.d);
+        maxDepth=Math.max(maxDepth,p.d);
+      }
     }
-    projected.sort((a,b)=>a.projection.d-b.projection.d);
-    for (const cell of projected) {
+    visible.length=visibleCount;
+    SlimeRenderer.orderByDepth(visible,this.projected,this.depthOffsets,minDepth,maxDepth);
+    const layer=this.layer;
+    if(!layer.begin(this.canvas,left,top,right,bottom)) { ctx.restore(); return; }
+    for (const cell of this.projected) {
       const p=cell.projection;
       const radius=Math.max(0.32,Math.min(2,cell.size*camera.SCALE*p.d*0.018*(1+energy*0.2)));
       const alpha=Math.min(0.9,0.20+p.d*0.30+activity*0.18+shaped*0.19);
-      ctx.beginPath(); ctx.arc(p.sx,p.sy,radius,0,Math.PI*2);
       const spectrum=(cell.phase*37.5 + t*8) % 360;
       const color=palette ? (palette[cell.paletteIndex]+cell.colorWave*10+paletteShift+360)%360 : (hue+spectrum)%360;
       const lightness=palette && !this.lightTheme ? 62+Math.min(1,p.d)*12+(cell.colorWave*0.5+0.5)*8
@@ -316,20 +389,11 @@ class SlimeRenderer {
       const saturationBand=Math.round((88+cell.colorWave*10)/4);
       const lightBand=Math.round(lightness/2);
       const alphaBand=Math.round(alpha*64);
-      const key=(((hueBand*26+saturationBand)*51+lightBand)*65+alphaBand);
-      let paint=paints.get(key);
-      if (!paint) {
-        paint=`hsla(${hueBand*3},${saturationBand*4}%,${lightBand*2}%,${alphaBand/64})`;
-        if (paints.size>=8192) paints.clear();
-        paints.set(key,paint);
-      }
-      ctx.fillStyle=paint;
-      ctx.fill();
-      if (radius>1.5) {
-        ctx.beginPath(); ctx.arc(p.sx-radius*0.25,p.sy-radius*0.28,radius*0.24,0,Math.PI*2);
-        ctx.fillStyle=`rgba(230,255,255,${alpha*0.7})`; ctx.fill();
-      }
+      const rgb=layer.rgb(hueBand,saturationBand,lightBand);
+      layer.dot(p.sx,p.sy,radius,rgb,alphaBand/64);
+      if(radius>1.5) layer.dot(p.sx-radius*0.25,p.sy-radius*0.28,radius*0.24,0xe6ffff,alpha*0.7);
     }
+    layer.draw(ctx);
     ctx.restore();
   }
 }

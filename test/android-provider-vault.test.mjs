@@ -3,21 +3,30 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { generateKeyPairSync, sign, webcrypto } from 'node:crypto';
 import vm from 'node:vm';
+import '../public/model-cost-policy.js';
+import * as chatModes from '../public/chat-work-mode.mjs';
 import { applyGoogleWorkspaceRecordChanges, openGoogleWorkspaceRecords, projectGoogleWorkspaceRecords,
   sealGoogleWorkspaceRecords } from '../public/google-workspace-backup.mjs';
+
+const browserChat = await readFile(new URL('../public/on-device-chat.js', import.meta.url), 'utf8');
+function loadChatPolicy(window) {
+  window.HexiGridModelCostPolicy = globalThis.HexiGridModelCostPolicy;
+  window.HexiGridChatWorkMode = chatModes;
+  vm.runInNewContext(browserChat, { window, TextEncoder });
+}
 
 test('Android connects distinct Hugging Face accounts and keeps profile assignments through reconnect', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   let state, subject = 'first', allowInference = true, failCommit = false, catalogChanged = false;
   let rejectCatalog = false;
   let catalogGate;
-  const keys = new Map(), requests = [], revoked = [], thinking = [];
+  const keys = new Map(), requests = [], revoked = [], thinking = [], access = [];
   const clientId = '10000000-0000-4000-8000-000000000001';
   const window = {
     HexiGridBrowserVault: { setup: async (_, value) => { state = structuredClone(value); }, read: () => structuredClone(state),
       write: async value => { state = structuredClone(value); }, status: async () => ({ configured: true, unlocked: true }),
       writeProjection: async (project, authorize) => {
-        authorize(state);
+        authorize?.(state);
         const projected = project(structuredClone(state));
         if (failCommit) throw new Error('Storage failed');
         state = projected;
@@ -25,6 +34,7 @@ test('Android connects distinct Hugging Face accounts and keeps profile assignme
     },
     HexiGridAndroidProviderKeys: { put: async (id, value) => keys.set(id, value), get: async id => keys.get(id), remove: async id => keys.delete(id) }
   };
+  loadChatPolicy(window);
   const callProvider = async (url, options) => {
     requests.push({ url, authorization: options.headers.authorization });
     const fields = new URLSearchParams(options.body);
@@ -51,6 +61,8 @@ test('Android connects distinct Hugging Face accounts and keeps profile assignme
     if (url === 'https://router.huggingface.co/v1/chat/completions') {
       const payload = JSON.parse(options.body);
       assert.equal(payload.model, 'org/qa-model:hosted');
+      const prompt = payload.messages.find(message => message.role === 'system')?.content || '';
+      access.push([prompt.match(/work mode in this chat is (\w+)/)?.[1], prompt.match(/Approval setting: ([^.]+)/)?.[1]]);
       thinking.push(payload.reasoning_effort);
       return Response.json({ choices: [{ message: { content: `Reply from ${options.headers.authorization.split(' ')[1].split('-')[0]}.` } }],
         usage: { prompt_tokens: 10, completion_tokens: 4 } });
@@ -65,7 +77,7 @@ test('Android connects distinct Hugging Face accounts and keeps profile assignme
   const context = vm.createContext({ window, URL, crypto: webcrypto, structuredClone, AbortController, AbortSignal, Date, TextEncoder, navigator: { onLine: true },
     fetch: async (url, options) => url === '/huggingface-oauth-client.json' ? Response.json({ clientId }) : callProvider(url, options),
     location: { origin: 'https://localhost', protocol: 'https:' } });
-  const moduleImports = source => source.replace(/import\('\/(huggingface-oauth|provider-reasoning)\.mjs'\)/g,
+  const moduleImports = source => source.replace(/import\('\/(huggingface-oauth|provider-reasoning|oauth-sessions)\.mjs'\)/g,
     (_, module) => `import('${new URL(`../public/${module}.mjs`, import.meta.url).href}')`);
   const vmOptions = { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER };
   vm.runInContext(moduleImports(await readFile(new URL('../public/browser-providers.js', import.meta.url), 'utf8')), context, vmOptions);
@@ -94,7 +106,7 @@ test('Android connects distinct Hugging Face accounts and keeps profile assignme
   assert.equal(first.name, second.name);
   const model = `provider:${first.id}:org/qa-model:hosted`;
   const { agent } = await post('/api/agents', { name: 'QA assigned profile', model, modelReasoningEffort: 'high' });
-  const { agent: helper } = await post('/api/agents', { name: 'QA second profile', model });
+  const { agent: helper } = await post('/api/agents', { name: 'QA second profile', model, approvalPolicy: 'ask' });
   assert.equal(agent.modelReasoningEffort, 'high');
   const setEffort = (profile, modelReasoningEffort) => request(`/api/agents/${profile.id}`, { method: 'PATCH', body: JSON.stringify({ modelReasoningEffort }) });
   await assert.rejects(setEffort(agent, 'medium'), /supported by the selected provider model/);
@@ -130,13 +142,23 @@ test('Android connects distinct Hugging Face accounts and keeps profile assignme
   assert.equal(refreshed.modelMeta.find(item => item.lowestCost).id, 'org/qa-model:second-host');
   assert.ok(refreshed.modelIds.includes('org/qa-model:hosted'));
   const { room } = await post('/api/rooms', { name: 'QA chat by Codex', agentIds: [agent.id, helper.id] });
+  const patch = (path, body) => request(path, { method: 'PATCH', body: JSON.stringify(body) });
+  await patch(`/api/rooms/${room.id}/work-mode`, { mode: 'plan', expectedMode: 'converse' });
+  const denied = await post(`/api/rooms/${room.id}/messages`, { content: 'Check model access.', agentIds: [agent.id] });
+  assert.match(denied.room.messages.at(-1).content, /unavailable on this device/);
+  assert.equal(thinking.length, 0, 'metered inference requires an explicit model-policy choice');
+  await patch('/api/settings', { modelPolicy: 'all-models' });
   const answered = await post(`/api/rooms/${room.id}/messages`, { content: 'Say which account you used.' });
   assert.deepEqual(Array.from(answered.room.messages.filter(message => message.role === 'agent'), message => message.content), ['Reply from first.', 'Reply from first.']);
   assert.deepEqual(requests.filter(row => row.url.endsWith('/chat/completions')).map(row => row.authorization), ['Bearer first-fixture-secret', 'Bearer first-fixture-secret']);
   assert.deepEqual(thinking, ['high', undefined]);
+  assert.deepEqual(access, [['Plan', 'Review'], ['Plan', 'Always ask']]);
+  await patch(`/api/rooms/${room.id}/approval-policy`, { approvalPolicy: 'full', expectedApprovalPolicy: 'review', expectedOverride: '' });
   assert.equal((await setEffort(agent, 'low')).agent.modelReasoningEffort, 'low');
   await post(`/api/rooms/${room.id}/messages`, { content: 'Check the new setting.', agentIds: [agent.id] });
   assert.equal(thinking.at(-1), 'low');
+  assert.deepEqual(access.at(-1), ['Plan', 'Full access'], 'a chat override leaves the work mode alone');
+  await patch(`/api/rooms/${room.id}/approval-policy`, { approvalPolicy: '', expectedApprovalPolicy: 'full', expectedOverride: 'full' });
   assert.equal((await setEffort(agent, '')).agent.modelReasoningEffort, '');
   assert.deepEqual(projectGoogleWorkspaceRecords(state)[`provider-route:${agent.id}`], { model });
   const pendingCatalog = Promise.withResolvers();
@@ -164,6 +186,18 @@ test('Android connects distinct Hugging Face accounts and keeps profile assignme
   assert.equal(keys.size, 2);
   const continued = await post(`/api/rooms/${room.id}/messages`, { content: 'Try the same connection again.', agentIds: [agent.id] });
   assert.equal(continued.room.messages.at(-1).content, 'Reply from first.');
+  assert.deepEqual(access.at(-1), ['Plan', 'Review']);
+
+  const beforeChange = thinking.length;
+  const readKey = window.HexiGridAndroidProviderKeys.get;
+  window.HexiGridAndroidProviderKeys.get = async key => {
+    window.HexiGridAndroidProviderKeys.get = readKey;
+    await patch(`/api/agents/${agent.id}`, { approvalPolicy: 'ask', expectedApprovalPolicy: '' });
+    return readKey(key);
+  };
+  const changed = await post(`/api/rooms/${room.id}/messages`, { content: 'Check the updated permissions.', agentIds: [agent.id] });
+  assert.equal(thinking.length, beforeChange, 'access changed during authorization, so the old request must not reach the provider');
+  assert.match(changed.room.messages.at(-1).content, /agent access/);
 });
 
 test('Android provider keys migrate, rotate safely, and are omitted from backups', async () => {
@@ -219,6 +253,7 @@ test('Android ChatGPT authorization keeps separate same-email workspaces and rec
   const callback = 'http://127.0.0.1:4318/auth/chatgpt/callback';
   const keys = new Map();
   const window = {};
+  loadChatPolicy(window);
   let state, url, workspace, issuedClientId;
   let registrations = 0;
   const plans = { personal: 'plus', business: 'business' };
@@ -289,7 +324,7 @@ test('Android ChatGPT authorization keeps separate same-email workspaces and rec
     assert.fail('Unexpected provider request');
   } };
   const runtime = await readFile(new URL('../public/standalone-runtime.js', import.meta.url), 'utf8');
-  vm.runInNewContext(runtime.replace(/import\('\/(chatgpt-plan|room-discussion)\.mjs'\)/g,
+  vm.runInNewContext(runtime.replace(/import\('\/(chatgpt-plan|room-discussion|oauth-sessions)\.mjs'\)/g,
     (_, name) => `import('${new URL(`../public/${name}.mjs`, import.meta.url).href}')`),
     { window, crypto: webcrypto, URL, structuredClone, AbortController, AbortSignal, TextEncoder, navigator: { onLine: true },
       fetch: async () => new Response(null, { status: 404 }), location: { origin: 'https://localhost', protocol: 'https:' } },

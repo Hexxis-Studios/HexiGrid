@@ -47,7 +47,7 @@ test('scheduled chat output survives an isolated server restart', { timeout:4500
   const password='public-disposable-QA-fixture-only';
   const setup=await request('/api/auth/setup','POST',{password});
   assert.equal(setup.status,200,JSON.stringify(setup.body));
-  assert.equal((await request('/api/settings','PATCH',{workMode:'build',approvalPolicy:'full'})).status,200);
+  assert.equal((await request('/api/settings','PATCH',{approvalPolicy:'full'})).status,200);
   const provider=await request('/api/providers','POST',{name:'Synthetic provider',baseUrl:'http://127.0.0.1:1/v1',models:'synthetic-chat'});
   assert.equal(provider.status,201,JSON.stringify(provider.body));
   const agent=await request('/api/agents','POST',{name:'QA scheduled message by Codex',transport:'local-opencode',model:`provider:${provider.body.provider.id}:synthetic-chat`});
@@ -55,6 +55,7 @@ test('scheduled chat output survives an isolated server restart', { timeout:4500
   assert.equal((await request(`/api/agents/${agent.body.agent.id}/permissions`,'PATCH',{capabilities:['workbench-read'],selfManagementEnabled:false,approved:true})).status,200);
   const room=await request('/api/rooms','POST',{name:'QA scheduled message by Codex',agentIds:[agent.body.agent.id]});
   assert.equal(room.status,201,JSON.stringify(room.body));
+  assert.equal((await request(`/api/rooms/${room.body.room.id}/work-mode`,'PATCH',{mode:'build',expectedMode:'converse'})).status,200);
   const task=await request('/api/tasks','POST',{kind:'automation',agentId:agent.body.agent.id,prompt:'Say a short synthetic hello.',deliveryRoomId:room.body.room.id,intervalSeconds:1,maxRuns:1,maxRetries:0});
   assert.equal(task.status,201,JSON.stringify(task.body));
   const started=await request(`/api/tasks/${task.body.task.id}`,'PATCH',{status:'running',approved:true});
@@ -135,8 +136,14 @@ test('scheduled chat output survives an isolated server restart', { timeout:4500
     await new Promise(resolve=>setTimeout(resolve,100));
   }
   assert.ok(approval,'task requested approval in its chat');
+  assert.equal(approval.taskId, awaiting.body.task.id);
+  const sameTask=(await request('/api/tasks')).body.tasks.find(item=>item.id===approval.taskId);
+  assert.equal(sameTask.actionApprovals[0].id,approval.id,'Tasks and chat share a single approval');
+  assert.equal((await request(`/api/rooms/${room.body.room.id}/approvals/${approval.id}`,'POST',{decision:'chat'})).status,400);
+  assert.equal((await request(`/api/rooms/${room.body.room.id}/approvals/${approval.id}`)).status,200);
   const reviewed=await request(`/api/rooms/${room.body.room.id}/approvals/${approval.id}`,'POST',{decision:'once'});
   assert.equal(reviewed.status,200,JSON.stringify(reviewed.body));
+  assert.equal((await request(`/api/tasks/${approval.taskId}/action-approvals/${approval.id}`,'POST',{decision:'once'})).status,409,'once cannot be replayed');
   let approvedResult;
   for(let i=0;i<100;i++) {
     const snapshot=await request('/api/tasks');
@@ -195,7 +202,7 @@ test('scheduled chat output survives an isolated server restart', { timeout:4500
   const after=(await request('/api/rooms')).body.rooms.find(item=>item.id===room.body.room.id);
   assert.equal(after.messages.length,finalRoom.messages.length);
   assert.equal(after.messages[0].id,before.messages[0].id);
-  const capabilities=['messages','workbench-read','workbench-tasks'];
+  const capabilities=['messages','workbench-read','workbench-tasks','tasks'];
   const invite=await request('/api/agent-links/invites','POST',{capabilities});
   assert.equal(invite.status,201,JSON.stringify(invite.body));
   const secret=new URLSearchParams(new URL(invite.body.invitationUrl).hash.slice(1)).get('secret');

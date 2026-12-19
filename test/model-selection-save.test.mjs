@@ -78,11 +78,8 @@ test('connection assignment offers only models from the chosen account and reuse
   const writes = [], notices = [], drafts = [];
   const context = vm.createContext({
     state: { data: { providers: accounts, agents: profiles } },
-    availableModels: () => models,
-    modelAllowedByPreference: model => !model.blocked,
     usesPairedAgentModel: item => item.linked,
     agentListLabel: item => item.name,
-    providerConnectionLabel: account => account.name,
     assignAgentModel: (...args) => writes.push(args),
     openAgentModal: (id, options) => drafts.push([id, options.model]),
     notify: message => notices.push(message),
@@ -93,8 +90,9 @@ test('connection assignment offers only models from the chosen account and reuse
       return [selection, modelId];
     } }
   });
-  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-  vm.runInContext(app.slice(app.indexOf('function modelCostLabel('), app.indexOf('function modelOptions(')), context);
+  const modelSelection = await readFile(new URL('../public/model-selection.js', import.meta.url), 'utf8');
+  vm.runInContext(modelSelection, context);
+  Object.assign(context, { availableModels: () => models, modelAllowedByPreference: model => !model.blocked, providerConnectionLabel: account => account.name });
   vm.runInContext(source.slice(start, end), context);
   await context.assignConnectionModel('business');
   selection = profiles[1].id;
@@ -109,6 +107,36 @@ test('connection assignment offers only models from the chosen account and reuse
   assert.match(notices[0], /agent or model has changed/);
 });
 
+test('a fallback plan label uses the authenticated account route and renders its saved response', async () => {
+  const source = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function saveChatGPTPlanLabel(');
+  const end = source.indexOf('const providerActionsPending', start);
+  const provider = { id: 'chatgpt-account', modelIds: ['reported-model'] };
+  const select = { dataset: { chatgptPlanLabel: provider.id }, value: 'go', disabled: false };
+  const event = { target: { closest: () => select } };
+  let renders = 0;
+  const context = vm.createContext({
+    state: { data: { providers: [provider] } },
+    api: async (url, options) => {
+      assert.equal(url, '/api/providers/chatgpt-account/plan');
+      assert.equal(options.method, 'PATCH');
+      assert.deepEqual(JSON.parse(options.body), { plan: select.value });
+      assert.equal(select.disabled, true);
+      return { provider: { ...provider, chatGPTPlanLabel: select.value } };
+    },
+    renderAll: () => renders++, notify: message => assert.fail(message)
+  });
+  vm.runInContext(source.slice(start, end), context);
+  await context.saveChatGPTPlanLabel(event);
+  assert.equal(provider.chatGPTPlanLabel, 'go');
+  select.value = '';
+  await context.saveChatGPTPlanLabel(event);
+  assert.equal(provider.chatGPTPlanLabel, '');
+  assert.deepEqual(provider.modelIds, ['reported-model']);
+  assert.equal(select.disabled, false);
+  assert.equal(renders, 2);
+});
+
 test('a saved account check updates its card and catalog without reloading and ignores a replaced account', async () => {
   const source = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
   const start = source.indexOf('async function refreshSavedProvider(');
@@ -118,13 +146,14 @@ test('a saved account check updates its card and catalog without reloading and i
   const state = { data: { providers: [original] } };
   const provider = { ...original, lastError: 'Account check failed', lastCheckedAt: '2026-12-04T12:00:00.000Z' };
   const failedCheck = Object.assign(new Error('Account check failed'), { body: { provider } });
-  let rendered = 0, catalogRenders = 0;
+  let rendered = 0, catalogRenders = 0, rosterRenders = 0;
   const context = vm.createContext({ state, api: async () => { throw failedCheck; }, refresh: () => assert.fail('Saved account responses update the current view'),
-    renderProviders: () => rendered++, renderAll: () => catalogRenders++, notify: () => {} });
+    renderProviders: () => rendered++, renderAgents: () => rosterRenders++, renderAll: () => catalogRenders++, notify: () => {} });
   vm.runInContext(source.slice(start, end), context);
   await assert.rejects(context.refreshSavedProvider('account'), /Account check failed/);
   assert.deepEqual(original, provider);
   assert.equal(rendered, 1);
+  assert.equal(rosterRenders, 1);
   context.api = async () => ({ provider: { ...original, lastError: '', modelIds: [] }, message: 'No models' });
   await context.refreshSavedProvider('account');
   assert.deepEqual(original.modelIds, []);
@@ -155,4 +184,12 @@ test('production renderer shows the requested pending value and keeps every mode
   assert.equal($('#defaultModelSelect').innerHTML, 'selected:old');
   assert.match($('#modelCatalog').innerHTML, /data-model="paid" disabled/);
   assert.doesNotMatch($('#agentModelList').innerHTML, /disabled/);
+  $('#modelCatalogFilter').value = 'opencode-free';
+  const openCodeModels = [{ id: 'console-free', free: true, provider: 'opencode', harnessId: 'opencode' },
+    { id: 'console-paid', free: false, provider: 'opencode', harnessId: 'opencode' },
+    { id: 'another-free-provider', free: true, provider: 'other', harnessId: 'opencode' }];
+  window.HexiGridViewRenderers.renderModels({ ...options, selectionPending: null, availableModels: () => openCodeModels });
+  assert.equal($('#modelCatalogCount').textContent, '(1)');
+  assert.match($('#modelCatalog').innerHTML, /data-model="console-free"/);
+  assert.doesNotMatch($('#modelCatalog').innerHTML, /console-paid|another-free-provider/);
 });

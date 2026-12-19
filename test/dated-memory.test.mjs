@@ -17,6 +17,9 @@ test('encrypted dated memory sync advances the exact history and preserves diver
   try {
     const store = new DatedMemoryStore({ root });
     const id = 'memory-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const initial = { hasLogs: false };
+    assert.deepEqual(await store.readSyncHistory(lineageId, initial), []);
+    assert.equal(initial.hasLogs, false);
     await store.append({ lineageId, id, agentId: 'agent-qa', text: 'The telescope uses a brass ring.', createdAt: '2026-11-01T00:00:00.000Z' });
     const before = await store.readSyncHistory(lineageId);
     const { files } = await collectPortableFiles({ 'dated-memory': root });
@@ -49,6 +52,9 @@ test('encrypted dated memory sync advances the exact history and preserves diver
     assert.deepEqual(await store.readSyncHistory(lineageId), after);
     await assert.rejects(store.applySyncHistory({ ...importHistory, history: other, assertAuthorized: () => {} }), { status: 409 });
     assert.equal(await store.hardDelete({ lineageId, id }), true);
+    const erased = { hasLogs: false };
+    assert.deepEqual(await store.readSyncHistory(lineageId, erased), []);
+    assert.equal(erased.hasLogs, true);
     await assert.rejects(store.applySyncHistory({ ...importHistory, assertAuthorized: () => {} }), { status: 409 });
     assert.equal(await store.getById({ lineageId, id }), null);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -193,9 +199,9 @@ test('dated memory audit links detect altered and missing mutations across dates
   const secondId = 'memory-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const file = (date) => path.join(root, lineageId, `${date}.json`);
   try {
-    await store.append({ id: firstId, lineageId, agentId: 'agent-serenity',
+    await store.append({ id: firstId, lineageId, agentId: 'agent-aster',
       createdAt: '2026-09-21T10:00:00.000Z', text: 'First exact fact.' });
-    await store.append({ id: secondId, lineageId, agentId: 'agent-serenity',
+    await store.append({ id: secondId, lineageId, agentId: 'agent-aster',
       createdAt: '2026-09-20T10:00:00.000Z', text: 'Late approval of an earlier fact.' });
     await store.appendRevision({ lineageId, id: firstId, expectedRevision: 0,
       createdAt: '2026-09-22T10:00:00.000Z', by: 'owner:qa', why: 'Corrected',
@@ -230,7 +236,7 @@ test('dated memory append is canonical, idempotent, and preserves exact source t
   const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-memory-'));
   const store = new DatedMemoryStore({ root });
   const input = {
-    id: 'memory-22222222-2222-4222-8222-222222222222', lineageId, agentId: 'agent-serenity',
+    id: 'memory-22222222-2222-4222-8222-222222222222', lineageId, agentId: 'agent-aster',
     createdAt: '2026-09-21T10:00:00.000Z', text: 'Exact memory text\nwith a second line.', metadata: { importance: 5, tags: ['bridge', 'continuity'] }
   };
   try {
@@ -253,7 +259,7 @@ test('dated memory append is canonical, idempotent, and preserves exact source t
 test('dated memory rejects secrets, unsafe identities, mismatched dates, and conflicting IDs without echoing values', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-memory-'));
   const store = new DatedMemoryStore({ root });
-  const base = { id: 'memory-33333333-3333-4333-8333-333333333333', lineageId, agentId: 'agent-serenity', createdAt: '2026-09-21T10:00:00.000Z', text: 'Safe memory.' };
+  const base = { id: 'memory-33333333-3333-4333-8333-333333333333', lineageId, agentId: 'agent-aster', createdAt: '2026-09-21T10:00:00.000Z', text: 'Safe memory.' };
   try {
     await assert.rejects(store.append({ ...base, text: ['api_key', 'sk', 'private-value-not-for-output'].join('=') }), (error) => {
       assert.equal(error.code, 'CONTINUITY_SECRET');
@@ -278,7 +284,7 @@ test('dated memory refuses symlinked lineage storage', async (t) => {
       try { await symlink(outside, path.join(root, lineageId), 'junction'); }
       catch (error) { t.skip(`Junction creation unavailable: ${error.code || error.message}`); return; }
       const store = new DatedMemoryStore({ root });
-      await assert.rejects(store.append({ lineageId, agentId: 'agent-serenity', createdAt: '2026-09-21T10:00:00.000Z', text: 'Safe memory.' }), /symbolic links/);
+      await assert.rejects(store.append({ lineageId, agentId: 'agent-aster', createdAt: '2026-09-21T10:00:00.000Z', text: 'Safe memory.' }), /symbolic links/);
     } finally {
       await rm(root, { recursive: true, force: true });
       await rm(outside, { recursive: true, force: true });

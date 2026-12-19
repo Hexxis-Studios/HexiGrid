@@ -1,4 +1,4 @@
-import { createOAuthSessions } from './chatgpt-plan.mjs';
+import { createOAuthSessions } from './oauth-sessions.mjs';
 import { createDeviceSignIn } from './device-oauth.mjs';
 import { providerReasoningMetadata } from './provider-reasoning.mjs';
 
@@ -37,8 +37,8 @@ function sessionFrom(tokens, previous = {}) {
 }
 
 export function createGrokSessions({ read, write, remove, fetcher = fetch }) {
-  return createOAuthSessions({ read, write, remove, label: 'Grok', refresh: async session => {
-    if (session.expiresAt > Date.now() + 60_000) return session;
+  return createOAuthSessions({ read, write, remove, label: 'Grok', refresh: async (session, { force = false } = {}) => {
+    if (!force && session.expiresAt > Date.now() + 60_000) return session;
     const response = await request(fetcher, `${issuer}/token`, { fields: { grant_type: 'refresh_token', refresh_token: session.refreshToken } });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 400 ? 'Reconnect this Grok account.' : `Grok returned HTTP ${response.status} while renewing its session.`);
     return sessionFrom(await response.json(), session);

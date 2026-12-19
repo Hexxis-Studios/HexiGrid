@@ -4,7 +4,21 @@ let localReleaseBusy = false;
 function renderLocalReleaseRecovery() {
   const root = document.querySelector('#localReleaseRecovery');
   if (!root) return;
-  if (isStandaloneBrowser()) { root.hidden = true; return; }
+  if (isStandaloneBrowser()) {
+    const version = window.HexiGridAppVersion;
+    const shortcut = document.querySelector('[data-settings-section="localReleaseRecovery"]');
+    if (shortcut) shortcut.hidden = !version;
+    root.hidden = !version;
+    if (version && !root.querySelector('#localReleaseHeading')) {
+      const heading = document.createElement('h3');
+      heading.id = 'localReleaseHeading';
+      heading.textContent = 'Installed version';
+      const label = document.createElement('p');
+      label.textContent = 'HexiGrid ' + version;
+      root.replaceChildren(heading, label);
+    }
+    return;
+  }
   root.hidden = false;
   const previousChoice = root.querySelector('#localReleaseChoice')?.value || '';
   const draftId = root.querySelector('#localReleaseId')?.value || '';

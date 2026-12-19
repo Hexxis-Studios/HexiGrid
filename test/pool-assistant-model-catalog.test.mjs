@@ -60,7 +60,7 @@ test('model refresh and modelPolicy match existing owner routes and preserve pro
   assert.equal(settings.method, 'PATCH');
   assert.equal(settings.path, '/api/settings');
   assert.ok(settings.fields.includes('modelPolicy'));
-  assert.deepEqual(settings.modelPolicy.values, ['free-only', 'all-models']);
+  assert.deepEqual(settings.modelPolicy.values, ['free-only', 'free-and-plans', 'all-models']);
   assert.equal(settings.maxBodyBytes, 2 * 1024 * 1024);
   assert.equal(settings.response, '{settings}');
   assert.ok(actions.createProvider);
@@ -73,9 +73,9 @@ test('model refresh and modelPolicy match existing owner routes and preserve pro
   assert.match(refreshHandler, /models: modelCatalog, selected: state\.settings\.model, policy: state\.settings\.modelPolicy, error: modelCatalogError/);
 
   const settingsHandler = sourceSection('if (pathname === "/api/settings" && method === "PATCH") {', 'if (pathname === "/api/assistant" && method === "POST") {');
-  assert.match(settingsHandler, /\['free-only', 'all-models'\]\.includes\(body\.modelPolicy\)/);
+  assert.match(settingsHandler, /\['free-only', 'free-and-plans', 'all-models'\]\.includes\(body\.modelPolicy\)/);
   assert.match(settingsHandler, /return json\(res, 200, \{ settings: publicSettings\(\) \}\)/);
-  const allowedModel = sourceSection('function allowedModel(modelId) {', 'function isSafeMemoryLearningModelId(value) {');
+  const allowedModel = sourceSection('function allowedModel(modelId, policy = state.settings.modelPolicy) {', 'function isSafeMemoryLearningModelId(value) {');
   assert.match(allowedModel, /provider\.enabled/);
-  assert.match(allowedModel, /modelPolicy === "free-only" && !model\.free/);
+  assert.match(allowedModel, /HexiGridModelCostPolicy\.modelAllowed\(policy, model\)/);
 });

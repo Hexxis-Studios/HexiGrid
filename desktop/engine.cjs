@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const net = require('node:net');
+const { randomUUID } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { pathToFileURL } = require('node:url');
@@ -56,14 +57,31 @@ async function verifiedExisting(port, referenceRoot = path.resolve(__dirname, '.
   } catch { return null; }
 }
 
-async function startEngine({ root, node, dataDir, browserElectron, googleDesktopClientId, port = 4318, reuse = true, attachOnly = false, onFailure = () => {} }) {
+async function startEngine({ root, node, dataDir, browserElectron, googleDesktopClientId, googleNativeClientValue,
+  port = 4318, rememberPort = false, reuse = true, attachOnly = false, onFailure = () => {} }) {
   // Attach only to a verified local engine. Never stop or copy an existing workspace.
   if (reuse || attachOnly) {
     const existing = await verifiedExisting(port, root);
     if (existing) return { origin: `http://127.0.0.1:${port}`, attached: true, stop: async () => {} };
   }
   if (attachOnly) throw new Error('The existing HexiGrid server could not be verified.');
-  if (!port || !(await canBindPort(port))) port = await freePort();
+  const portFile = path.join(dataDir, 'desktop-engine-port');
+  let remembered = 0;
+  let saved = null;
+  if (rememberPort) {
+    saved = await fs.readFile(portFile, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (saved && /^\d{1,5}$/.test(saved.trim())) {
+      const parsed = Number(saved.trim());
+      if (parsed >= 1024 && parsed <= 65535) remembered = parsed;
+    }
+  }
+  if (remembered) {
+    if (!(await canBindPort(remembered))) throw Object.assign(new Error('HexiGrid’s saved local port is in use. The private link was left unchanged.'), { code: 'SAVED_PORT_BUSY', port: remembered });
+    port = remembered;
+  } else if (!port || !(await canBindPort(port))) port = await freePort();
   const relayPort = await freePort();
   await fs.mkdir(dataDir, { recursive: true });
   const { runtimeSourceDigest } = await import(pathToFileURL(path.join(root, 'lib/runtime-source.mjs')).href);
@@ -74,10 +92,16 @@ async function startEngine({ root, node, dataDir, browserElectron, googleDesktop
     HEXIGRID_AGENT_LINK_WORKSPACE_ROOT: path.join(dataDir, 'workspace'),
     PATH: `${path.dirname(node)}${path.delimiter}${process.env.PATH || ''}` };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH', 'HEXIGRID_AGENT_RELAY_PUBLIC_ORIGIN', 'HEXIGRID_RELEASE_MANAGER_ROOT']) delete env[key];
+  env.HEXIGRID_MANAGED_DESKTOP = rememberPort ? '1' : '0';
+  // A managed Linux engine should also stop if its Electron parent crashes.
+  const parentIPC = rememberPort && process.platform === 'linux';
+  env.HEXIGRID_DESKTOP_PARENT_IPC = parentIPC ? '1' : '0';
   if (browserElectron) env.HEXIGRID_BROWSER_ELECTRON = browserElectron;
   if (googleDesktopClientId) env.HEXIGRID_GOOGLE_DESKTOP_CLIENT_ID = googleDesktopClientId;
+  if (googleNativeClientValue) env.HEXIGRID_GOOGLE_DESKTOP_CLIENT_SECRET = googleNativeClientValue;
   const launch = async () => {
-    child = spawn(node, [path.join(root, 'server.mjs')], { cwd: root, env, windowsHide: true, stdio: 'ignore' });
+    child = spawn(node, [path.join(root, 'server.mjs')], { cwd: root, env, windowsHide: true,
+      stdio: parentIPC ? ['ignore', 'ignore', 'ignore', 'ipc'] : 'ignore' });
     child.once('error', () => onFailure('The local engine could not start. Reopen HexiGrid to retry.'));
     child.once('exit', () => {
       if (!stopping && failures++ < 3) restartTimer = setTimeout(() => launch().catch(() => onFailure('The local engine could not restart. Reopen HexiGrid to retry.')), 1500);
@@ -92,8 +116,22 @@ async function startEngine({ root, node, dataDir, browserElectron, googleDesktop
     }
     throw new Error('HexiGrid could not start its local workspace. The port may be in use; no other application was stopped.');
   };
-  try { await launch(); }
-  catch (error) { stopping = true; clearTimeout(restartTimer); child?.kill(); throw error; }
+  try {
+    await launch();
+    if (rememberPort && !remembered) {
+      // Publish only after a verified start. A power loss must not leave an empty port file.
+      const pending = portFile + '.' + randomUUID() + '.tmp';
+      try {
+        await fs.writeFile(pending, String(port), { flag: 'wx', flush: true });
+        if (saved === null) await fs.link(pending, portFile);
+        else {
+          if (await fs.readFile(portFile, 'utf8') !== saved) throw new Error('The saved port changed during startup.');
+          await fs.rename(pending, portFile);
+        }
+      } finally { await fs.unlink(pending).catch(() => {}); }
+    }
+  }
+  catch (error) { stopping = true; clearTimeout(restartTimer); await stopOwnedChild(child); throw error; }
   return {
     origin: `http://127.0.0.1:${port}`, attached: false,
     async stop() {

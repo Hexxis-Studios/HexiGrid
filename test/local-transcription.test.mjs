@@ -17,7 +17,7 @@ test('local transcription converts private microphone chunks and emits sequenced
     calls.push({ command, args });
     if (command.endsWith('whoami.exe')) return { stdout: '"Test User","S-1-5-21-1234"', stderr: '' };
     if (command.endsWith('vad.exe')) return { stdout: 'Detected 1 speech segments:\n', stderr: '' };
-    if (command.endsWith('whisper.exe')) await fs.writeFile(`${args[args.indexOf('-of') + 1]}.txt`, '  Serenity   Rose  ');
+    if (command.endsWith('whisper.exe')) await fs.writeFile(`${args[args.indexOf('-of') + 1]}.txt`, '  Aster   Rose  ');
     return { stdout: '', stderr: '' };
   };
   const transcriber = new LocalTranscriber({ root, runner, whisperPath: path.join(root, 'whisper.exe'), ffmpegPath: path.join(root, 'ffmpeg.exe'), vadPath: path.join(root, 'vad.exe'), vadModelProvider: async () => path.join(root, 'vad-model.bin'), finalDelayMs: 20 });
@@ -31,7 +31,7 @@ test('local transcription converts private microphone chunks and emits sequenced
   }
   assert.equal(events.some((event) => event.type === 'speech.transcript.partial'), true);
   assert.equal(events.some((event) => event.type === 'speech.transcript.final'), true);
-  assert.equal(events.at(-1).text, 'Serenity Rose');
+  assert.equal(events.at(-1).text, 'Aster Rose');
   assert.equal(calls.some((call) => call.command.endsWith('ffmpeg.exe')), true);
   assert.equal(calls.some((call) => call.command.endsWith('whisper.exe')), true);
   assert.equal(calls.some(call => call.command.endsWith('whisper.exe') && call.args.includes('--vad')), false, 'speech admission must not trim words out of the decoded utterance');
@@ -49,14 +49,14 @@ test('local transcription is disabled by default and settings are connection-sco
 
 test('an accepted call uses available local transcription without persisting a settings change', async () => {
   const transcriber = new LocalTranscriber({ finalDelayMs: 15 });
-  transcriber.transcribe = async () => 'Can you hear me, Serenity?';
+  transcriber.transcribe = async () => 'Can you hear me, Aster?';
   const connection = { id: 'call-link', transcription: { enabled: false, memoryOnly: false, model: 'tiny', language: 'en' } };
   const events = [];
   transcriber.enqueue(connection, { sequence: 1, mimeType: 'audio/webm', data: 'eA==', speechActive: true }, event => events.push(event), { activeCall: true });
   transcriber.enqueue(connection, { sequence: 2, mimeType: 'audio/webm', data: 'eA==', speechActive: false }, event => events.push(event), { activeCall: true });
   const deadline = Date.now() + 1_000;
   while (!events.some(event => event.type === 'speech.transcript.final') && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(events.find(event => event.type === 'speech.transcript.final')?.text, 'Can you hear me, Serenity?');
+  assert.equal(events.find(event => event.type === 'speech.transcript.final')?.text, 'Can you hear me, Aster?');
   assert.equal(events.at(-1).metadata.source, 'owner-microphone');
   assert.equal(connection.transcription.enabled, false);
   assert.equal(connection.transcription.memoryOnly, false);

@@ -3,6 +3,45 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
+test('library Play starts a new selection and resumes the current one without rebuilding it', async () => {
+  const source = await readFile(new URL('../public/host-media.js', import.meta.url), 'utf8');
+  const start = source.indexOf("  library.addEventListener('click'");
+  const end = source.indexOf("  for (const id of ['hostMediaFilter'", start);
+  let click;
+  const calls = [];
+  const context = vm.createContext({
+    library: { addEventListener: (_, handler) => { click = handler; } },
+    activeItem: { id: 'a' }, activeMedia: { paused: true, isConnected: true },
+    startPlayback: async media => calls.push(media),
+    playItem: async (id, options) => calls.push([id, options.autoplay])
+  });
+  vm.runInContext(source.slice(start, end), context);
+  const select = mediaId => click({ target: { closest: () => ({ dataset: { mediaId, mediaAction: 'play' } }) } });
+  await select('a');
+  context.activeMedia.paused = false;
+  await select('a');
+  await select('b');
+  assert.deepEqual(calls, [context.activeMedia, ['b', true]]);
+});
+
+test('a superseded selection cannot start after the audio context resumes', async () => {
+  const source = await readFile(new URL('../public/host-media.js', import.meta.url), 'utf8');
+  const start = source.indexOf('  async function startPlayback(');
+  const end = source.indexOf('  function createPlaybackControls(', start);
+  let resume;
+  let plays = 0;
+  const context = vm.createContext({
+    activeMedia: { play: () => { plays++; } },
+    activeEngine: { resume: () => new Promise(resolve => { resume = resolve; }) }
+  });
+  vm.runInContext(source.slice(start, end), context);
+  const pending = context.startPlayback(context.activeMedia);
+  context.activeMedia = null;
+  resume();
+  await pending;
+  assert.equal(plays, 0);
+});
+
 test('a media library read failure preserves the selected player and reports the error', async () => {
   const source = await readFile(new URL('../public/host-media.js', import.meta.url), 'utf8');
   const start = source.indexOf('  async function refresh() {');

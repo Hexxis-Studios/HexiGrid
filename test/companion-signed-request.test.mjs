@@ -72,7 +72,7 @@ function fixture(input = '', response = { ok: true, status: 200, body: { safe: t
         async close() { f.closed++; }
       } };
     } });
-  vm.runInContext(source.slice(source.indexOf('async function command(flags'), source.indexOf('async function desktopFrame(flags)')), context);
+  vm.runInContext(source.slice(source.indexOf('async function command(flags'), source.indexOf('export async function downloadRoomAttachment(')) + source.slice(source.indexOf('async function signedRequest(flags)'), source.indexOf('async function dotInbox(flags)')), context);
   f.run = flags => context.signedRequest({ connection: 'link-synthetic-request', ...flags });
   f.process = fakeProcess;
   return f;

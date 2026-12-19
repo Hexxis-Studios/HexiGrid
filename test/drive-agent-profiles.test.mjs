@@ -108,6 +108,15 @@ test('incremental workspace records use an encrypted resumable Drive upload', as
   await assert.rejects(wrongHost.uploadWorkspaceRecords(envelope), /invalid workspace upload location/);
 });
 
+test('Drive accepts the v23 encrypted workspace revision used for paired-link sync', async () => {
+  const envelope = { format: 'hexigrid-browser-vault', purpose: 'google-workspace-records-v23',
+    iterations: 250_000, ciphertext: 'fixture-encrypted-agent-link-records' };
+  const store = createDriveAgentProfileStore(async (_address, options) => options.method === 'POST'
+    ? new Response(null, { headers: { Location: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=fixture-v23' } })
+    : Response.json({ id: 'fixture-v23-record-file' }));
+  assert.equal(await store.uploadWorkspaceRecords(envelope), 'fixture-v23-record-file');
+});
+
 test('two Google workspaces converge after offline edits and an ambiguous Drive upload', async () => {
   const sandbox = { window: {}, crypto: globalThis.crypto, TextEncoder, TextDecoder, Uint8Array, atob, btoa };
   vm.runInNewContext(await readFile(new URL('../public/browser-crypto.js', import.meta.url), 'utf8'), sandbox);

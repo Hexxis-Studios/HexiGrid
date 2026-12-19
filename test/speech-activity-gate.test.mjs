@@ -62,9 +62,9 @@ test('installed speech detector drops silence, hiss and hum, but retains spoken 
   for (const [name, bytes] of [['silence', wav(() => 0)], ['hiss', noise], ['hum', wav(i => Math.sin(i * 2 * Math.PI * 60 / 16000) * 0.1)]]) {
     assert.equal(await transcriber.transcribe([{ mimeType: 'audio/wav', data: bytes.toString('base64') }], { model: 'tiny', language: 'en' }), '', name);
   }
-  const speech = await synthesizeLocalSpeech('Hello Serenity. Can you hear me?');
+  const speech = await synthesizeLocalSpeech('Hello Aster. Can you hear me?');
   const text = await transcriber.transcribe([{ mimeType: 'audio/wav', data: speech.bytes.toString('base64') }], { model: 'tiny', language: 'en' });
-  assert.match(text.toLowerCase(), /hello|serenity|hear/);
+  assert.match(text.toLowerCase(), /hello|aster|hear/);
   assert.deepEqual(await fs.readdir(path.join(root, 'call-temp')), []);
   t.diagnostic('Synthetic audio only: no live capture, speaker playback, provider call or agent wake.');
 });

@@ -14,6 +14,16 @@
       this.bassAverage = 0;
       this.intervals = [];
       this.beatFlash = 0;
+      this.tick = time => this.draw(time);
+      this.inView = typeof IntersectionObserver !== 'function';
+      if (!this.inView) {
+        this.visibilityObserver = new IntersectionObserver(entries => {
+          this.inView = entries[entries.length - 1].isIntersecting;
+          this.syncFrame();
+        });
+        // Keep the live meters updating while any of the spectrum panel is visible.
+        this.visibilityObserver.observe(canvas.closest('.media-visualizer-wrap') || canvas);
+      }
       this.resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => this.resize()) : null;
       this.resizeObserver?.observe(canvas);
       this.onResize = () => this.resize();
@@ -22,9 +32,10 @@
     }
 
     resize() {
-      if (!this.canvas?.isConnected) return;
       const bounds = this.canvas.getBoundingClientRect();
-      if (!bounds.width || !bounds.height) return;
+      this.sized = bounds.width > 0 && bounds.height > 0;
+      this.syncFrame();
+      if (!this.sized) return;
       const scale = Math.min(2, window.devicePixelRatio || 1);
       const width = Math.max(1, Math.round(bounds.width * scale));
       const height = Math.max(1, Math.round(bounds.height * scale));
@@ -33,23 +44,47 @@
 
     start(engine) {
       this.engine = engine;
-      if (!this.frame) this.frame = requestAnimationFrame(time => this.draw(time));
+      this.syncFrame();
+    }
+
+    syncFrame() {
+      if (this.engine && this.sized && this.inView && !document.hidden && this.canvas.isConnected) {
+        if (!this.frame) this.frame = requestAnimationFrame(this.tick);
+      } else {
+        if (this.frame) cancelAnimationFrame(this.frame);
+        this.frame = 0;
+        this.lastFrameTime = 0;
+      }
+    }
+
+    colors() {
+      const root = document.documentElement;
+      const theme = root.dataset.theme;
+      if (!this.palette || this.palette.theme !== theme) {
+        const style = getComputedStyle(root);
+        this.palette = {
+          theme,
+          mint: style.getPropertyValue('--mint').trim() || '#6ee7c8',
+          violet: style.getPropertyValue('--violet').trim() || '#9c8cff',
+          background: style.getPropertyValue('--surface').trim() || '#11151d'
+        };
+      }
+      return this.palette;
     }
 
     setMode(mode) { if (['bars', 'wave', 'radial'].includes(mode)) this.mode = mode; }
 
     stop() {
-      if (this.frame) cancelAnimationFrame(this.frame);
-      this.frame = 0;
       this.engine = null;
+      this.syncFrame();
       if (this.context && this.canvas) {
-        const background = getComputedStyle(document.documentElement).getPropertyValue('--surface').trim() || '#11151d';
-        this.context.fillStyle = background; this.context.fillRect(0, 0, this.canvas.width, this.canvas.height);
+        this.context.fillStyle = this.colors().background; this.context.fillRect(0, 0, this.canvas.width, this.canvas.height);
       }
     }
 
     destroy() {
       this.stop(); this.resizeObserver?.disconnect();
+      this.visibilityObserver?.disconnect();
       window.removeEventListener('resize', this.onResize);
       this.context?.clearRect(0, 0, this.canvas.width, this.canvas.height);
     }
@@ -62,20 +97,24 @@
       return sum / Math.max(1, end - start);
     }
 
+    advanceClock(time) {
+      // Preserve fractional time on 75/90/144 Hz displays without catching up after a stall.
+      const interval = 1000 / 60;
+      const elapsed = time - this.lastFrameTime;
+      if (this.lastFrameTime && elapsed < interval - 0.5) return false;
+      this.lastFrameTime = this.lastFrameTime && elapsed < interval * 2 ? this.lastFrameTime + interval : time;
+      return true;
+    }
+
     draw(time = performance.now()) {
       this.frame = 0;
-      if (!this.engine || !this.canvas?.isConnected) return;
-      if (time - this.lastFrameTime < 16.2) { this.frame = requestAnimationFrame(next => this.draw(next)); return; }
-      this.lastFrameTime = time;
+      this.syncFrame();
+      if (!this.frame || !this.advanceClock(time)) return;
       const data = this.engine.sample();
-      if (!data) return;
+      if (!data) { this.stop(); return; }
       const ctx = this.context;
       const width = this.canvas.width; const height = this.canvas.height;
-      if (!width || !height) { this.frame = requestAnimationFrame(() => this.draw()); return; }
-      const style = getComputedStyle(document.documentElement);
-      const mint = style.getPropertyValue('--mint').trim() || '#6ee7c8';
-      const violet = style.getPropertyValue('--violet').trim() || '#9c8cff';
-      const background = style.getPropertyValue('--surface').trim() || '#11151d';
+      const { mint, violet, background } = this.colors();
       const binHz = data.binHz;
       const bands = {
         subBass: this.average(data.frequency, binHz, 20, 60),
@@ -96,8 +135,8 @@
         }
         this.lastOnset = now; this.beatFlash = 1;
       }
-      const bpm = this.intervals.length >= 3 ? Math.round(60000 / (this.intervals.slice().sort((a, b) => a - b)[Math.floor(this.intervals.length / 2)])) : null;
       if (now - this.lastMetrics >= 250 || beat) {
+        const bpm = this.intervals.length >= 3 ? Math.round(60000 / (this.intervals.slice().sort((a, b) => a - b)[Math.floor(this.intervals.length / 2)])) : null;
         this.lastMetrics = now;
         this.onMetrics({ bands, rms: data.rms, bpm, beat });
       }
@@ -111,7 +150,6 @@
       if (this.mode === 'wave') this.drawWave(data.waveform, width, height, mint, violet);
       else if (this.mode === 'radial') this.drawRadial(data.frequency, width, height, mint, violet);
       else this.drawBars(data.frequency, width, height, mint, violet);
-      this.frame = requestAnimationFrame(() => this.draw());
     }
 
     drawBars(frequency, width, height, mint, violet) {

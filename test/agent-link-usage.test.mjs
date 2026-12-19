@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { localUsageSnapshot } from '../lib/usage-report.mjs';
-import { acceptAgentLinkInvite, createAgentLinkInvite, signatureFor } from '../lib/agent-link.mjs';
+import { acceptAgentLinkInvite, createAgentLinkInvite, updateAgentLinkCapabilities, signatureFor } from '../lib/agent-link.mjs';
 import { handleAgentLinkRequest } from '../lib/agent-link-routes.mjs';
 import { agentInterfaceManifest } from '../lib/agent-interface.mjs';
 import { createStateSaveQueue } from '../lib/local-state.mjs';
@@ -35,6 +35,7 @@ async function request({ scoped = false, stopped = false, wrongSession = false, 
   const paired = acceptAgentLinkInvite(state, { inviteId: invitation.invite.id, secret, capabilities: ['messages'] });
   const link = state.agentLinks[0];
   Object.assign(link, { trustLevel: scoped ? 'scoped' : 'owner', status: revoked ? 'revoked' : 'connected', capabilities: grant ? ['owner-filesystem-read'] : [] });
+  updateAgentLinkCapabilities(link, link.capabilities, { activate: true });
   state.settings.desktopBridge = { enabled: true, ownerApproved: true, agentControlActive: !stopped, linkId: wrongSession ? 'another-link' : link.id };
   let result;
   const timestamp = new Date().toISOString(), nonce = crypto.randomUUID();
@@ -70,6 +71,7 @@ async function budgetRequest({ scoped = false, stopped = false, wrongSession = f
   const paired = acceptAgentLinkInvite(state, { inviteId: invitation.invite.id, secret, capabilities: ['messages'] });
   const link = state.agentLinks[0];
   Object.assign(link, { trustLevel: scoped ? 'scoped' : 'owner', status: revoked ? 'revoked' : 'connected', capabilities: grant ? ['owner-process'] : [] });
+  updateAgentLinkCapabilities(link, link.capabilities, { activate: true });
   state.settings.desktopBridge = { enabled: true, ownerApproved: true, agentControlActive: !stopped, linkId: wrongSession ? 'another-link' : link.id, controlLeaseId: 'initial-lease' };
   let result, saves = 0, persisted, currentWorkspace = state;
   const saveState = createStateSaveQueue({ getState: () => currentWorkspace, store: {

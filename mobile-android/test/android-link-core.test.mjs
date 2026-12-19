@@ -36,7 +36,11 @@ async function signature(token, method, pathname, timestamp, nonce, body) {
   return toBase64url(await webcrypto.subtle.sign('HMAC', key, encoder.encode(`${method}\n${pathname}\n${timestamp}\n${nonce}\n${bodyHash}`)));
 }
 
-test('phone owner accepts one encrypted pair, signed heartbeat and revokes that exact Link', async () => {
+test('phone owner accepts one encrypted pair, signed heartbeat and revokes that exact Link', async t => {
+  const originalWindow = globalThis.window;
+  t.after(() => { if (originalWindow === undefined) delete globalThis.window; else globalThis.window = originalWindow; });
+  const { default: { version } } = await import('../../package.json', {with:{type:'json'}});
+  globalThis.window = { HexiGridAppVersion: version };
   const state = { agentLinkInvites: [], agentLinks: [] };
   let saves = 0;
   const host = new AndroidAgentLinkHost({
@@ -50,14 +54,14 @@ test('phone owner accepts one encrypted pair, signed heartbeat and revokes that 
     deviceId: 'device-00000000-0000-4000-8000-000000000001',
     agentId: 'qa-agent',
     ttlMs: 60_000,
-    requestedCapabilities: ['messages']
+    requestedCapabilities: ['messages', 'status']
   });
   const invitation = new URL(invitationUrl);
   const secret = new URLSearchParams(invitation.hash.slice(1)).get('secret');
   const peerId = 'qa-peer-1';
   const pairRequest = {
     method: 'POST', pathname: '/agent-link/v1/pair', headers: { 'content-type': 'application/json' },
-    body: { inviteId: invite.id, secret, clientDeviceId: 'qa-device', identity: { name: 'QA agent', framework: 'test' }, capabilities: ['messages'] }
+    body: { inviteId: invite.id, secret, clientDeviceId: 'qa-device', identity: { name: 'QA agent', framework: 'test' }, capabilities: ['messages', 'status'] }
   };
   const pairEnvelope = await encrypt(state.agentLinkInvites[0].secretHash, pairRequest);
   const [paired, duplicatePair] = await Promise.all([host.processRelayMessage({ peerId, channel: 'companion', payload: {
@@ -68,6 +72,7 @@ test('phone owner accepts one encrypted pair, signed heartbeat and revokes that 
   assert.equal(paired.kind, 'reply');
   const pairResponse = await decrypt(state.agentLinkInvites[0].secretHash, paired.message.payload.envelope);
   assert.equal(pairResponse.status, 201);
+  assert.equal(pairResponse.body.orientation.appVersion, version);
   assert.equal((await decrypt(state.agentLinkInvites[0].secretHash, duplicatePair.message.payload.envelope)).status, 401);
   assert.equal(state.agentLinks.length, 1, 'a simultaneous invitation reuse cannot create another Link');
   assert.deepEqual(pairResponse.body.connection.capabilities, ['messages', 'status']);
@@ -178,6 +183,63 @@ test('phone permission edits are scoped to the exact agent and roll back a faile
   await assert.rejects(host.setPermissions(link.id, change), /storage unavailable/);
   assert.deepEqual(link.capabilities, ['messages', 'status']);
   assert.equal(link.permissionReceipt, undefined);
+});
+
+test('phone replacement swaps only the selected credential after saving and respects current grants', async () => {
+  const original = { id: 'old', agentId: 'saved', clientDeviceId: 'same-device', status: 'connected',
+    capabilities: ['messages', 'status'], events: [], messages: [{ text: 'prior conversation' }] };
+  const other = { id: 'other', agentId: 'another', clientDeviceId: 'other-device', status: 'connected', capabilities: ['messages'] };
+  const state = { agentLinks: [original, other] };
+  const options = { baseUrl: 'https://relay.example.test', deviceId: `device-${crypto.randomUUID()}`, agentId: original.agentId };
+  const replaced = [];
+  let failWrite = true;
+  const host = new AndroidAgentLinkHost({ state, onReplaced: link => replaced.push(link.id), saveState: async next => {
+    if (next.agentLinks.length !== 3) return;
+    assert.equal(original.status, 'connected');
+    assert.deepEqual(next.agentLinks.map(link => link.status), ['revoked', 'connected', 'connected']);
+    if (failWrite) throw new Error('write failed');
+  } });
+  await assert.rejects(host.createInvite(options), { code: 'profile_already_paired' });
+  await assert.rejects(host.createInvite({ ...options, replaceFromLinkId: other.id }), { code: 'connection_changed' });
+  await assert.rejects(host.createInvite({ ...options, repairFromLinkId: original.id }), { code: 'connection_changed' });
+  const create = () => host.createInvite({ ...options, replaceFromLinkId: original.id });
+  const first = await create(), second = await create();
+  const pair = async ({ invite, invitationUrl }, clientDeviceId, authority = host) => {
+    const secret = new URLSearchParams(new URL(invitationUrl).hash.slice(1)).get('secret');
+    const key = await agentLinkDigest(secret);
+    const envelope = await encrypt(key, { method: 'POST', pathname: '/agent-link/v1/pair',
+      body: { inviteId: invite.id, secret, clientDeviceId, capabilities: ['messages', 'status', 'camera-view'] } });
+    const result = await authority.processRelayMessage({ peerId: 'peer', channel: 'companion',
+      payload: { requestId: 'pair', phase: 'pair', inviteId: invite.id, envelope } });
+    return decrypt(key, result.message.payload.envelope);
+  };
+  await host.setPermissions(original.id, { agentId: original.agentId, expectedCapabilities: ['messages', 'status'], capabilities: ['status'] });
+  assert.equal((await pair(first, other.clientDeviceId)).status, 409);
+  assert.equal((await pair(first, original.clientDeviceId)).status, 503);
+  assert.deepEqual(replaced, []);
+  assert.equal(original.status, 'connected');
+  assert.equal(state.agentLinkInvites.some(invite => invite.usedAt || invite.revokedAt), false);
+  failWrite = false;
+  const paired = await pair(first, original.clientDeviceId);
+  assert.equal(paired.status, 201);
+  assert.deepEqual(paired.body.connection.capabilities, ['status']);
+  assert.equal(paired.body.connection.agentId, original.agentId);
+  assert.deepEqual(replaced, [original.id]);
+  assert.equal(original.relayRevocationPending, true);
+  assert.equal(original.messages[0].text, 'prior conversation');
+  assert.equal((await pair(second, original.clientDeviceId)).status, 401);
+  assert.equal(other.status, 'connected');
+
+  const reopened = new AndroidAgentLinkHost({ state });
+  const currentId = paired.body.connection.id;
+  const stale = await reopened.createInvite({ ...options, replaceFromLinkId: currentId });
+  await reopened.revoke(currentId);
+  assert.equal((await pair(stale, original.clientDeviceId, reopened)).status, 409);
+  const repair = await reopened.createInvite({ ...options, repairFromLinkId: currentId });
+  const restored = await pair(repair, original.clientDeviceId, reopened);
+  assert.equal(restored.status, 201);
+  assert.deepEqual(restored.body.connection.capabilities, ['status']);
+  assert.equal(state.agentLinks.find(link => link.id === currentId).status, 'revoked');
 });
 
 test('phone owner rejects invalid relay origins and ignores encrypted traffic after revocation', async () => {

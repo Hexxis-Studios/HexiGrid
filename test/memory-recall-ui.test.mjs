@@ -21,7 +21,7 @@ test('both readers expose escaped conflict details only at the selected recall d
   assert.doesNotMatch(ui.nodes.get('#memoryRecallList').innerHTML, /<script>|<img/);
 });
 
-function reader(request, ask, { rollback = false, android = false, mapTypes = [] } = {}) {
+function reader(request, ask, { rollback = false, android = false, mapTypes = [], roster } = {}) {
   const nodes = new Map();
   for (const id of ['Agent', 'Status', 'List', 'Query', 'Standing', 'Depth', 'Refresh', 'More', 'Profile', 'Store', 'CreateSkill', 'CreateNote']) {
     nodes.set(`#memoryRecall${id}`, { value: id === 'Store' && android ? 'notes' : id === 'Standing' ? 'all' : id === 'Depth' ? '0' : '', textContent: '', innerHTML: '', disabled: false, hidden: true,
@@ -41,7 +41,7 @@ function reader(request, ask, { rollback = false, android = false, mapTypes = []
   const context = { window: android ? { HexiGridAndroidOwnerMemory: {} } : {}, Intl, Date, URLSearchParams, clearTimeout, setTimeout };
   vm.runInNewContext(source, context);
   const api = context.window.HexiGridViewRenderers.createMemoryRecall({ root: { querySelector: (id) => nodes.get(id) }, request,
-    agents: () => [{ id: 'first', name: 'First' }, { id: 'second', name: 'Second' }], openProfile() {}, ask,
+    agents: () => roster || [{ id: 'first', name: 'First' }, { id: 'second', name: 'Second' }], openProfile() {}, ask,
     mapTypes: () => mapTypes, typeLabel: id => mapTypes.find(type => type.id === id)?.label || '' });
   return { nodes, picker, api, context };
 }
@@ -531,6 +531,43 @@ test('history refresh updates current skill after an agent revision instead of d
   assert.match(list.innerHTML, /version 2/);
   assert.match(list.innerHTML, /Agent corrected procedure/);
   assert.doesNotMatch(list.innerHTML, /Old procedure/);
+});
+
+test('skill handoff posts only the four reviewed fields to an unchanged, separate identity', async () => {
+  const writes = [];
+  const roster = ['first', 'second', 'third'].map(id => ({ id, name: id,
+    continuityLineage: { id: 'scope-' + id, activeAgentId: id, activityState: 'active' } }));
+  roster[2].continuityLineage.activityState = 'retired';
+  const skill = { id: 'source', name: 'Private', whenToUse: 'Current project', procedure: 'Private text',
+    successCheck: 'Check the owner file', status: 'active', verification: 'owner-confirmed', revision: 7 };
+  let change = false;
+  const ui = reader(async (url, options) => {
+    if (options) writes.push({ url, body: JSON.parse(options.body) });
+    return { skills: [skill] };
+  }, async ({ fields }) => {
+    assert.equal(fields[0].options.length, 1);
+    assert.equal(fields[0].options[0].value, 'second');
+    assert.equal(fields[1].readonly, true);
+    assert.match(fields[1].value, /Private text/);
+    assert.ok(fields.slice(2).every(field => !field.value));
+    if (change) roster[1].continuityLineage.id = 'replacement';
+    return ['second', fields[1].value, 'Outline', 'Drafting', 'Make a list', 'Check titles'];
+  }, { roster });
+  ui.nodes.get('#memoryRecallStore').value = 'skills';
+  ui.nodes.get('#memoryRecallStanding').value = 'active';
+  await ui.api.refresh();
+  const list = ui.nodes.get('#memoryRecallList');
+  assert.match(list.innerHTML, /Share procedure/);
+  const click = () => list.listeners.click({ target: { closest: selector => selector.includes('data-skill-share')
+    ? { dataset: { skillShare: 'source' } } : null } });
+  await click();
+  assert.deepEqual(writes, [{ url: '/api/agents/first/skills/source/handoff', body: { approved: true, expectedRevision: 7,
+    recipientAgentId: 'second', recipientLineageId: 'scope-second',
+    draft: { name: 'Outline', whenToUse: 'Drafting', procedure: 'Make a list', successCheck: 'Check titles' } } }]);
+  change = true;
+  await click();
+  assert.equal(writes.length, 1);
+  assert.match(ui.nodes.get('#memoryRecallStatus').textContent, /agent changed/);
 });
 
 test('skill edits preserve expected revision and exact reason, while a canceled dialog writes nothing', async () => {

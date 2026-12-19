@@ -22,6 +22,7 @@
   let previousOwnerView = 'overview';
   let selectionRevision = 0;
   const shown = new Map();
+  const standalonePhone = () => window.HexiGridAndroidProviderHttp && window.HexiGridStandalone?.isActive();
 
   function screen(outlet) {
     const canvas = document.createElement('canvas');
@@ -108,6 +109,19 @@
       const run = revision;
       scope = next;
       paused = suspended;
+      if (standalonePhone()) {
+        const inChat = outlet === chatOutlet;
+        const controls = inChat ? 'chatBrowser' : 'ownerBrowser';
+        document.getElementById(controls + 'Minimize').classList.add('hidden');
+        document.getElementById(controls + 'Fullscreen').classList.add('hidden');
+        outlet.innerHTML = `<div class="phone-host-note">
+          <h3>Browse on your PC</h3>
+          <p>Sign in as the workspace owner on your PC, then open Work → HexOS Browser.</p>
+          <button type="button" class="secondary-button">${inChat ? 'Back to chat' : 'Go back'}</button>
+        </div>`;
+        outlet.querySelector('button').addEventListener('click', () => document.getElementById(controls + 'Close').click());
+        return;
+      }
       const endpoint = '/api/embedded-browser/' + encodeURIComponent(next);
       status.textContent = 'Opening HexOS Browser…';
       status.hidden = false;
@@ -238,7 +252,7 @@
     button.focus();
   });
   async function checkPresentation() {
-    if (!currentRoom || typeof state === 'undefined' || state.activeView !== 'room') return;
+    if (standalonePhone() || !currentRoom || typeof state === 'undefined' || state.activeView !== 'room') return;
     const room = currentRoom, revision = selectionRevision;
     try {
       const { presentation } = await api('/api/embedded-browser/' + encodeURIComponent(room));

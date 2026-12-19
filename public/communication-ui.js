@@ -57,15 +57,3 @@ function removeCommunicationExample(index) {
   guide.examples.splice(Number(index), 1);
   renderCommunication(guide);
 }
-
-async function previewCommunication() {
-  const output = $("#communicationPreviewOutput");
-  output.classList.remove("error-message");
-  output.textContent = "Generating a local preview…";
-  try {
-    const input = $("#communicationPreviewInput");
-    if (!input) throw new Error("The preview message box is unavailable. Reload HexiGrid and try again.");
-    const response = await api("/api/communication/preview", { method: "POST", body: JSON.stringify({ message: input.value, guide: collectCommunicationGuide() }) });
-    output.textContent = response.content;
-  } catch (error) { output.textContent = error.message; output.classList.add("error-message"); }
-}

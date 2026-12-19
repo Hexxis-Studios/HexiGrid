@@ -65,7 +65,13 @@ async function makeFixture({ boundary = null, withPrivacyCases = false, propose 
   const corrected = await correctFact(store, { lineageId: sourceLineageId, agentId: source.id,
     factId: current.entry.id, replacement: 'SHARED_CURRENT_FACT: use the verified west greenhouse entrance.' });
 
+  let projectCorrection;
   if (withPrivacyCases) {
+    const projectFact = await appendFact(store, { lineageId: sourceLineageId, agentId: source.id,
+      contextScope: { projectId: scope.projectId }, text: 'A project rule for all greenhouse routes.' });
+    projectCorrection = await correctFact(store, { lineageId: sourceLineageId, agentId: source.id,
+      factId: projectFact.entry.id, replacement: 'Check the open gate for all greenhouse routes.',
+      expectedNextBehavior: 'Verify gate availability for the whole project.' });
     const rejected = await appendFact(store, { lineageId: sourceLineageId, agentId: source.id,
       text: 'REJECTED_PRIVATE_MISTAKE: this route was rejected by the owner.' });
     const rejectedCorrection = await correctFact(store, { lineageId: sourceLineageId, agentId: source.id,
@@ -141,7 +147,7 @@ async function makeFixture({ boundary = null, withPrivacyCases = false, propose 
   const pending = handleAgentLinkRequest(req, {}, ctx);
   return { state, source, target, connectionId: connection.id, get connection() {
       return state.agentLinks.find(item => item.id === connection.id);
-    }, share: granted.share, gate, listCalls, corrected,
+    }, share: granted.share, gate, listCalls, corrected, projectCorrection,
     get response() { return response; }, get policyBlocked() { return policyBlocked; },
     set policyBlocked(value) { policyBlocked = value; }, pending };
 }
@@ -176,7 +182,7 @@ test('real signed shared-memory recall returns scoped mistake warnings and withh
       assert.equal(fixture.response.status, 200, JSON.stringify(fixture.response));
       assert.equal(fixture.listCalls.length, 1);
       assert.deepEqual(fixture.listCalls[0], { lineageId: fixture.source.continuityLineage.id,
-        agentId: fixture.source.id, contextScope: scope, limit: 50, depth: 2 });
+        agentId: fixture.source.id, contextScope: scope, limit: 50, depth: 2, currentOnly: true, includeProjectWide: true });
       const context = fixture.response.body.context;
       assert.ok(context.memories.some(memory => memory.text.includes('SHARED_CURRENT_FACT')));
       assert.doesNotMatch(JSON.stringify(context), /REJECTED_PRIVATE_MISTAKE|REJECTED_CURRENT_FACT|UNRELATED_PRIVATE_MISTAKE|UNRELATED_CURRENT_FACT/);
@@ -185,7 +191,8 @@ test('real signed shared-memory recall returns scoped mistake warnings and withh
       assert.equal(context.mistakeWarnings.format, 'hexigrid-memory-mistake-warnings');
       assert.equal(context.mistakeWarnings.dataOnly, true);
       assert.equal(context.mistakeWarnings.omittedCount, 0);
-      assert.deepEqual(context.mistakeWarnings.warnings.map(warning => warning.id), [fixture.corrected.mistakeId]);
+      assert.deepEqual(context.mistakeWarnings.warnings.map(warning => warning.id).sort(),
+        [fixture.corrected.mistakeId, fixture.projectCorrection.mistakeId].sort());
       assert.equal(context.mistakeWarnings.warnings[0].dataOnly, true);
       assert.equal(JSON.stringify(fixture.response.body).includes(privateEvidence), false);
       assert.equal(JSON.stringify(fixture.response.body).includes('PRIVATE_REJECTED_EVIDENCE'), false);

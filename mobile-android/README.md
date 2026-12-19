@@ -1,44 +1,73 @@
-# HexiGrid for Android — alpha development
+# HexiGrid for Android — alpha playtest
+
+The Android APK requires Android 7.0 or newer. Install it as `app.hexigrid.mobile`. The original **0.2.0** APK (version code **560**) supports local encrypted workspaces only. Builds **561 and later** require the production Google registration and use the same signing certificate to preserve local data on upgrade. The built-in phone tunnel requires a 64-bit ARM device.
 
 This package uses HexiGrid's shared interface with Android-native storage, networking, files, speech, and foreground services. The current phone build includes a standalone local workspace and an Android-hosted signed Agent Link service. The Link relay used in development is still local and undeployed, and Android does not yet provide general phone-control or full desktop feature parity. This remains an alpha-development build; do not distribute it as a finished product.
+
+Muse and iLands exchange messages through signed HexiGrid Link. If you enable Gmail wake notices, the email contains only the room ID, event ID and instructions to fetch the message and reply through signed Link. The email never includes chat text.
+
+## Use the same workspace on a phone and a computer
+
+Use the matching desktop and Android builds. The original public 0.2.0 downloads predate these changes. Install the signed Android update over the existing app to keep your local workspace. Uninstalling can erase local data.
+
+1. On the computer, open **Connections → Accounts and devices**. Check which Google account has encrypted workspace sync enabled. Let it finish syncing. A Google sign-in alone does not authorize Google Drive.
+2. On Android, select **Continue with Google** on the lock screen. Use the same account and approve the separate Drive request for encrypted sync. If you already opened a local workspace, choose **Lock and go to sign-in** under **Accounts and devices**. The phone keeps its local workspace separate. Choose **Open local workspace** to return to it.
+3. For offline use, select **Keep an encrypted copy on this device** before signing in and set a PIN. Otherwise the Google workspace lives here for this session. Reconnect and let changes sync before signing out. Review conflicting edits when prompted.
+4. Check a familiar conversation or project. A phone can also run independently with a local workspace, its own models or supported provider connections. Credentials, live sessions and device permissions stay on their own devices.
+
+### Run something on your computer from Android
+
+You only need this for desktop tools. On the computer, open **Manage Tailscale connection** and enable the private link. Under **Accounts and devices**, choose **Show this PC on my devices** once. On Android, join the same private network and choose **Refresh my computers** in the same panel. Select **Open in browser** and authenticate to that computer. This opens the running desktop workspace. Start the task there and check its run status. The desktop must be reachable when you submit it. An accepted desktop task can continue after the phone disconnects while the host stays running.
+
+**Remove this PC from my devices** withdraws the shortcut. Close the private link separately to stop access. A shortcut does not grant a session or computer-control permission.
 
 ## Build locally
 
 Install Node.js, Android SDK and a compatible JDK. Run `npm ci` in the repository root for the shared build tools, then run `npm ci` and `npm run sync` in this directory. In `android`, run `gradlew assembleDebug` on Windows (or `./gradlew assembleDebug` elsewhere). The debug APK is generated at `android/app/build/outputs/apk/debug/app-debug.apk`. Android's debug signing is for development.
 
-The physical QA phone uses `:app:assembleQaIsolated` and application ID `app.hexigrid.mobile.qa.isolated`. Update that same package with `adb install -r` so the encrypted QA workspace is preserved.
+The physical phone uses the signed `app.hexigrid.mobile` package. Verify its version and signer, then update in place with `adb install -r`. Keep the existing workspace and use a single installed package.
 
-The sync script copies tracked files from the shared `public` directory and selects its standalone runtime. App data uses that runtime's encrypted browser vault; Android automatic backup is disabled. Existing desktop workspaces are separate.
+The build sync script copies shared web assets and selects the standalone runtime. Android automatic backup is disabled. The encrypted local vault and the account workspace remain separate.
 
 ### Prepare a signed release APK
 
-The release application ID is `app.hexigrid.mobile`. After the [phone acceptance gates](../docs/ANDROID-ALPHA-CHECKLIST.md#remaining-phone-gates) pass, run `npm run sync` from this directory. For a Google-enabled release, register the release certificate and add the configuration described below first. Then run the following in `android`, setting the next version code, display version and release certificate's 40-character SHA-1 fingerprint.
+Register the release certificate and add the configuration described below first. Run `node scripts/build-firebase-client.mjs` at the repository root after changes to the sign-in client, then run `npm run sync` from this directory. In `android`, build the update with a higher version code. The release task checks the production registration even without a command-line fingerprint.
 
 ```powershell
-.\gradlew.bat :app:lintRelease :app:assembleRelease '-PhexigridAndroidVersionCode=2' '-PhexigridAndroidVersionName=1.0.1' "-PhexigridGoogleSigningSha1=$releaseCertificateSha1"
+.\gradlew.bat --no-daemon :app:lintRelease :app:assembleRelease '-PhexigridAndroidVersionCode=562' '-PhexigridAndroidVersionName=0.2.0'
 ```
 
-The unsigned APK is under `android/app/build/outputs/apk/release/`. Use Android SDK Build Tools to align it before signing and sign it with the owner’s release keystore. Keep the keystore outside the checkout and enter its password at the signer prompt. Reuse the same signing identity for upgrades and increase the version code. [Android app signing](https://developer.android.com/studio/publish/app-signing) · [Android APK signer](https://developer.android.com/tools/apksigner)
+The signing identity is **HexiGrid Android Release** in the Windows user's personal certificate store. Preserve this certificate and private key for upgrades. Back up the key using the Windows encrypted certificate export workflow before retiring this Windows profile. Never generate a replacement key to retry a build. Use a JDK with the SunMSCAPI provider for signing. The Android Studio JBR used for Gradle here lacks this provider.
 
-From the `mobile-android` directory, run the audit against the signed APK. Set `$signedApk` to its path and `$releaseCertificateSha256` to the 64-character SHA-256 fingerprint of the trusted release certificate, without separators.
+From the `mobile-android` directory, set `$signJava` to the signing JDK's java.exe and `$signedApk` to a new APK path outside the checkout. The empty password arguments select the Windows-managed key. [Android app signing](https://developer.android.com/studio/publish/app-signing) · [Android APK signer](https://developer.android.com/tools/apksigner)
 
 ```powershell
-.\verify-release-apk.ps1 -Apk $signedApk -SignerSha256 $releaseCertificateSha256 -VersionCode 2
+$tools = Join-Path $env:LOCALAPPDATA 'Android/Sdk/build-tools/36.0.0'
+$unsigned = 'android/app/build/outputs/apk/release/app-release-unsigned.apk'
+$releaseCertificateSha256 = '818952798FA5197323EED80A574C5F2D5B6F0D68770674BA0188842E68381446'
+if (Test-Path -LiteralPath $signedApk) { throw 'Choose a new output path.' }
+& "$tools/zipalign.exe" -c -P 16 4 $unsigned
+if ($LASTEXITCODE) { throw 'Unsigned APK alignment check failed.' }
+& $signJava -jar "$tools/lib/apksigner.jar" sign --ks NONE --ks-type Windows-MY --ks-key-alias 'HexiGrid Android Release' --ks-pass pass: --key-pass pass: --v4-signing-enabled false --out $signedApk $unsigned
+if ($LASTEXITCODE) { throw 'Signing failed.' }
+.\verify-release-apk.ps1 -Apk $signedApk -SignerSha256 $releaseCertificateSha256 -VersionCode 561 -VersionName '0.2.0'
 ```
 
 The audit checks package identity, version, signature, launchability, backup policy, ZIP alignment, and required standalone assets. For packaged 64-bit native libraries it also checks each ELF load segment for 16 KiB alignment. Install the Android NDK or pass `-Objdump` with the path to its `llvm-objdump.exe`. [Android page-size checks](https://developer.android.com/guide/practices/page-sizes) Then verify fresh install and an in-place upgrade with an encrypted workspace on a release test device. Observe the launcher icon, splash screen, and restored workspace.
 
 ### Google sign-in in Android builds
 
-The Android build uses Credential Manager for Google identity and requests the Drive app-data scope separately when the user enables sync or uses Drive backup. Register the exact Android application ID and signing certificate SHA-1 with the existing `hexigrid` Firebase project. For the current phone QA install, the package ID is `app.hexigrid.mobile.qa.isolated`. For the release build, use `app.hexigrid.mobile` and the release signing certificate.
+The signed APK audit compares the compiled Firebase resources and actual signing fingerprint with the production registration. It uses Android SDK Command-line Tools (`apkanalyzer`, or pass `-ApkAnalyzer`) to check native plugin registration and methods. It also checks the packaged sign-in controls and compares the account scripts to the prepared source. Verify account selection and separate Drive consent on a Google-enabled device before claiming live sign-in.
 
-Place the project-generated `google-services.json` under `android/app/src/qaIsolated/` for the phone QA install or `android/app/src/release/` for release. Keep the configuration and signing material out of Git. From `android`, check the selected variant with the SHA-1 of the certificate used to sign that package. Use `:app:processReleaseGoogleServices` for release.
+Android uses Credential Manager for Google identity. Signing in to a Google workspace starts encrypted sync with that account's Drive app-data authorization unless sync was turned off. Manual backup is separate. Register `app.hexigrid.mobile` and the release signing certificate SHA-1 with the existing `hexigrid` Firebase project.
+
+Place the project-generated `google-services.json` under `android/app/src/release/`. Keep the configuration and signing material out of Git. From `android`, check the registration before signing.
 
 ```powershell
-.\gradlew.bat :app:processQaIsolatedGoogleServices "-PhexigridGoogleSigningSha1=$signingCertificateSha1"
+.\gradlew.bat :app:processReleaseGoogleServices
 ```
 
-This checks the selected Firebase project, application ID, web OAuth client, and exact signing certificate. A build without Firebase configuration still opens its local passcode workspace. Google Drive remains separately authorized. [Variant-specific Firebase configuration](https://firebase.google.com/docs/android/google-services-plugin-and-file) · [Firebase Android Google sign-in](https://firebase.google.com/docs/auth/android/google-signin) · [Android Drive authorization](https://developer.android.com/identity/authorization)
+This checks the selected Firebase project, application ID, web OAuth client, and exact signing certificate. The production certificate SHA-1 is `2E1F14AABCD947F3F96B68D24F36D145CE51F89F`. Debug and QA builds can omit the Google configuration and fingerprint for local passcode use. Google Drive remains separately authorized. [Variant-specific Firebase configuration](https://firebase.google.com/docs/android/google-services-plugin-and-file) · [Firebase Android Google sign-in](https://firebase.google.com/docs/auth/android/google-signin) · [Android Drive authorization](https://developer.android.com/identity/authorization)
 
 Encrypted backup export opens Android's file picker to choose a destination. Restore opens the native file picker, reads only the one selected JSON document (up to 32 MB), checks that it is a HexiGrid encrypted backup, and then uses the existing passphrase and replace confirmations. Provider keys remain excluded from backups. The picker and restore flow still need on-device acceptance, including interrupted writes and cancellation.
 
@@ -50,11 +79,11 @@ Provider API keys are encrypted using an Android Keystore key, separately from t
 
 Agents assigned a model directly on the phone appear in Calls. Starting a voice call creates a Chat conversation, starts speech recognition, and speaks model replies; the microphone pauses while a reply is generated and spoken. On Android 11 and later, the app starts a microphone and playback foreground service with an ongoing system notification containing Mute and End actions. This is designed to keep direct calls available while another app is in front. If the user declines notification access, Android still lists the active service in its system task manager; the in-app controls remain available. Android 10 and earlier keep calls in the foreground because microphone foreground services are unavailable there. The phonebook was visually inspected at phone and simulated tablet sizes, and its call button, microphone permission prompt and hang-up were checked in the emulator. This Android 16 emulator also verified that the call notification remains visible in the background, Mute updates the control and microphone status, and End removes the service. Live transcription and model conversation while backgrounded, actual spoken input and audible replies still need device acceptance. This does not yet connect external agents through HexiGrid Link.
 
-The Android Memory screen supports private owner notes in the phone's encrypted workspace: add, recall, edit, confirm, retire, inspect revision history, and recover from a failed vault save. Notes retain stable IDs and the shared append-only hash-linked revision format. Recall depth 0 returns current notes, depth 1 includes bounded history, and depth 2 includes evidence excerpts. On 13 November 2026, a synthetic note was saved, shown in current recall, retired, then found as an inactive ID without exposing its text; the check was repeated on the physical TCL T807W after rebuilding and updating the existing QA package in place. Android now initializes note-specific filters when the lazy-loaded Memory screen opens. This Android path does not yet support agent-owned dated fact logs, learned-skill history, cross-agent shared memory, memory checks, restore points, or proposal review; unsupported stores and controls are labeled as computer-host-only. The phone model prompt can use current owner notes while the vault is unlocked.
+The Android Memory screen supports private notes, revision history, dated agent facts and versioned skills. The phone model can use current owner notes while the vault is unlocked. Controls that require a running host are labeled in the app.
 
 ## Status
 
-The debug build installed and displayed the passcode setup screen on an Android phone emulator. The app declares microphone and camera permissions so Android can prompt when capture is requested. Native speech and backup adapters were confirmed to load in the packaged app. Recognition selects on-device processing unless external transcription is explicitly enabled; voice output excludes network-only voices. An Android 16 emulator confirmed the foreground call service, ongoing notification, Mute and End actions, and that the call service remains present after switching to the home screen. The current TCL T807W phone build has a visual navigation pass and a real-device synthetic provider-key vault round trip. A live microphone recognizer/model conversation while backgrounded, spoken input/output, external-agent connections, real model requests, camera capture, full tablet layout, restore, device lifecycle recovery and accessibility have not yet been validated on this APK. Android AccessibilityService-based phone control is not implemented.
+Earlier debug builds passed a phone navigation check, a synthetic Android key vault round trip and a foreground call service check. For current evidence and the remaining live account checks, see [Android alpha handoff](../docs/ANDROID-ALPHA-CHECKLIST.md).
 
 A separate empty Android 16 emulator was used to create a disposable passcode, enter the app, reinstall the updated APK, and unlock the same workspace. The Home screen was visually inspected at phone and simulated tablet sizes; this is not full tablet or real-device acceptance.
 

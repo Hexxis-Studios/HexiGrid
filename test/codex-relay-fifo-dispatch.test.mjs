@@ -25,7 +25,7 @@ test('Codex relay dispatches queued turns FIFO without awaiting earlier completi
   const firstTurn = new Promise((resolve) => { releaseFirst = resolve; });
   let running = false;
   const currentState = { settings: { codexRelay: { enabled: true, linkId: 'link', threadId: 'thread', forwardReplies: true } }, codexRelayPending: pending, agentLinks: [{ id: 'link', status: 'connected', agentId: 'agent', trustLevel: 'owner', identity: { name: 'Agent' } }] };
-  const drain = new Function('state', 'codexRelayRunning', 'shuttingDown', 'codexRelayForLink', 'codexRelayJobAuthorized', 'connectorPolicy', 'codexRelayPrompt', 'codexDesktopEnvironment', 'harnessCommand', 'resolveCodexThreadName', 'runCodexDesktopTurn', 'codexRelayAttempts', 'queueAgentLinkEvent', 'addReceipt', 'saveState', 'addActivity', 'ROOT', 'codexRelayReply', 'codexRelayFailureReason', 'codexRelayRetryTimer', `return (${implementation});`) (
+  const drain = new Function('state', 'codexRelayRunning', 'shuttingDown', 'codexRelayForLink', 'codexRelayJobAuthorized', 'relayJobPolicy', 'codexRelayPrompt', 'codexDesktopEnvironment', 'harnessCommand', 'resolveCodexThreadName', 'runCodexDesktopTurn', 'codexRelayAttempts', 'queueAgentLinkEvent', 'addReceipt', 'saveState', 'addActivity', 'ROOT', 'codexRelayReply', 'codexRelayFailureReason', 'codexRelayRetryTimer', `return (${implementation});`) (
     currentState, running, false,
     relay => relay,
     (job, relay, connection) => Boolean(connection && relay.enabled && relay.linkId === job.linkId && relay.threadId === job.threadId),
@@ -50,7 +50,7 @@ test('Codex relay dispatches queued turns FIFO without awaiting earlier completi
   assert.deepEqual(replies.map((event) => event.metadata.sourceMessageId), ['second', 'first']);
 });
 
-async function harness(run, jobs = [{ id: 'first', linkId: 'link', threadId: 'thread', text: 'first', identity: {} }]) {
+async function harness(run, jobs = [{ id: 'first', linkId: 'link', threadId: 'thread', text: 'first', identity: {} }], relayJobPolicy = () => null) {
   const implementation = extractFunction(await readFile(new URL('../server.mjs', import.meta.url), 'utf8'), 'startCodexRelayDrain');
   const state = { settings: { codexRelay: { enabled: true, linkId: 'link', threadId: 'thread', forwardReplies: true } },
     codexRelayPending: jobs, agentLinks: [{ id: 'link', tokenHash: 'synthetic-hash', status: 'connected', agentId: 'agent', identity: { name: 'Agent' } }] };
@@ -58,9 +58,9 @@ async function harness(run, jobs = [{ id: 'first', linkId: 'link', threadId: 'th
   const replies = [];
   let retries = 0;
   const dependencies = { state, codexRelayRunning: false, shuttingDown: false,
-    codexRelayForLink: value => value,
+    codexRelayForLink: (value, linkId) => ({...value, linkId}),
     codexRelayJobAuthorized: (job, relay, connection) => Boolean(connection && relay.enabled && relay.linkId === job.linkId),
-    connectorPolicy: () => null, codexRelayPrompt: ({ text }) => text,
+    relayJobPolicy, codexRelayPrompt: ({ text }) => text,
     codexDesktopEnvironment: async () => ({}), harnessCommand: () => ({ command: 'codex', prefixArgs: [] }),
     resolveCodexThreadName: async () => ({ threadId: 'thread' }), runCodexDesktopTurn: run,
     codexRelayAttempts: new Map(), queueAgentLinkEvent: (_connection, event) => replies.push(event),
@@ -82,7 +82,7 @@ test('two Link routes dispatch concurrently and return each reply only to its se
   let releaseMuse;
   const museReply = new Promise(resolve => { releaseMuse = resolve; });
   const dependencies = { state, codexRelayRunning: false, shuttingDown: false, codexRelayForLink, codexRelayConfigured, codexApprovedChats,
-    connectorPolicy: () => null, codexRelayPrompt: ({ text }) => text, now: () => new Date().toISOString(),
+    relayJobPolicy: () => null, codexRelayPrompt: ({ text }) => text, now: () => new Date().toISOString(),
     codexDesktopEnvironment: async () => ({}), harnessCommand: () => ({ command: 'codex', prefixArgs: [] }),
     runCodexDesktopTurn: async ({ threadId, prompt, onSubmitted }) => {
       starts.push({ threadId, prompt }); await onSubmitted({ threadId });
@@ -106,6 +106,26 @@ test('two Link routes dispatch concurrently and return each reply only to its se
   assert.equal(api.authorized(job, route, { ...ilander, capabilities: [] }), false);
   assert.equal(api.authorized(job, route, { ...ilander, tokenHash: 'rotated' }), false);
   assert.equal(api.authorized(job, codexRelayForLink(state.settings.codexRelay, muse.id), muse), false);
+});
+
+test('one waiting sender cannot block another or reorder its own queue', async () => {
+  let paused = true;
+  const submitted = [];
+  const h = await harness(async ({ prompt, onSubmitted }) => {
+    submitted.push(prompt);
+    await onSubmitted({threadId:'thread'});
+    return {threadId:'thread',content:'reply'};
+  }, ['one','two','three'].map(id => ({id, linkId:id === 'two' ? 'link2' : 'link', text:id, identity:{}, threadId:'thread'})),
+  link => paused && link.agentId === 'agent' ? {approvalRequired:true} : null);
+  h.state.agentLinks.push({...h.state.agentLinks[0], id:'link2', agentId:'other'});
+  h.drain(); await flush();
+  assert.deepEqual(submitted, ['two']);
+  assert.deepEqual(h.state.codexRelayPending.map(job => job.id), ['one','three']);
+  paused = false;
+  h.drain(); await flush();
+  assert.deepEqual(submitted, ['two','one','three']);
+  assert.equal(h.replies.length, 3);
+  assert.deepEqual(h.state.codexRelayPending, []);
 });
 
 test('failed desktop startup retains durable intent and retry sends once', async () => {

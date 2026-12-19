@@ -96,15 +96,16 @@ test('an arriving refresh cannot replace room state after a new send starts',asy
 
 test('assignment invalidations fetch current tasks and coalesce while a fetch is pending', async () => {
  const source=await readFile(new URL('../public/chat-ui.js',import.meta.url),'utf8');
- const state={data:{rooms:[],tasks:[]}};const handlers={};let release;let calls=0;
+ const state={data:{rooms:[],tasks:[],taskRuns:[{id:'old',status:'completed'}]}};const handlers={};let release;let calls=0;
  const context=vm.createContext({state,isStandaloneBrowser:()=>false,document:{addEventListener(){}},window:{addEventListener(){},dispatchEvent(){}},CustomEvent:class {},setTimeout,clearTimeout,
   EventSource:class {addEventListener(name,handler){handlers[name]=handler;}},
-  api:async route=>{assert.equal(route,'/api/tasks');calls++;if(calls===1)await new Promise(resolve=>release=resolve);return {tasks:[{status:calls===1?'running':'completed'}]};}});
+  api:async route=>{assert.equal(route,'/api/tasks');calls++;if(calls===1)await new Promise(resolve=>release=resolve);const status=calls===1?'running':'completed';return {tasks:[{status}],runs:[{id:'recent',status}]};}});
  vm.runInContext(roomEventCode(source),context);context.renderRooms=()=>{};context.startRoomEvents();
  const running=context.refreshRoomAssignments();
  handlers['room-assignments-changed']();handlers['room-assignments-changed']();
  assert.equal(calls,1);release();await running;
  assert.equal(calls,2);assert.equal(state.data.tasks[0].status,'completed');
+ assert.deepEqual(Array.from(state.data.taskRuns,run=>[run.id,run.status]),[['recent','completed'],['old','completed']]);
 });
 
 test('task updates survive a workspace replacement and retry after a temporary failure', async () => {
@@ -134,6 +135,38 @@ test('a failed task refresh retries while the chat stays visible', async () => {
  assert.equal(state.data.tasks[0].id,'old');assert.equal(timers[0].delay,5000);
  timers[0].fn();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(state.data.tasks[0].id,'new');assert.equal(calls,2);
+});
+
+test('a failed signed room refresh retries even when no more events arrive', async () => {
+ const source=await readFile(new URL('../public/chat-ui.js',import.meta.url),'utf8');
+ const state={data:{rooms:[]}}, events={}, timers=[];
+ let calls=0;
+ const context=vm.createContext({state,isStandaloneBrowser:()=>false,document:{hidden:false,addEventListener(){}},
+  window:{addEventListener(){},dispatchEvent(){}},CustomEvent:class {},renderRooms(){},
+  EventSource:class {addEventListener(name,handler){events[name]=handler;}},
+  clearTimeout(){},setTimeout(fn,delay){timers.push({fn,delay});return timers.length;},
+  api:async()=>{if(++calls===1)throw Error('temporary disconnect');return {rooms:['signed answer']};}});
+ vm.runInContext(roomEventCode(source),context);context.startRoomEvents();
+ events['rooms-changed']();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(timers.length,1); assert.equal(timers[0].delay,5000);
+ timers[0].fn();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(state.data.rooms,['signed answer']);assert.equal(calls,2);
+});
+
+test('Link roster invalidation updates chat creation metadata and the open media library only when changed', async () => {
+ const source=await readFile(new URL('../public/chat-ui.js',import.meta.url),'utf8');
+ const state={activeView:'media',data:{media:[],agents:[],agentLinks:[]}};
+ const media=[{id:'media-msg-linked', messageId:'msg-linked', linkedRecordId:'record'}];
+ let list=0;
+ const context=vm.createContext({state,document:{hidden:false,querySelector:()=>({open:true})},
+  clearTimeout(){},setTimeout(){return 1;},renderAll(){},renderLinkedAgentMedia(){list++;},
+  api:async url=>{assert.equal(url,'/api/agents?includeLinks=1&includeMedia=1');return {agents:[],agentLinks:[],media:structuredClone(media)};}});
+ vm.runInContext(roomEventCode(source),context);
+ await context.refreshAgentProfiles();assert.deepEqual(state.data.media,media);
+ await context.refreshAgentProfiles();assert.equal(list,1);
+ media.length=0;await context.refreshAgentProfiles();assert.equal(list,2);assert.equal(state.data.media.length,0);
 });
 
 test('profile invalidation refreshes registered agents and links while retaining the current conversation', async () => {

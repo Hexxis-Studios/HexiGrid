@@ -25,6 +25,8 @@ public class ProviderHttpPlugin extends Plugin {
     private static final int MAX_RESPONSE = 4 * 1024 * 1024;
     private static final int MAX_AUDIO_RESPONSE = 20 * 1024 * 1024;
     private static final int MAX_VOICE_UPLOAD = 10 * 1024 * 1024 + 4096;
+    // Up to 6 MiB of chat originals expands to 8 MiB of base64, plus the existing JSON allowance.
+    private static final int MAX_CHAT_REQUEST = 8 * 1024 * 1024 + 2_000_000;
     private final ExecutorService executor = Executors.newFixedThreadPool(3);
     private final Semaphore capacity = new Semaphore(6);
     private final Map<String, Request> requests = new ConcurrentHashMap<>();
@@ -61,8 +63,7 @@ public class ProviderHttpPlugin extends Plugin {
         boolean audio = call.getBoolean("audio", false);
         boolean driveRange = call.getBoolean("driveRange", false);
         boolean multipart = call.getBoolean("multipart", false);
-        int maxBodyLength = multipart ? ((MAX_VOICE_UPLOAD + 2) / 3) * 4 : 2_000_000;
-        if (!id.matches("[a-zA-Z0-9-]{1,80}") || body.length() > maxBodyLength) { call.reject("Invalid provider request."); return; }
+        if (!id.matches("[a-zA-Z0-9-]{1,80}")) { call.reject("Invalid provider request."); return; }
         final URL url;
         try {
             url = new URL(address);
@@ -76,6 +77,13 @@ public class ProviderHttpPlugin extends Plugin {
             call.reject("Invalid provider request."); return;
         }
         JSObject headers = call.getObject("headers", new JSObject());
+        boolean chatRequest = !multipart && !audio && !driveRange && method.equals("POST")
+            && "application/json".equalsIgnoreCase(headers.optString("content-type", ""))
+            && (url.getPath().endsWith("/messages") || url.getPath().endsWith("/responses")
+                || url.getPath().endsWith("/chat/completions") || url.getPath().endsWith(":generateContent"));
+        int maxRequestBytes = chatRequest ? MAX_CHAT_REQUEST : 2_000_000;
+        int maxBodyLength = multipart ? ((MAX_VOICE_UPLOAD + 2) / 3) * 4 : maxRequestBytes;
+        if (body.length() > maxBodyLength) { call.reject("Invalid provider request."); return; }
         if (driveRange && (audio || multipart || !body.isEmpty() || !isDriveRange(url, method, headers.optString("Range", "")))) {
             call.reject("Invalid Google Drive byte range."); return;
         }
@@ -86,6 +94,8 @@ public class ProviderHttpPlugin extends Plugin {
         Request request = new Request();
         if (requests.putIfAbsent(id, request) != null) { capacity.release(); call.reject("Duplicate provider request."); return; }
         executor.execute(() -> {
+            String stage = "connecting";
+            int status = -1;
             try {
                 if (request.cancelled.get()) throw new InterruptedException();
                 HttpURLConnection connection = (HttpURLConnection) url.openConnection();
@@ -105,15 +115,20 @@ public class ProviderHttpPlugin extends Plugin {
                 if (request.cancelled.get()) throw new InterruptedException();
                 if (method.equals("POST")) {
                     byte[] bytes = voiceUpload ? android.util.Base64.decode(body, android.util.Base64.NO_WRAP) : body.getBytes(StandardCharsets.UTF_8);
-                    if (bytes.length > (voiceUpload ? MAX_VOICE_UPLOAD : 2_000_000)) throw new IllegalArgumentException();
+                    if (bytes.length > (voiceUpload ? MAX_VOICE_UPLOAD : maxRequestBytes)) throw new IllegalArgumentException();
                     connection.setDoOutput(true); connection.setFixedLengthStreamingMode(bytes.length);
-                    try (java.io.OutputStream output = connection.getOutputStream()) { output.write(bytes); }
+                    try (java.io.OutputStream output = connection.getOutputStream()) {
+                        stage = "sending request";
+                        output.write(bytes);
+                    }
                 }
-                int status = connection.getResponseCode();
+                stage = "waiting for response";
+                status = connection.getResponseCode();
                 if (status >= 300 && status < 400) {
                     call.reject("The provider returned a redirect instead of an API response (HTTP " + status + ").", "PROVIDER_REDIRECT");
                     return;
                 }
+                stage = "reading response";
                 InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 if (stream != null) try (InputStream input = stream) {
@@ -140,6 +155,12 @@ public class ProviderHttpPlugin extends Plugin {
                 call.resolve(result);
             } catch (java.io.IOException error) {
                 if (request.cancelled.get()) call.reject("Provider request cancelled.");
+                else if ("auth.openai.com".equalsIgnoreCase(url.getHost())) {
+                    String action = "/.well-known/jwks.json".equals(url.getPath()) ? "identity verification" : "authorization";
+                    // Exception messages and URLs may contain credentials. Report only the stage and type.
+                    String detail = stage + (status > 0 ? ", HTTP " + status : "") + ", " + error.getClass().getSimpleName();
+                    call.reject("ChatGPT " + action + " was interrupted (" + detail + ").", "PROVIDER_NETWORK_INTERRUPTED");
+                }
                 else call.reject("The provider network connection was interrupted.", "PROVIDER_NETWORK_INTERRUPTED");
             } catch (Exception error) {
                 call.reject(request.cancelled.get() ? "Provider request cancelled." : "The provider connection failed. Check the address and try again.");

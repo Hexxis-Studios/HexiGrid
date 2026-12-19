@@ -1,0 +1,40 @@
+#hostMediaPlayer {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+#hostMediaPlayer [hidden] { display: none; }
+#hostMediaPlayer .media-player-frame,
+#hostMediaPlayer .media-playback-controls { grid-template-columns: minmax(0, 1fr); }
+#hostMediaPlayer .media-audio-tools { grid-column: 1 / -1; }
+#hostMediaPlayer .media-audio-stage:has(.media-visualizer-wrap[hidden]) {
+  grid-template-columns: minmax(0, 120px) minmax(0, 1fr);
+  min-height: 0;
+}
+#hostMediaPlayer .media-visualizer-wrap[hidden] ~ .media-audio-tools { grid-column: auto; }
+#hostMediaPlayer .media-transport { justify-content: center; }
+#hostMediaPlayer .media-transport button { flex: 1 1 72px; max-width: 150px; }
+#hostMediaPlayer .media-play-button { border-color: var(--mint); }
+#hostMediaPlayer .media-volume-row { display: flex; flex-wrap: wrap; }
+#hostMediaPlayer .media-volume { flex: 1 1 96px; }
+#hostMediaPlayer :is(.media-volume, .media-seek) { min-height: 32px; margin: 0; }
+#hostMediaPlayer :is(select, button) { max-width: 100%; }
+#hostMediaPlayer :is(select, input):focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+
+@container (max-width: 470px) {
+  #hostMediaPlayer .media-audio-stage,
+  #hostMediaPlayer .media-audio-stage:has(.media-visualizer-wrap[hidden]),
+  #hostMediaPlayer .media-metadata-editor { grid-template-columns: minmax(0, 1fr); }
+  #hostMediaPlayer .media-audio-stage { justify-items: center; }
+  #hostMediaPlayer .media-artwork { width: min(100%, 110px); }
+  #hostMediaPlayer .media-visualizer-wrap { width: 100%; }
+  #hostMediaPlayer .media-visualizer-canvas { height: 125px; }
+  #hostMediaPlayer .media-audio-tools { justify-content: center; }
+  #hostMediaPlayer .media-control-button { padding-inline: 6px; }
+  #hostMediaPlayer .media-speed-control { flex-basis: 100%; }
+  #hostMediaPlayer .media-speed-control select { flex: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #hostMediaPlayer button, #hostMediaLibrary button { transition: none; }
+}

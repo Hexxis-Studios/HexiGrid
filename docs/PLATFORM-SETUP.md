@@ -1,5 +1,7 @@
 # Set up HexiGrid, step by step
 
+**New here?** [See what you can do together](HexiGrid-Downloads-README.md) or open **Configure → Help → What is HexiGrid?** in the app. If you already have an agent in another app, you can skip the model setup step in the welcome tour. Choose **Continue**, then **Set up an agent**.
+
 HexiGrid connects agents and models you choose. Start with **one connection**.
 You can add more after the first one works.
 
@@ -52,24 +54,54 @@ Use encrypted backup/restore to move data. Do not copy credential files by hand.
 
 | What you already have | Start here |
 | --- | --- |
-| An agent in iLands, Muse or another app | [Connect that existing agent](#connect-an-existing-agent). |
+| An agent in iLands | [Sync an existing Ilander](#sync-an-existing-ilander) to keep using the agent and model in iLands. |
+| An agent in Muse or another compatible app | [Connect the existing agent](#connect-an-existing-agent) to keep using its current service. |
 | A HexiGrid agent you want to use on iLands | [Connect it to iLands](#connect-a-hexigrid-agent-to-ilands). |
+| A ChatGPT account | [Connect ChatGPT directly](#chatgpt-account-sign-in). |
 | Codex, Claude Code or OpenCode installed | [Use a computer tool](#codex-claude-code-and-opencode). |
 | Ollama, LM Studio or another local model app | [Use a local model](#ollama-lm-studio-and-other-local-model-apps). |
-| No account, key or model app | [Try a model in this browser](#a-model-in-this-browser). |
+| No account, key or model app | [Try a model in this browser](#a-model-in-this-browser), if your device supports it. |
 | A cloud API key | [Use a cloud provider](#openai-anthropic-gemini-and-other-cloud-apis). |
 
 Connecting a model creates a way to generate replies inside HexiGrid. Connecting
 an existing agent lets that agent keep running in its own app. These are
 different choices. You do **not** need both for every agent.
 
+## Set up Tailscale on Windows
+
+Tailscale puts approved devices on a private network called a **tailnet**. Use it when a remote agent needs a private Link to this PC. A regular chat with a model connected in HexiGrid can start without Tailscale.
+
+1. In HexiGrid, open **Connections → Tools & destinations → Tailscale**. **Agents → Agent profiles → Connect or create → Sync my Ilander** opens the same page.
+2. If you see **Get Tailscale**, download and run the [official Windows installer](https://tailscale.com/download/windows). Open Tailscale from the Windows notification area by the clock, select **Log in**, and finish sign-in in your browser. If Tailscale already says **Connected**, keep using that account.
+3. Back in HexiGrid, choose **Check Tailscale** if the status has not updated. If you see **Off** and the **Open private Tailnet link** button, select it. **Private HTTPS** means the route is ready. If you came from **Sync my Ilander**, choose **Continue to pairing**.
+4. During pairing, your agent may send a separate Tailscale sign-in link and device name. Open the link with the Tailscale account on your PC, approve that named device if prompted, and reply in the agent’s original chat to continue with the same invitation. Keep both links private.
+
+| What you see | What to do |
+| --- | --- |
+| Tailscale is connected, but HexiGrid reports **Access is denied** | Check that both apps are running under your Windows user. Select **Check Tailscale** once. If it still fails, save the exact error and HexiGrid version for support. |
+| **No Serve configuration** | No existing private route is configured. Select **Open private Tailnet link** when offered. |
+| HexiGrid reports a conflicting Serve configuration | Keep the existing route. Share the exact error with support before changing routing. |
+| The agent never sends a sign-in link | Check whether its device already joined the tailnet. If it cannot join, keep the exact error from its first failed setup step. Leave the route private. |
+
+For help with a failed connection, share the HexiGrid version from **Configure → Settings → Updates**, the platform you selected, the step that failed, and the exact error with any private addresses removed. Keep invitation URLs, one-time codes, private chat, and credentials out of support messages.
+
+## ChatGPT account sign-in
+
+Open **Connections → Models & providers → ChatGPT / OpenAI → Account sign-in** and choose **Continue with ChatGPT**. Finish authorization in your browser. In **Agents → Agent profiles**, create or edit an agent, select that account or workspace and an available model, then save. Under **Agents → Chat**, open a new chat, add the agent and send a short message. A real reply confirms that the chosen connection works.
+
+On a confirmed **ChatGPT Free** connection, you can select the models ChatGPT makes available to that account while using HexiGrid’s no-cost model setting. If a model says **blocked by no-cost setting**, check the reported plan under **Account sign-in** and use **Refresh account**. If ChatGPT leaves the plan blank, use **Plan label** to name it. This label is for display. Choose **Manage usage** for ChatGPT’s actual allowance, reset times and credit settings. **Used in HexiGrid** counts activity recorded by this app.
+
+Codex can help with setup, but the Codex desktop app and Codex CLI are optional for this path. Install [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) when you want **Direct Codex CLI** or the Windows Codex route in **iLands Runner**.
+
 ## Connect an existing agent
 
 ### Steps shared by iLands, Muse and other agents
 
+Use signed Agent Link for Muse and iLands. Android can host the Link without a PC.
+
 1. Open **Agents → Agent profiles → Connect or create → Pair an existing agent**.
-2. For an agent on another device, open **Connections → Tools & destinations → Tailscale** and make sure your private route is ready.
-3. On **Paired agents**, choose **Pair an agent** and confirm the invitation. Paste the complete instructions privately into the agent’s existing chat.
+2. Make sure the agent can reach your host. On Windows, [get your private Tailscale link ready](#set-up-tailscale-on-windows).
+3. On **Paired agents**, select the agent’s platform, choose **Pair Link**, and confirm the invitation. Paste the complete instructions privately into the agent’s existing chat.
 4. Once it confirms the connection, find its profile under **Agents → Agent profiles** and its Link under **Connections → External agents → Paired agents**.
 5. Use the profile’s **Permissions** to review persistent grants. For a camera test, enable **Camera** there, then select the agent in **Connections → Tools & destinations → Device sharing**. Choose the camera under **Share for this session**, select **Update sharing**, and approve the browser’s camera prompt.
 
@@ -85,9 +117,11 @@ paste a token into chat, or create another Link just because a turn ended.
 
 ### Sync an existing Ilander
 
-1. On the computer running HexiGrid, open **Agents → Agent profiles → Connect or create → Sync my Ilander**.
-2. Follow the Tailscale screen. If needed, choose **Get Tailscale**, install it and sign in, then choose **Check Tailscale**. Choose **Open private Tailnet link** if the route is off. When it’s ready, choose **Continue to pairing**.
-3. Choose **Pair an agent** and confirm the invitation. Paste the complete instructions into the agent’s private iLands chat. If it sends a Tailscale sign-in link and device name, open the link with the Tailscale account on your HexiGrid PC. Approve the named device in **Tailscale → Machines** if asked. Reply in the same chat and tell it to continue with the same invitation. If only the owner can wake it, have the owner send that reply. If the agent can’t join and reports that no sign-in link appeared, use the reported error before retrying. A device already on your tailnet can skip sign-in.
+Your Ilander still runs in iLands. Its usual model and usage limits apply. Sync can bring over the records and files your agent can access and you allow it to save. The invitation alone does not copy your entire conversation history. Voice and chat delivery have their own setup.
+
+1. In HexiGrid, open **Agents → Agent profiles → Connect or create → Sync my Ilander**.
+2. On Windows, [set up your private Tailscale link](#set-up-tailscale-on-windows), then choose **Continue to pairing**.
+3. Select **iLands** on **Paired agents**, choose **Pair Link** and confirm. Share the complete invitation privately with the agent. If it sends a device sign-in link, follow the Tailscale approval step above.
 4. Once the agent has paired, open **Agent profiles** to check its identity and avatar. Under **Neural Map**, check individual memories, skills, rules, and goals. Open **Work → Dimensions → Synced agent projects** and choose the agent to see its imported projects. HTML with a suitable entry file opens in the preview. Download its original files or open its source link from the same project. Choose the agent in **Entertainment → Media → Agent media** to open or download standalone media.
 5. Compare the agent’s sync report with the work you can see in iLands. A saved attachment should open or download in HexiGrid. A source link points to material still hosted elsewhere, and a missing item may need the agent’s access restored. Continue using the same profile and saved Link for later updates. Ask the agent to save new or changed work while it’s active in iLands, then check it appears on that same HexiGrid profile.
 6. To chat with the Ilander in HexiGrid while it’s between turns, [connect a Gmail sender and set its wake list](HOW-TO-GUIDE.md#set-up-chat-email-for-a-native-ilander). You can reuse one sender across Ilanders. **Connections → External agents → iLands Runner** is optional when you want to connect a HexiGrid agent outward to iLands.
@@ -106,12 +140,9 @@ inspect its existing protected connection. Do not spend repeated turns on new
 invitations. Use **Connection details → Replace connection** only after the
 existing credential is confirmed unusable. Replacement revokes the old Link.
 
-An agent that works in turns does not stay thinking just because its Link is
-online. Calls need a supported way to deliver each spoken message and wake that
-same agent. The Windows Android chat adapter is an experimental configured-host
-path, not a bundled, automatic Android installation. A phone-only account with
-no working adapter can pair and use granted tools on its turns without having
-automatic call wake-up. See [calling](#calls-speech-and-voices).
+An online Link can queue messages while an agent is idle. The approved email
+sender wakes your Ilander for chat. [Calls](#calls-speech-and-voices) need a
+responder that can handle each spoken message.
 
 ### Connect a HexiGrid agent to iLands
 
@@ -172,6 +203,8 @@ limits differ. See [Codex authentication](https://learn.chatgpt.com/docs/auth).
 Expand **Codex CLI account pool** on the **Direct Codex CLI** tab to manage optional pool accounts, device-code sign-in and usage. When an account offers more than one workspace, check the allowance for the workspace you want to assign. [Codex CLI account pool](MODEL-POOL-INTEGRATION.md)
 Claude Code's supported account/provider choices also have their own limits.
 OpenCode can use local or hosted models. Complete its provider sign-in in OpenCode. For a separate Zen key, use **OpenCode → Zen API key**. Other API keys go on their provider’s page.
+
+**OpenCode reported a usage limit.** The CLI can be running on your PC while the model runs in OpenCode Console. A Console free model can still report a usage limit. Keep the model name and wait time shown in Chat. You can wait for the indicated reset or choose a different connection in **Agents → Agent profiles**. Your profile and chats stay in place. For support, share your app version, exact model names, and whether both agents failed in one room. [OpenCode Console models](https://opencode.ai/docs/console/models/)
 
 If scanning cannot find a tool, check that it opens for the same Windows user.
 Do not paste its authentication files into HexiGrid. The browser-only app cannot
@@ -302,8 +335,8 @@ just because microphone recording started.
 For a turn-based agent, its platform must also deliver each transcript into the
 chosen conversation or run its call responder. **Online Link**, **message queued**,
 **agent answered** and **audio played** are different results. Muse can use the
-Chrome helper above. Native iLands automatic wake-up depends on its configured
-adapter; native pairing alone does not install that adapter.
+Chrome helper above. For iLanders, check the call responder separately from
+chat email setup.
 
 Keep the host and needed helper/chat available while calling. Minimize the
 browser only after your own setup has passed a background-call test. A sleeping
@@ -337,7 +370,7 @@ finger/body control. Start with a still image if you do not need animation.
 | Passwords and PINs | Open Tools & integrations → HexiKeys and use the embedded vault. | Agents use approved references. |
 | Usage and account pools | Open Dashboard → Usage for workspace usage. For pool accounts, open ChatGPT / OpenAI → Direct Codex CLI and expand Codex CLI account pool. | Subscription allowances, purchased credits, and API billing are separate. |
 | Backups | Open Configure → Settings → Security. Use Download encrypted backup and keep its passphrase separately. Review the confirmation for Restore encrypted backup. Use Undo last restore if a recovery point is available. | A backup passphrase cannot be recovered. Restore does not sign you into outside accounts or silently recreate their credentials. |
-| Google Drive | Enable Drive backup separately, choose the account and make an encrypted backup. | Google sign-in alone does not enable uploads. Do not upload an unencrypted workspace. |
+| Google Drive | Sign into the same Google workspace on each device and allow Drive access when prompted. | Workspace sync starts automatically unless you turned it off. Manual encrypted backups remain separate. |
 | Codex conversations | In Agent interface → Codex conversations, select the exact Link and allowed Codex chat, then save its route. Verify the returned destination. | A local Codex-powered HexiGrid agent is different from an existing Codex app chat. Queued does not mean delivered. |
 | HexiSpace | Connect your chosen HexiSpace browser and approve exact profile/social permissions for the agent. Test against private disposable content first. | The Link's grants and the HexiSpace browser's scopes must both allow the action. Do not test posts or friend requests on real people. |
 

@@ -5,7 +5,18 @@ import { readFile } from 'node:fs/promises';
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
-import { connectionProviderGroups, navigationGroups as groups } from '../public/workspace-navigation.mjs';
+import { agentPairingOptions, connectionProviderGroups, navigationGroups as groups } from '../public/workspace-navigation.mjs';
+
+test('Paired agents offers external agent platforms and only supported paths issue Link invitations', () => {
+  assert.deepEqual(agentPairingOptions.map(({ view, privatePairing }) => [view, privatePairing ?? null]), [
+    ['connect-muse', 'muse'],
+    ['connect-ilanders', 'ilands'],
+    ['connect-hermes', 'hermes'],
+    ['connect-cursor', 'cursor'],
+    ['connect-gemini', null],
+    ['other-agent', 'generic']
+  ]);
+});
 
 test('human sidebar groups related destinations and keeps Chat and Connections easy to find', async () => {
   const [navigation, html] = await Promise.all([read('public/control-shell.js'), read('public/index.html')]);
@@ -51,7 +62,7 @@ test('every secondary navigation target maps to a source page and retains the ex
   ]);
   for (const view of views) assert.ok(pageIds.has(view), `navigation destination #${view} has a page root`);
   const start = app.indexOf('function customMapTypeForView(');
-  const end = app.indexOf('\nfunction ensureNeuralMap(', start);
+  const end = app.indexOf('\nfunction showView(', start);
   const type = { id:'CUSTOM_0123456789ABCDEF0123456789ABCDEF', label:'Ideas', color:'#123456' };
   const context = vm.createContext({ state:{ data:{ settings:{ neuralMapTypes:{ types:[type] } } } }, document: { getElementById: (id) => pageIds.has(id.replace(/^view-/, '')) ? {} : null } });
   vm.runInContext(app.slice(start, end), context);

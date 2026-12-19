@@ -6,6 +6,24 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../public/live-call.js', import.meta.url), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('a failed frame reply is surfaced before the attachment is cleared or the call reports Ready', () => {
+  const start = source.indexOf('      const replies = response.replies ??');
+  const end = source.indexOf('      let speaking = false;', start);
+  const select = vm.runInNewContext(`(response, room, agentItem, trace, previousReplies) => {
+    ${source.slice(start, end)}
+    return reply;
+  }`);
+  const failure = { id: 'failure', agentId: 'caller', role: 'system', delivery: 'failed', content: 'The selected CLI connection accepts text only here.' };
+  const room = { messages: [failure] };
+  const agent = { id: 'caller' };
+  const trace = { turnRequestId: 'turn' };
+  assert.throws(() => select({ replies: [failure] }, room, agent, trace, new Set()), /accepts text only/);
+  assert.throws(() => select({}, room, agent, trace, new Set()), /accepts text only/);
+  assert.equal(select({}, room, agent, trace, new Set(['failure'])), undefined);
+  assert.equal(select({}, room, { id: 'other' }, trace, new Set()), undefined);
+  assert.ok(end < source.indexOf('if (pendingFrame === stagedFrame) clearFrame()', end));
+});
+
 test('obsolete call replies cannot change the current status or transcript', async () => {
   const agent = { id:'agent', name:'QA caller' };
   const room = { id:'room', messages:[] };

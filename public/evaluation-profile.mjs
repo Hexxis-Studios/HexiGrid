@@ -55,28 +55,59 @@ export function evaluationProfileCandidateFields(run) {
     field === 'instructions' ? typeof run?.candidateInstructions === 'string' && run.candidateInstructions.length > 0 : Object.hasOwn(candidateProfile, field));
 }
 
-function candidateResultsPassed(run) {
-  if (!Array.isArray(run?.caseIds) || !run.caseIds.length || !Array.isArray(run?.models) || !run.models.length || run.profileChange) return false;
-  const candidates = (run.results || []).filter(result => result?.variant === 'candidate');
-  const expected = run.caseIds.length * run.models.length;
-  if (candidates.length !== expected) return false;
-  const keys = new Set();
-  for (const result of candidates) {
-    if (!run.caseIds.includes(result.caseId) || !run.models.includes(result.model) || result.status !== 'completed' || result.verification?.status !== 'passed') return false;
-    const key = `${result.model}\0${result.caseId}`;
-    if (keys.has(key)) return false;
-    keys.add(key);
+// A completed comparison needs one scored response per model, case and variant.
+// An interrupted save can leave every candidate response but only part of the baseline.
+export function evaluationRunComplete(run) {
+  if (!['passed', 'review'].includes(run?.status) || !Array.isArray(run.results) ||
+      !Array.isArray(run.caseIds) || !run.caseIds.length || !Array.isArray(run.models) || !run.models.length) return false;
+  const hasCandidate = !!(run.candidateInstructions || run.candidateProfile || run.candidateSkill);
+  const size = run.models.length * run.caseIds.length;
+  if (run.results.length !== size * (hasCandidate ? 2 : 1)) return false;
+  const seen = new Map();
+  for (const result of run.results) {
+    if (result?.status !== 'completed' || !run.models.includes(result.model) || !run.caseIds.includes(result.caseId)) return false;
+    const variant = result.variant ?? 'current';
+    if (variant !== 'current' && !(hasCandidate && variant === 'candidate')) return false;
+    const check = result.verification;
+    if (!Number.isSafeInteger(check?.total) || !Number.isSafeInteger(check.passed) ||
+        check.total <= 0 || check.passed < 0 || check.passed > check.total ||
+        check.status !== (check.passed === check.total ? 'passed' : 'failed')) return false;
+    const key = JSON.stringify([result.model, result.caseId]);
+    const pair = seen.get(key) || { total: check.total };
+    if (pair.total !== check.total || pair[variant]) return false;
+    pair[variant] = true;
+    seen.set(key, pair);
   }
-  return keys.size === expected;
+  return seen.size === size;
+}
+
+function candidateResultsPassed(run) {
+  if (run?.profileChange || !evaluationRunComplete(run)) return false;
+  return run.results.every(result => result.variant !== 'candidate' || result.verification.status === 'passed');
 }
 
 export function isEvaluationProfileCandidateReady(run) {
-  return candidateResultsPassed(run) && evaluationProfileCandidateFields(run).length > 0 && !run.candidateSkill && Boolean(run.candidateBase);
+  return Boolean(run?.candidateBase) && !run.candidateSkill && evaluationProfileCandidateFields(run).length > 0 && candidateResultsPassed(run);
+}
+
+export function publicEvaluationSkill(candidate) {
+  if (typeof candidate?.skillId !== 'string' || !candidate.skillId ||
+      !Number.isSafeInteger(candidate.revision) || candidate.revision < 1) return null;
+  const value = { skillId: candidate.skillId, revision: candidate.revision, name: String(candidate.name || '').slice(0, 120) };
+  if (candidate.previewDraft === true) {
+    if (!Number.isSafeInteger(candidate.baselineRevision) || candidate.baselineRevision < 1 ||
+        candidate.baselineRevision >= candidate.revision) return null;
+    return { ...value, previewDraft: true, baselineRevision: candidate.baselineRevision };
+  }
+  return value;
 }
 
 export function isEvaluationSkillCandidateReady(run) {
-  return candidateResultsPassed(run) && typeof run?.candidateSkill?.skillId === 'string' && Number.isSafeInteger(run.candidateSkill.revision) &&
-    Number.isSafeInteger(run.candidateSkillBaseRevision) && run.candidateSkillBaseRevision > run.candidateSkill.revision;
+  const skill = publicEvaluationSkill(run?.candidateSkill);
+  if (!skill || !Number.isSafeInteger(run.candidateSkillBaseRevision)) return false;
+  const matches = skill.previewDraft ? run.candidateSkillBaseRevision === skill.revision
+    : run.candidateSkillBaseRevision > skill.revision;
+  return matches && candidateResultsPassed(run);
 }
 
 export function evaluationProfileFieldValue(agent, field, normalizeSpecialties) {

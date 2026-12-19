@@ -1,3 +1,17 @@
+async function changeLocalPasscode() {
+  const answer = await modalRequest({ title:'Change local passcode', accept:'Change passcode',
+    message:'Other sessions on this computer will sign out. Your recovery code, Google account and backup passwords stay the same.',
+    fields:['Current passcode','New passcode (10+ characters)','Confirm new passcode'].map((label,index) =>
+      ({label,type:'password',required:true,minLength:index ? 10 : 1,maxLength:400})) });
+  if (!answer) return;
+  if (answer[1] !== answer[2]) return notify('The new passcodes do not match.', true);
+  try {
+    await api('/api/auth/passcode',{method:'PUT',body:JSON.stringify({current:answer[0], password:answer[1]})});
+    notify('Local passcode changed.');
+    void loadSessions();
+  } catch (error) { notify(error.message,true); }
+}
+
 function renderSecurity() {
   const root = document.querySelector('#securityTools');
   if (!root || !state.data) return;
@@ -10,6 +24,14 @@ function renderSecurity() {
   const credentialNotice = browser ? 'Provider keys are device-specific. Add them again after restoring a downloaded backup.' : 'Provider API keys stay in the operating system vault and must be entered again on another device.';
   const rollbackScope = browser ? 'the local workspace' : 'the current HexiGrid records and private app files';
   root.innerHTML = `<div class="eyebrow">SECURITY + RECOVERY</div><h3>Protect and move your local data</h3><p class="panel-copy">Encrypted backups include ${workspaceContents}. ${credentialNotice}${window.HexiGridAndroidWorkspace ? ' Files opened through the Android picker are stored separately by the selected storage provider.' : ''}</p>${browser ? '' : `<div class="security-status"><span class="status-badge ${schedule.enabled ? '' : 'warn'}">${schedule.enabled ? 'SNAPSHOTS ON' : 'SNAPSHOTS OFF'}</span><span>${schedule.enabled ? `Encrypted local snapshot every ${schedule.intervalHours} hours.${schedule.lastRunAt ? ` Last completed ${new Date(schedule.lastRunAt).toLocaleString()}.` : ''}` : 'Optional automatic snapshots stay on this computer and are off by default.'}</span></div>`}<div class="provider-actions"><button class="secondary-button" data-control-action="export-backup">Download encrypted backup</button><button class="secondary-button" data-control-action="import-backup">Restore encrypted backup</button>${browser ? '' : `<button class="secondary-button" data-control-action="backup-schedule">${schedule.enabled ? 'Turn off automatic snapshots' : 'Set up automatic snapshots'}</button>`}</div><input id="backupFile" type="file" accept="application/json,.json" hidden>`;
+  if (!browser && state.data.settings.auth?.localPasscode && isHostBrowser()) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'secondary-button';
+    button.textContent = 'Change local passcode';
+    button.onclick = changeLocalPasscode;
+    root.querySelector('.provider-actions').prepend(button);
+  }
   if (!browser && schedule.enabled) root.insertAdjacentHTML('beforeend', `<section class="backup-recovery" aria-label="Automatic snapshot status"><div><h4>${schedule.lastError ? 'Snapshot needs attention' : 'Automatic snapshots'}</h4><p>${schedule.lastError ? escapeHtml(schedule.lastError) + ' Check the backup folder and disk space, then retry. If the vault passphrase is unavailable, turn snapshots off and set them up again.' : 'Save an encrypted snapshot now without waiting for the next scheduled run.'}</p><p class="microcopy">Folder: ${escapeHtml(schedule.directory || 'Documents/HexiGrid Backups')}${schedule.nextRunAt ? ` &middot; Next attempt: ${escapeHtml(new Date(schedule.nextRunAt).toLocaleString())}` : ''}</p><div class="provider-actions">${typeof window !== 'undefined' && typeof window.hexigridDesktop?.chooseBackupDirectory === 'function' ? '<button class="secondary-button" data-control-action="backup-directory">Change folder</button>' : ''}<button class="secondary-button" data-control-action="backup-snapshot">${schedule.lastError ? 'Retry snapshot now' : 'Save snapshot now'}</button></div></div></section>`);
   root.insertAdjacentHTML('beforeend', `<section class="backup-recovery" aria-label="Restore recovery"><div><h4>Undo the last restore</h4><p>${rollbackAvailable ? `A recovery point is available. Rolling back replaces ${rollbackScope} with its state before the last restore.` : 'No restore recovery point is available. After a successful restore, you can return to the previous HexiGrid data here.'}</p></div><button class="secondary-button" data-control-action="backup-rollback" ${rollbackAvailable ? '' : 'disabled'}>Undo last restore</button></section><p class="backup-safety-note">Restore replaces HexiGrid data on this device. Export a current backup first if you want to keep changes made since the backup. ${browser ? 'This browser vault uses its own backup format.' : 'Imported automation stays paused for review. Restored accounts and device connections need review before reuse.'}</p>`);
 }

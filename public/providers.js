@@ -9,7 +9,6 @@ providerRoot.innerHTML = `<div class="panel connection-directory"><div class="mo
   <button class="connection-kind active" role="tab" tabindex="0" aria-selected="true" data-connection-kind="api"><span class="connection-glyph" data-icon="key"></span><strong>API key</strong><small>OpenAI, Anthropic, Google, Hugging Face, or compatible</small></button>
   <button class="connection-kind" role="tab" tabindex="-1" aria-selected="false" data-connection-kind="local"><span class="connection-glyph" data-icon="server"></span><strong>Local model app</strong><small>Ollama, LM Studio, or compatible</small></button>
   <button class="connection-kind" role="tab" tabindex="-1" aria-selected="false" data-connection-kind="device"><span class="connection-glyph" data-icon="device"></span><strong>This device</strong><small>Run a model on your phone or browser</small></button>
-  <button class="connection-kind hidden" role="tab" tabindex="-1" aria-selected="false" data-connection-kind="phone-app"><span class="connection-glyph" data-icon="phone"></span><strong>AI app on this phone</strong><small>Connect an AI app already installed here</small></button>
 </div>
 <div class="provider-workbench">
   <form id="providerForm" class="panel stack-form"><div class="eyebrow">NEW CONNECTION</div><h3 id="providerFormTitle">Connect with an API key</h3>
@@ -21,7 +20,6 @@ providerRoot.innerHTML = `<div class="panel connection-directory"><div class="mo
     <button class="primary-button" type="submit">Connect and find models</button><p id="providerFeedback" role="status"></p>
   </form>
   <section id="onDevicePanel" class="panel hidden"><div class="eyebrow">BROWSER-NATIVE AI</div><h3>Run a model on this device</h3><p class="panel-copy">No API key and no cloud request. Your browser downloads the selected model once, keeps it in its own private storage, and runs it with your device GPU. The first download can be large.</p><div id="onDeviceSupport" class="simple-callout">Checking whether this browser can run WebGPU…</div><div class="stack-form"><label for="onDeviceModelSearch">Find another model<input id="onDeviceModelSearch" type="search" autocomplete="off" spellcheck="false" placeholder="Search model names"></label><p id="onDeviceModelChoices" class="form-note" aria-live="polite"></p><label for="onDeviceModel">Choose a model<select id="onDeviceModel" disabled><option>Checking supported models…</option></select></label><div id="onDeviceModelInfo" class="model-device-info"></div><small class="form-note">Smaller models use less storage and memory, but may follow complex instructions less reliably. Choose a larger chat model only if this device can run it.</small></div><div class="form-actions"><button class="secondary-button" type="button" data-on-device-refresh>Refresh supported models</button><button class="primary-button" type="button" data-on-device-add disabled>Use this model</button><button class="ghost-button" type="button" data-on-device-clear disabled>Remove download</button></div><p id="onDeviceFeedback" role="status"></p><div class="form-actions"><button class="secondary-button hidden" type="button" data-on-device-cancel>Cancel</button><button class="secondary-button hidden" type="button" data-on-device-retry>Retry</button></div><small class="form-note">This is separate from Ollama and LM Studio. If WebGPU is unavailable, use a local model app or API connection instead.</small></section>
-  <section id="phoneAppPanel" class="panel hidden"><div class="eyebrow">INSTALLED PHONE APP</div><h3>Connect Meta AI</h3><p class="panel-copy">Use the Meta AI app already signed in on this phone. When its agent takes a turn, HexiGrid sends that room’s text and enabled memory to the active Meta AI side chat, then saves the reply back into the room.</p><p class="simple-callout">Use a dedicated Meta AI side chat for this agent. Android asks you to enable HexiGrid’s app conversation service once. The service is limited to Meta AI and only reads or sends app text while a HexiGrid reply is active; no other app screens are collected.</p><div id="phoneAppStatus" class="simple-callout" role="status">Checking Meta AI on this phone…</div><div class="form-actions"><button class="primary-button" type="button" data-phone-app-connect>Connect Meta AI</button><button class="secondary-button" type="button" data-phone-app-settings>Manage Android access</button></div><p class="form-note">Meta AI may use the account’s own limits. This connection does not use a HexiGrid API key or model pool.</p></section>
   <section id="harnessPanel" class="panel hidden">
     <header class="harness-setup-heading"><h3>Add a computer tool</h3><button class="secondary-button" type="button" data-harness-scan>Scan tools</button></header>
     <div id="harnessScanFeedback" role="status" class="microcopy"></div>
@@ -64,6 +62,7 @@ codexRoot.insertAdjacentHTML('beforeend', `<section class="codex-workspace">
   <p id="modelPoolStatus" role="status">Refresh to check the pool on this computer.</p>
   <p id="codexWorkspaceStatus" role="status"></p>
   <section id="codexPoolResults" aria-label="Pool accounts" hidden>
+    <div id="codexRoutingIssue" class="form-note" hidden></div>
     <p id="codexPoolTotals" class="codex-pool-totals"></p>
     <p id="codexPoolCount" class="codex-pool-count" role="status"></p>
     <div class="codex-account-layout">
@@ -114,6 +113,7 @@ function publishPoolStatuses(accounts) {
 }
 async function refreshSharedPoolStatuses() {
   clearTimeout(poolStatusTimer);
+  if (window.HexiGridStandalone?.isActive()) return;
   if (!state.data?.agents?.some(agent => agent.codexPoolAccountId)) return;
   if (document.hidden || codexRoot.getClientRects().length) {
     poolStatusTimer = setTimeout(refreshSharedPoolStatuses, codexRefreshMs);
@@ -153,10 +153,16 @@ function refreshPoolAgentLabels() {
 }
 document.addEventListener('focusout', () => { if (poolAgentLabelsPending) setTimeout(refreshPoolAgentLabels, 0); });
 window.addEventListener('hexigrid:pool-status-changed', refreshPoolAgentLabels);
-window.addEventListener('hexigrid:view-change', () => { refreshPoolAgentLabels(); void refreshSharedPoolStatuses(); });
+window.addEventListener('hexigrid:view-change', () => {
+  // Standalone has no local Codex pool. showView already rendered the roster.
+  if (window.HexiGridStandalone?.isActive()) return;
+  refreshPoolAgentLabels();
+  void refreshSharedPoolStatuses();
+});
 window.addEventListener('hexigrid:rendered', () => { void refreshSharedPoolStatuses(); });
 async function refreshModelPool(quiet = false) {
   clearTimeout(poolRefreshTimer);
+  if (window.HexiGridStandalone?.isActive()) return;
   const generation = ++poolReadGeneration;
   const target = document.querySelector('#modelPoolStatus');
   if (!quiet) {
@@ -312,7 +318,7 @@ document.querySelector('[data-view="settings"]').after(providerNav);
 const providerPresets = {
   glm: { name:'GLM / Z.ai', address:'https://api.z.ai/api/paas/v4', style:'openai-chat', key:'Z.ai API key', hint:'Use the model IDs from Z.ai if model discovery is unavailable for your endpoint.', official:'https://docs.z.ai/guides/overview/quick-start' },
   deepseek: { name:'DeepSeek', address:'https://api.deepseek.com', style:'openai-chat', key:'DeepSeek API key', hint:'HexiGrid asks DeepSeek which models your key can use.', official:'https://api-docs.deepseek.com/api/list-models/' },
-  grok: { name:'Grok / xAI', address:'https://api.x.ai/v1', style:'openai-chat', key:'xAI API key', hint:'HexiGrid asks xAI which models your key can use.', official:'https://docs.x.ai/' },
+  grok: { name:'Grok / xAI', address:'https://api.x.ai/v1', style:'openai-chat', key:'xAI API key', hint:'HexiGrid finds chat and Imagine models automatically. Use Tools & integrations → Image generator and choose Image or Video. API charges may apply.', official:'https://docs.x.ai/' },
   opencodezen: { name:'OpenCode Zen', address:'https://opencode.ai/zen/v1', style:'openai-responses', key:'2. Paste your OpenCode Zen API key', hint:'OpenCode Zen is an optional cloud connection. Model access and cost depend on the service and model. For a local route, choose Local model app or This device.', guide:'openCodeZen', official:'https://opencode.ai/docs/zen' },
   openai: { name:'OpenAI', address:'https://api.openai.com/v1', style:'openai-responses', key:'2. Paste your OpenAI API key', hint:'Connect to see the models available with your OpenAI API key.', guide:'openai', official:'https://platform.openai.com/docs/quickstart' },
   anthropic: { name:'Anthropic', address:'https://api.anthropic.com/v1', style:'anthropic', key:'2. Paste your Anthropic API key', hint:'HexiGrid asks Anthropic which models this key can use.', guide:'anthropic', official:'https://platform.claude.com/docs/en/api/overview' },
@@ -490,80 +496,6 @@ async function addOnDeviceConnection(modelId = document.querySelector('#onDevice
   finally { onDeviceSetupPending = false; renderOnDeviceCatalog(); }
 }
 
-async function refreshPhoneAppStatus() {
-  const tile = document.querySelector('[data-connection-kind="phone-app"]');
-  const target = document.querySelector('#phoneAppStatus');
-  const button = document.querySelector('[data-phone-app-connect]');
-  const bridge = window.HexiGridAndroidAgentApps;
-  if (!tile || !target || !button) return;
-  tile.classList.toggle('hidden', !bridge);
-  if (!bridge) return;
-  try {
-    const status = await bridge.status();
-    const configured = (state.data?.providers || []).some((provider) => (provider.modelMeta || []).some((model) => model.kind === 'android-app'));
-    if (!status.installed) {
-      target.textContent = 'Meta AI is not installed on this phone yet.';
-      button.disabled = true;
-    } else if (!status.shareSupported) {
-      target.textContent = 'This version of Meta AI cannot receive room messages from HexiGrid on this phone.';
-      button.disabled = true;
-    } else if (!status.serviceEnabled) {
-      target.textContent = configured ? 'Meta AI is set up. Turn on HexiGrid app conversation access in Android settings to use it.' : 'Meta AI is installed. Connect it once, then turn on HexiGrid app conversation access in Android settings.';
-      button.disabled = false;
-    } else if (!status.serviceConnected) {
-      target.textContent = configured ? 'Meta AI is set up, but HexiGrid’s phone bridge is not running yet.' : 'Meta AI is available. Connect it to add it to your agent list.';
-      button.disabled = false;
-    } else {
-      target.textContent = configured ? 'Meta AI is set up on this phone. Send a room message to verify its reply.' : 'Meta AI is available. Connect it to add it to your agent list.';
-      button.disabled = false;
-    }
-  } catch (error) {
-    target.textContent = error.message || 'Could not check Meta AI on this phone.';
-    button.disabled = false;
-  }
-}
-
-async function connectPhoneApp() {
-  const button = document.querySelector('[data-phone-app-connect]');
-  const target = document.querySelector('#phoneAppStatus');
-  const bridge = window.HexiGridAndroidAgentApps;
-  if (!bridge || !target) return;
-  button.disabled = true;
-  target.textContent = 'Connecting Meta AI…';
-  try {
-    const status = await bridge.status();
-    if (!status.installed) throw new Error('Install Meta AI on this phone first.');
-    if (!status.shareSupported) throw new Error('This version of Meta AI cannot receive room messages from HexiGrid on this phone.');
-    const existing = (state.data.providers || []).some((provider) => (provider.modelMeta || []).some((model) => model.kind === 'android-app'));
-    if (!existing) {
-      await api('/api/on-device/providers', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: 'Meta AI · this phone',
-          deviceId: onDeviceBrowserId(),
-          models: [{ id: 'meta-ai-app', label: 'Meta AI app', kind: 'android-app', packageName: bridge.metaAiPackage }]
-        })
-      });
-      await refresh();
-    }
-    if (!status.serviceEnabled) {
-      target.textContent = 'Turn on “HexiGrid app conversation bridge” in the Android settings screen, then return here.';
-      await bridge.openSettings();
-      return;
-    }
-    target.textContent = 'Setup is saved. Add Meta AI to an agent, then send a room message to verify a reply.';
-    notify('Meta AI setup saved on this phone.');
-  } catch (error) { target.textContent = error.message || 'Meta AI could not be connected.'; }
-  finally { button.disabled = false; void refreshPhoneAppStatus(); }
-}
-
-async function openPhoneAppSettings() {
-  try {
-    if (!window.HexiGridAndroidAgentApps) throw new Error('Phone app connections are available in the Android app.');
-    await window.HexiGridAndroidAgentApps.openSettings();
-  } catch (error) { document.querySelector('#phoneAppStatus').textContent = error.message; }
-}
-
 async function clearOnDeviceDownload() {
   const model = onDeviceCatalog.models.find((item) => item.id === document.querySelector('#onDeviceModel').value);
   if (!model || !window.HexiGridOnDevice?.clearCache) return;
@@ -608,7 +540,6 @@ function addConnectionPage(view, label) {
 
 function connectionPageForProvider(provider) {
   if (provider.apiStyle === 'chatgpt-plan') return 'connect-openai';
-  if (provider.modelMeta?.some(model => model.kind === 'android-app')) return 'connect-muse';
   if (provider.kind === 'browser-webllm') return 'connect-on-device';
   let url;
   try { url = new URL(provider.baseUrl); } catch { /* Older records can retain only their service name. */ }
@@ -672,7 +603,6 @@ function renderConnectionDirectory() {
 window.renderConnectionDirectory = renderConnectionDirectory;
 
 function providerMethodAvailable(kind) {
-  if (kind === 'phone-app') return Boolean(window.HexiGridAndroidAgentApps);
   if (kind === 'harness') return isHostBrowser() && !isStandaloneBrowser();
   return true;
 }
@@ -683,6 +613,21 @@ function canReconnectChatGPT() {
 
 function canConnectGrok() {
   return isStandaloneBrowser() ? Boolean(window.HexiGridAndroidProviderHttp && window.HexiGridAndroidProviderKeys) : isHostBrowser();
+}
+
+function agentRecordOption(source) {
+  const label = source === 'dot' ? 'Dot' : 'ChatGPT persona';
+  return `<details class="panel connection-extra">
+    <summary>Keep a copy of a ${label} in HexiGrid</summary>
+    <p>Copy the prompt into one ${label}’s chat. Review the record it creates, then choose the file and a model here. Repeat separately for each profile.</p>
+    <p>This saves the text in the record. Live messages, original files and images stay separate. The original account is unchanged.</p>
+    <div class="module-actions">
+      <button type="button" class="secondary-button" data-record-prompt="${source}">Copy record prompt</button>
+      <button type="button" class="secondary-button" data-record-upload="${source}">Upload agent record</button>
+      <input type="file" data-record-source="${source}" accept=".md,.markdown,.txt" hidden>
+      <span role="status"></span>
+    </div>
+  </details>`;
 }
 
 function showConnectionPage(view, openCodexPool) {
@@ -745,8 +690,57 @@ function showConnectionPage(view, openCodexPool) {
   document.querySelector('#connectionPageExtras').replaceChildren();
   const extra = document.querySelector('#connectionPageExtras');
   if (openCodexPool && item.harness === 'codex') page.querySelector('.connection-pool').open = true;
-  if (item.view === 'connect-muse') {
-    extra.innerHTML = '<section class="panel connection-extra"><div class="module-header"><h3>Paired Muse agents</h3><button type="button" class="secondary-button" data-view-target="integrations">Manage pairing</button></div><div id="museConnectionList"></div></section>';
+  if (item.privatePairing === 'dot') {
+    extra.innerHTML = `<section class="panel connection-extra"><div class="module-header"><h3>Connect an existing Dot</h3><a class="secondary-button" href="https://chatgpt.com/dots" target="_blank" rel="noopener noreferrer">Open Dots</a></div>
+      <p>For automatic replies, connect Gmail in your Dot’s ChatGPT settings. Choose a sender here and enter the inbox your Dot can read. You can use the same inbox for several Dots.</p>
+      <button type="button" class="primary-button" data-dot-relay="start">Connect a Dot over HTTPS</button>
+      <button type="button" class="secondary-button" data-dot-relay="sender">Add Gmail sender</button>
+      <button type="button" class="secondary-button" data-dot-relay="stop">Stop Dot relay</button>
+      <p role="status" data-dot-feedback></p>
+      <p class="microcopy">Paste the invitation in your Dot’s private chat and enter its code here. Keep HexiGrid open. Each Dot has its own Link. Compare the items received below with what your Dot found.</p>
+      <div id="platformLinkList"></div>
+      <details><summary>Connection help</summary>
+      <p>This PC keeps one HTTPS address through srv.us. Each Dot gets its own invitation and connection. Stopping the relay pauses all your HTTPS Dots. Your saved profiles stay paired.</p>
+      <p>The Dot copies the profile, picture, memories, rules, goals, skills, projects and media it can access. Look in Dimensions → Synced agent projects and Entertainment → Media → Agent media. A media link points to an external file. For an interrupted transfer, select Copy reconnect instructions on the same profile and paste them in that Dot’s private chat.</p>
+      <p>HexiGrid sends a wake notice from the Gmail sender you select. Allow sending email on Google’s permission screen. The receiving inbox is the one under ChatGPT → Plugins → Gmail. Chat text stays on the Link.</p>
+      <p>Your Dot connects from its own cloud over HTTPS. For automatic replies, the invitation includes this PC’s public key so your Dot can verify signed questions. If your Dot has no vault, review the private file option when creating the invitation.</p>
+      <p>Once your Dot confirms the Gmail watch and permission to reply here, select Message Dot and send a short question. Leave ChatGPT idle. Look for Signed Link on the answer in this chat.</p>
+      <p>Wake notice sent means Gmail accepted the notification. If no answer arrives, check which Gmail inbox your Dot can read. On that Dot’s profile, check Automatic replies and paste Copy reconnect instructions in its private chat. This updates the watch to recognize the sender with or without a display name, across new email threads. Keep the same Link.</p>
+      <p>If your Dot answers only in ChatGPT, check that it agreed to reply in HexiGrid. Its profile can still sync independently.</p>
+      <p>If setup stopped before the first heartbeat, select Finish setup for the same profile. If you already paired, keep the saved connection. Send a message and choose Start and send when asked. For an older client, paste Copy reconnect instructions in its private chat and confirm Watch updated when the Dot is ready.</p></details>
+      <details><summary>Connect using Tailscale</summary>
+      <button type="button" class="secondary-button" data-provider-pair="dot">Copy Tailscale pairing prompt</button>
+      <p role="status" data-dot-feedback></p>
+      <p>The prompt includes the instructions for your Dot to build its own launcher. Paste once in its private chat. If the workspace is read-only, review the Dot’s write request.</p>
+      <p>For first sign-in the Dot uses embedded Go tsnet. If an earlier system client failed before sign-in, resume with the same prompt. If the cloud denies access, keep the device state and check the permission it reports. A new invitation won’t grant cloud access.</p>
+      <p>If a Tailscale relay is blocked after approval, keep the saved device and invitation. Ask the Dot for the blocked hostname and port so you can request access from the network provider. Once allowed, resume in the same chat. Only pair when the Dot can reach HexiGrid and save the connection securely.</p></details>
+      ${isHostBrowser() ? `<details><summary>Pair on this PC</summary><p>In the ChatGPT desktop app, open your Dot’s profile → Computers. Allow this Dot to work on this PC and keep HexiGrid open.</p>
+      <button type="button" class="secondary-button" data-dot-local>Pair on this PC</button><p role="status" data-dot-feedback></p></details>` : ''}
+      </section>${agentRecordOption('dot')}`;
+  } else if (view === 'connect-openai') {
+    extra.innerHTML = agentRecordOption('chatgpt');
+  } else if (item.privatePairing === 'cursor') {
+    extra.innerHTML = '<section class="panel connection-extra"><div class="module-header"><h3>Connect an existing Cursor agent</h3><button type="button" class="secondary-button" data-provider-pair="cursor">Pair Link</button></div><p>Open the existing conversation in Cursor Agent. The terminal it uses needs Python, access to your private Tailscale link, and protected storage for the saved connection.</p><a class="secondary-button" href="https://cursor.com/download" target="_blank" rel="noopener noreferrer">Get Cursor</a><div id="platformLinkList"></div></section>';
+  } else if (item.privatePairing) {
+    const nativeIlands = item.privatePairing === 'ilands';
+    const hermes = item.privatePairing === 'hermes';
+    const phoneLink = !hermes && window.HexiGridAndroidProviderHttp && isStandaloneBrowser();
+    const title = nativeIlands ? 'Connect a native iLander' : hermes ? 'Connect a Hermes agent' : 'Connect a Muse agent';
+    const steps = phoneLink
+      ? `Choose Pair Link, keep this phone online and select the profile. Paste the full invitation in the agent’s private ${nativeIlands ? 'iLands' : 'Muse'} chat. The signed Link supports messages and status.${nativeIlands ? ' The agent checks for messages when it wakes in iLands. For optional email wake, ask the iLander to confirm its own inbox and add your Gmail sender to its wake list. Wake notices contain IDs only. Replies return through the signed Link.' : ''}`
+      : nativeIlands ? 'Pair Link creates your private invitation. Paste the whole message into this agent’s iLands chat. Keep HexiGrid open. Set up Gmail after pairing for automatic replies.' : hermes ? 'Use your existing Hermes profile with the local Windows terminal backend and Python. You can ask Hermes to check for HexiGrid messages during a turn.' : 'Choose Pair Link and paste the full invitation in the agent’s private Muse chat. It includes the instructions and client for a signed Link.';
+    extra.innerHTML = `<section class="panel connection-extra"><div class="module-header"><h3>${title}</h3><button type="button" class="secondary-button" data-provider-pair="${item.privatePairing}">Pair Link</button></div><p>${steps}</p><div id="platformLinkList"></div></section>`;
+    if (nativeIlands && !phoneLink) {
+      const help = document.createElement('details');
+      help.innerHTML = '<summary>Missing invitation, no sign-in link or “not authorized”?</summary><p>If your agent needs a code, paste the full unused message from Pair Link, including the last line. If you lost it or it expired, choose Pair Link again. Only share it with that agent.</p><p>For a stalled sign-in or download, send this check in the same chat. Setup help does not include an invitation.</p><button type="button" class="secondary-button">Copy setup help</button>';
+      help.querySelector('button').onclick = async () => {
+        const { ilandsSignInHelp } = await import('/ilands-private-link.mjs');
+        if (await copyPlainText(ilandsSignInHelp, help)) notify('Setup help copied. Paste it in the same private iLands chat.');
+      };
+      extra.querySelector('#platformLinkList').before(help);
+    }
+  } else if (item.view === 'connect-gemini') {
+    extra.innerHTML = '<section class="panel connection-extra"><h3>Gemini connections</h3><p>Use a Google AI Studio API key and select Connect and find models. Depending on your API access, Gemini supports chat and images, Gemini Omni generates video and Lyria generates music. Separate API charges may apply.</p><a class="secondary-button" href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">Open AI Studio API keys</a><h4>Tools in the Gemini app</h4><p>In Gemini web, open Settings → Developer Mode → Create new. Gemini asks for an HTTPS MCP server URL reachable from Google. This HexiGrid installation does not provide a Gemini-compatible endpoint.</p><a class="secondary-button" href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">Open Gemini</a></section>';
   } else if (!methods.length && !item.providerId) {
     extra.innerHTML = '<p class="empty-state">Dedicated connection setup is unavailable.</p>';
   }
@@ -756,7 +750,27 @@ function showConnectionPage(view, openCodexPool) {
 function configureConnectionMethods(methods) {
   const tabs = document.querySelector('.connection-kind-grid');
   tabs.hidden = methods.length < 2;
+  const mediaHint = {
+    'connect-grok': {
+      account: 'Grok chat. Use an API key for Imagine images and video.',
+      api: 'Chat, images and video depending on xAI API access. Separate billing.'
+    },
+    'connect-openai': {
+      account: 'Chat only. For images use Direct Codex CLI on desktop or an image API.',
+      harness: 'Chat and images through a signed-in Codex CLI plan',
+      api: 'Chat and GPT Image models with API access. Separate billing.'
+    },
+    'connect-claude': {
+      harness: 'Claude Code for chat and coding. No built-in image or video generation.',
+      api: 'Claude chat models. No built-in image or video generation.'
+    }
+  }[activeConnectionPage?.view];
   for (const tab of tabs.querySelectorAll('[data-connection-kind]')) {
+    const note = tab.querySelector('small');
+    if (note) {
+      note.dataset.originalHint ??= note.textContent;
+      note.textContent = mediaHint?.[tab.dataset.connectionKind] || note.dataset.originalHint;
+    }
     tab.classList.toggle('hidden', !methods.includes(tab.dataset.connectionKind));
     const label = tab.querySelector('strong');
     if (tab.dataset.connectionKind === 'harness') label.textContent = ({ codex: 'Direct Codex CLI', opencode: 'OpenCode CLI' })[activeConnectionPage?.harness] || 'Computer tool';
@@ -774,7 +788,7 @@ function openConnectionSetup(kind) {
   providerRoot.append(connectionWorkbench);
   connectionWorkbench.hidden = false;
   document.querySelector('#connectionPageTitle').textContent = 'Connection setup';
-  configureConnectionMethods(['harness', 'api', 'local', 'device', 'phone-app'].filter(providerMethodAvailable));
+  configureConnectionMethods(['harness', 'api', 'local', 'device'].filter(providerMethodAvailable));
   document.querySelector('#connectionPageExtras').replaceChildren();
   setConnectionKind(kind);
   renderProviders();
@@ -784,7 +798,6 @@ function setConnectionKind(kind) {
   document.querySelectorAll('[data-connection-kind]').forEach((button) => { const active=button.dataset.connectionKind===kind; button.classList.toggle('active',active); button.setAttribute('aria-selected',String(active)); button.tabIndex=active?0:-1; });
   document.querySelector('#providerForm').classList.toggle('hidden', !['api', 'local'].includes(kind));
   document.querySelector('#onDevicePanel').classList.toggle('hidden',kind!=='device');
-  document.querySelector('#phoneAppPanel').classList.toggle('hidden',kind!=='phone-app');
   document.querySelector('#harnessPanel').classList.toggle('hidden',kind!=='harness');
   document.querySelector('#accountSignInActions').hidden = kind !== 'account';
   document.querySelector('#savedConnectionsTitle').textContent = kind === 'account' ? 'Accounts' : 'Your connections';
@@ -806,7 +819,6 @@ function setConnectionKind(kind) {
     applyProviderPreset();
   }
   if (kind === 'device' && typeof refreshOnDeviceCatalog === 'function') refreshOnDeviceCatalog();
-  if (kind === 'phone-app') void refreshPhoneAppStatus();
   renderAccountSignIn();
 }
 
@@ -907,18 +919,28 @@ async function startAccountConnection(button, service, providerId) {
         browserOpened = true;
       } else if (nativeDeviceFlow || window.hexigridDesktop) link.click();
     }
-    const end = reply.expiresAt || Date.now() + 300_000;
+    let end = reply.expiresAt || Date.now() + 300_000;
     while (!attempt.cancelled && Date.now() < end) {
       await new Promise(resolve => setTimeout(resolve, device ? 3000 : 1500));
       if (attempt.cancelled || Date.now() >= end) break;
       // Android may suspend its WebView while the system browser displays consent.
-      if (nativeDeviceFlow && document.hidden) continue;
+      if ((nativeDeviceFlow || (service === 'chatgpt' && isStandaloneBrowser())) && document.hidden) continue;
       let result;
       try { result = await call('poll'); }
       catch (error) {
         if (!nativeDeviceFlow || error.code !== 'PROVIDER_NETWORK_INTERRUPTED') throw error;
         if (attempt.cancelled) break;
         attempt.message = `Waiting for the ${name} connection. Keep HexiGrid open to retry.`;
+        sync();
+        continue;
+      }
+      if (service === 'chatgpt' && result.retry) {
+        const url = new URL(result.url);
+        if (url.origin !== origin || url.username || url.password || url.pathname !== path) throw new Error('Invalid ChatGPT sign-in address.');
+        attempt.id = result.id;
+        attempt.url = url.href;
+        end = result.expiresAt;
+        attempt.message = 'OpenAI rejected the first sign-in code. Open ChatGPT sign-in again and choose the same account to finish.';
         sync();
         continue;
       }
@@ -935,7 +957,7 @@ async function startAccountConnection(button, service, providerId) {
         const assign = card.querySelector('[data-provider-assign]');
         (assign || card.querySelector('summary'))?.focus();
       }
-      notify(`${result.provider.name} ${providerId ? 'reconnected' : 'connected'}.`);
+      notify(`${result.provider.name} ${result.reconnected || providerId ? 'reconnected' : 'connected'}.`);
       return;
     }
     if (!attempt.cancelled) throw new Error(`${name} sign-in expired. Try again.`);
@@ -988,6 +1010,16 @@ function bindProviderKeyDestination() {
   updateProviderSubmitState();
 }
 
+function clearProviderOptions() {
+  providerKeyDestination = '';
+  for (const id of ['providerKey', 'providerModels', 'providerMaxInputTokens', 'providerMaxOutputTokens']) {
+    document.querySelector(`#${id}`).value = '';
+  }
+  for (const id of ['providerImages', 'providerSpeech', 'providerRealtime']) {
+    document.querySelector(`#${id}`).checked = false;
+  }
+}
+
 function applyProviderPreset() {
   document.querySelector('#providerFeedback').textContent = '';
   const select = document.querySelector('#providerPreset');
@@ -996,31 +1028,32 @@ function applyProviderPreset() {
   mark.hidden = !preset;
   const marks = window.HexiGridProviderMarks;
   mark.innerHTML = preset && marks ? marks.render(marks.forPreset(select.value), true) : '';
+  if (!preset || appliedProviderPreset !== select.value) clearProviderOptions();
   if (!preset) {
     appliedProviderPreset = '';
-    document.querySelector('#providerKey').value = '';
-    providerKeyDestination = '';
     document.querySelector('#providerName').value = '';
     document.querySelector('#providerAddress').value = '';
     document.querySelector('#providerStyle').value = 'openai-chat';
     document.querySelector('#providerKeyLabel').firstChild.textContent = '2. API key (if required)';
     document.querySelector('#providerHint').textContent = 'Choose a service above. HexiGrid will show its setup steps before connecting.';
     document.querySelector('#providerHelpLinks').innerHTML = '';
-    document.querySelector('.advanced-settings').open = false;
+    document.querySelector('#providerForm .advanced-settings').open = false;
     updateProviderSubmitState();
     return;
   }
   if (appliedProviderPreset !== select.value) {
+    document.querySelector('#providerKey').value = '';
+    providerKeyDestination = '';
     appliedProviderPreset = select.value;
     document.querySelector('#providerName').value = preset.name;
     document.querySelector('#providerAddress').value = preset.address;
     document.querySelector('#providerStyle').value = preset.style;
+    document.querySelector('#providerForm .advanced-settings').open = !preset.address || /custom/.test(select.value);
   }
   if (!checkProviderKeyDestination()) document.querySelector('#providerFeedback').textContent = 'API destination changed. Paste a key for the current connection.';
-  document.querySelector('#providerKeyLabel').firstChild.textContent = preset.key;
+  document.querySelector('#providerKeyLabel').firstChild.textContent = select.closest('label').hidden ? preset.key.replace(/^2\. /, '') : preset.key;
   document.querySelector('#providerHint').textContent = preset.hint;
   document.querySelector('#providerHelpLinks').innerHTML = `${preset.guide ? `<button type="button" class="text-button" data-action="open-guide-topic" data-guide="${preset.guide}">Simple steps</button>` : ''}${preset.official ? `<a href="${preset.official}" target="_blank" rel="noopener noreferrer">Official guide</a>` : ''}`;
-  document.querySelector('.advanced-settings').open = !preset.address || /custom/.test(select.value);
   updateProviderSubmitState();
 }
 
@@ -1064,13 +1097,19 @@ async function assignConnectionModel(providerId) {
 }
 
 const textRateFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
-function connectionModelList(provider) {
+function connectionModelList(provider, ready) {
   if (!provider.modelIds.length) return '<p class="form-note">No selectable models were reported for this workspace.</p>';
   const metadata = new Map((provider.modelMeta || []).map(model => [model.id, model]));
   const showRates = Boolean(serviceForStyle.get(provider.apiStyle)?.device && provider.hasKey && provider.modelIds.some(id => metadata.get(id)?.pricing));
   const showReference = provider.apiStyle === 'chatgpt-plan' && provider.hasKey && provider.modelIds.some(id => metadata.get(id)?.planCreditReference);
   const models = provider.modelIds.map(id => {
     const model = metadata.get(id);
+    const routes = window.HexiGridCreationRoutes;
+    if (routes?.mediaOnly(provider, id)) {
+      const kind = routes.kindFor(id);
+      const note = routes.route(provider,id,kind) ? 'Open Image generator' : 'Requires a supported API connection';
+      return `<li><span>${escapeHtml(model?.label || id)}</span><small>${kind} · ${note}</small></li>`;
+    }
     const price = showRates && model?.pricing;
     const reference = showReference && model?.planCreditReference;
     const cost = price || reference ? modelCostLabel(model) : '';
@@ -1078,7 +1117,7 @@ function connectionModelList(provider) {
       price ? `<small>${textRateFormat.format(price.inputUsdPerMillion)} input · ${textRateFormat.format(price.outputUsdPerMillion)} output</small>`
         : reference ? `<small>${reference.input} input · ${reference.output} output credits per million tokens</small>` : ''}</li>`;
   }).join('');
-  const catalogLabel = providerCanAnswer(provider) && provider.enabled !== false && !provider.lastError ? 'available' : 'saved';
+  const catalogLabel = ready ? 'available' : 'saved';
   return `<details class="connection-model-list"><summary>${provider.modelIds.length} ${catalogLabel} models</summary>
     ${showRates ? '<p class="form-note">Published API rates per million standard text tokens</p>' : ''}
     ${showReference ? '<p class="form-note"><a href="https://learn.chatgpt.com/docs/pricing#token-rates" target="_blank" rel="noopener noreferrer">Codex Standard credit reference</a>. Ratios compare equal input and output to the lowest reference rate. Actual workspace usage can vary.</p>' : ''}
@@ -1087,13 +1126,19 @@ function connectionModelList(provider) {
 
 function renderProviders() {
   renderConnectionDirectory();
+  document.querySelector('#savedConnections').hidden = Boolean(activeConnectionPage?.privatePairing);
   const accountStyle = accountConnectionStyles[activeConnectionPage?.view];
   const isAccountMethod = activeProviderKind === 'account';
   const saved = (activeConnectionPage?.harness === 'opencode' && activeProviderKind === 'harness' ? [] : state.data?.providers || []).filter(provider => !activeConnectionPage ||
     provider.id === activeConnectionPage.providerId || (connectionPageForProvider(provider) === activeConnectionPage.view &&
       (!accountStyle || (isAccountMethod ? provider.apiStyle === accountStyle : activeProviderKind === 'api' && provider.apiStyle !== accountStyle))));
   const open = new Set([...document.querySelectorAll('#providerList details[data-provider-summary][open]')].map(detail => detail.dataset.providerSummary));
-  const assignableProviders = new Set(availableModels().filter(model => model.providerId && modelAllowedByPreference(model)).map(model => model.providerId));
+  const accountModels = availableModels().filter(model => model.providerId);
+  const modelsByProvider = new Map();
+  for (const model of accountModels) {
+    if (!modelsByProvider.has(model.providerId)) modelsByProvider.set(model.providerId, []);
+    modelsByProvider.get(model.providerId).push(model);
+  }
   const chatGPTGroup = provider => provider.apiStyle === 'chatgpt-plan' && provider.name.includes('@') ? provider.name.toLowerCase() : '';
   const chatGPTGroups = new Map();
   for (const provider of saved) {
@@ -1103,45 +1148,73 @@ function renderProviders() {
     chatGPTGroups.get(key).push(provider);
   }
   const providers = saved.map((p) => {
-    const assign = !p.invalid && assignableProviders.has(p.id)
-      ? `<button type="button" class="secondary-button" data-provider-assign="${escapeHtml(p.id)}">Assign agent</button>` : '';
+    if (p.retired) {
+      const id = escapeHtml(p.id);
+      return `<article class="saved-provider" data-provider-id="${id}" tabindex="-1"><header><strong>${escapeHtml(p.name)}</strong><span class="tag connection-state">Unavailable</span></header>
+        <p>This app connection is no longer supported. Pair the agent through a signed Link or choose another model.</p>
+        <div class="provider-actions"><button type="button" class="secondary-button" data-provider-pair="muse">Pair Muse</button><button type="button" class="secondary-button" data-provider-pair="ilands">Pair iLands</button><button type="button" class="ghost-button" data-provider-remove="${id}">Disconnect</button></div></article>`;
+    }
     const account = serviceForStyle.get(p.apiStyle);
+    const models = modelsByProvider.get(p.id) || [];
+    const diagnostic = window.HexiGridConnections.provider(p, {
+      account: Boolean(account), models, allowed: modelAllowedByPreference,
+      needsKey: !p.requiresLocalApproval && !providerCanAnswer(p)
+    });
+    const ready = diagnostic.kind === 'ready';
+    const badge = `<span class="tag connection-state" data-state="${diagnostic.kind}">${escapeHtml(diagnostic.label)}</span>`;
+    const guidance = diagnostic.detail ? `<p class="form-note">${escapeHtml(diagnostic.detail)}</p>` : '';
+    const assign = ready
+      ? `<button type="button" class="secondary-button" data-provider-assign="${escapeHtml(p.id)}">Assign agent</button>`
+      : diagnostic.action === 'models' ? '<button type="button" class="secondary-button" data-view-target="models">Review model settings</button>' : '';
     if (account) {
       const openAI = account.id === 'chatgpt';
-      const { name: plan, reportedAt } = chatGPTAccountPlan(p);
+      const { name: plan, reportedAt, manual } = chatGPTAccountPlan(p);
       const group = chatGPTGroups.get(chatGPTGroup(p));
       const planLabel = plan.replace(/[-_]/g, ' ').replace(/^./, letter => letter.toUpperCase());
       const samePlan = group?.some(other => other.id !== p.id && chatGPTAccountPlan(other).name === plan);
       const workspaceLabel = openAI && group?.length > 1
         ? planLabel && !samePlan ? planLabel : `${planLabel || 'Plan unreported'} · ${p.id.slice(-8)}`
-        : openAI && !plan ? `${providerConnectionLabel(p)} · Plan unreported` : providerConnectionLabel(p);
+        : providerConnectionLabel(p);
       const planTime = reportedAt === null ? null : new Date(reportedAt);
-      const planDetail = plan ? `<div><dt>${planTime ? 'Last reported plan' : 'Plan at sign-in'}</dt><dd>${escapeHtml(plan.replace(/[-_]/g, ' '))}${planTime ? ` · <time datetime="${planTime.toISOString()}">${escapeHtml(planTime.toLocaleString())}</time>` : ''}</dd></div>` : '';
-      const workspaceBound = Boolean(p.chatGPTWorkspaceRef || /^provider-chatgpt-[a-f0-9]{32}$/.test(p.id));
+      const planDetail = plan ? `<div><dt>${planTime ? 'Last reported plan' : manual ? 'Plan you selected' : 'Plan at sign-in'}</dt><dd>${escapeHtml(plan.replace(/[-_]/g, ' '))}${planTime ? ` · <time datetime="${planTime.toISOString()}">${escapeHtml(planTime.toLocaleString())}</time>` : ''}</dd></div>` : '';
+      const workspaceBound = Boolean(p.chatGPTWorkspaceRef || p.chatGPTWorkspaceKey ||
+        /^provider-chatgpt-(?:registration-)?[a-f0-9]{32}$/.test(p.id) || /^[^\s@]+@[^\s@]+$/.test(p.name));
       const reconnect = openAI ? (p.hasKey || workspaceBound) && canReconnectChatGPT() : account.id === 'grok' ? canConnectGrok() : huggingFaceAvailable;
       const prefix = `provider:${p.id}:`;
       const assigned = (state.data.agents || []).filter(agent => agent.model?.startsWith(prefix));
       const usage = (state.data.usage || []).filter(row => row.model?.startsWith(prefix) && !row.unconfirmed);
       const tokens = usage.reduce((sum, row) => sum + (row.inputTokens || 0) + (row.outputTokens || 0), 0);
       const id = escapeHtml(p.id);
-      const status = p.lastError ? 'Check connection' : p.hasKey && p.enabled !== false ? 'Connected' : 'Sign-in needed';
+      const planPicker = openAI && (!plan || manual) && canReconnectChatGPT() ? `<label>Plan label <small>Changes the account label. Model access follows the workspace you authorized.</small><select data-chatgpt-plan-label="${id}"><option value="">Detect automatically</option>${Object.entries(window.HexiGridModelCostPolicy.chatGPTPlanLabels).map(([key, label]) => `<option value="${key}"${p.chatGPTPlanLabel === key ? ' selected' : ''}>${label}</option>`).join('')}</select></label>` : '';
       return `<details class="saved-provider connection-account" data-provider-id="${id}" data-provider-summary="${id}" ${open.has(p.id) ? 'open' : ''}>
-        <summary><span class="saved-provider-identity">${window.HexiGridProviderMarks.render(window.HexiGridProviderMarks.forProvider(p), true)}<strong>${escapeHtml(workspaceLabel)}</strong></span><span class="tag">${status}</span></summary>
+        <summary><span class="saved-provider-identity">${window.HexiGridProviderMarks.render(window.HexiGridProviderMarks.forProvider(p), true)}<strong>${escapeHtml(workspaceLabel)}</strong></span>${badge}</summary>
+        ${guidance}
         <dl class="connection-account-details"><div><dt>Connection</dt><dd>${account.name} OAuth</dd></div>${planDetail}<div><dt>Used in HexiGrid</dt><dd>${usage.length.toLocaleString()} requests · ${tokens.toLocaleString()} tokens${usage.some(row => row.estimated) ? ' · includes estimates' : ''}</dd></div><div><dt>Assigned agents</dt><dd>${assigned.length ? assigned.map(agent => `<button type="button" class="text-button" data-action="edit-agent" data-agent-id="${escapeHtml(agent.id)}">${escapeHtml(agent.name)}</button>`).join(' ') : 'None'}</dd></div></dl>
-        ${connectionModelList(p)}
+        ${connectionModelList(p, ready)}
+        ${planPicker}
         ${p.lastError ? `<p class="error-message">${escapeHtml(p.lastError)}</p>` : ''}
-        <div class="provider-actions">${assign}${openAI ? '<a class="secondary-button" href="https://chatgpt.com/#settings/Usage" target="_blank" rel="noopener noreferrer">Manage usage</a>' : ''}${p.hasKey ? `<button class="secondary-button" data-provider-test="${id}">${openAI ? 'Refresh account' : 'Refresh models'}</button>` : ''}${reconnect ? `<button type="button" class="secondary-button" data-${account.id}-reconnect="${id}">${p.hasKey ? 'Reconnect' : 'Connect on this device'}</button>` : ''}${p.hasKey ? `<button class="ghost-button" data-provider-remove="${id}">Disconnect on this device</button>` : ''}</div></details>`;
+        <div class="provider-actions">${reconnect ? `<button type="button" class="secondary-button" data-${account.id}-reconnect="${id}">${diagnostic.action === 'signin' ? 'Sign in again' : openAI || p.hasKey ? 'Reconnect' : 'Connect on this device'}</button>` : ''}${assign}${p.hasKey ? `<button class="secondary-button" data-provider-test="${id}">${openAI ? 'Refresh account' : 'Refresh models'}</button>` : ''}${openAI ? '<a class="secondary-button" href="https://chatgpt.com/#settings/Usage" target="_blank" rel="noopener noreferrer">Manage usage</a>' : ''}${p.hasKey ? `<button class="ghost-button" data-provider-remove="${id}">Disconnect on this device</button>` : ''}${openAI && canReconnectChatGPT() ? `<button class="ghost-button" data-provider-forget="${id}">Remove connection</button>` : ''}</div></details>`;
     }
-    const phoneApp = (p.modelMeta || []).some((model) => model.kind === 'android-app');
-    const browser = p.kind === 'browser-webllm' && !phoneApp;
+    const kinds = new Set(p.capabilities || ['chat']);
+    const routes = window.HexiGridCreationRoutes;
+    if (routes && p.baseUrl === 'https://api.x.ai/v1') {
+      kinds.delete('image');
+      const ids = p.modelIds || [];
+      if (ids.length && ids.every(id => routes.mediaOnly(p,id))) kinds.delete('chat');
+      for (const id of ids) {
+        const kind = routes.kindFor(id);
+        if (kind && routes.route(p,id,kind)) kinds.add(kind);
+      }
+    }
+    const browser = p.kind === 'browser-webllm';
     const direct = p.kind === 'browser-cloud';
-    const label = phoneApp ? 'App on this phone' : browser ? 'This browser' : direct ? 'Direct from this browser' : p.local ? 'This computer' : 'Cloud API';
-    const address = p.invalid ? 'Connection details are unavailable. Set up this service again to reconnect.' : phoneApp ? 'Meta AI app on this phone' : browser ? 'Runs locally in this browser' : p.baseUrl;
-    const missingKey = !browser && !phoneApp && !p.hasKey && providerKeyRequired(p.baseUrl);
-    const actions = p.invalid ? '' : phoneApp ? `<button class="secondary-button" data-phone-app-check>Check phone connection</button>` : browser ? `<button class="secondary-button" data-provider-test="${p.id}">Check browser</button>` : `<button class="secondary-button" data-provider-test="${p.id}">Refresh models</button><button class="secondary-button" data-provider-key="${p.id}" ${(isHostBrowser() || direct || isStandaloneBrowser()) ? '' : 'disabled'}>Change key</button>`;
-    const limits = p.invalid || browser || phoneApp ? '' : `<details class="advanced-settings provider-limits-editor"><summary>Edit token limits</summary><form class="stack-form" data-provider-limits-form="${p.id}" aria-label="Edit token limits for ${escapeHtml(p.name)}"><label>Estimated input-context token limit <small id="provider-input-limit-help-${p.id}">Uses the existing four-characters-per-token estimate; image prompts are rejected while set. Leave blank and save to clear.</small><input aria-describedby="provider-input-limit-help-${p.id}" type="number" min="1" max="1000000" step="1" inputmode="numeric" placeholder="No limit" value="${p.maxInputTokens ?? ''}" data-provider-max-input="${p.id}"></label><label>Output-token limit <small id="provider-output-limit-help-${p.id}">Caps reply output, not context size or account cost. Leave blank and save to clear.</small><input aria-describedby="provider-output-limit-help-${p.id}" type="number" min="1" max="32768" step="1" inputmode="numeric" placeholder="Provider default" value="${p.maxOutputTokens ?? ''}" data-provider-max-output="${p.id}"></label><button type="submit" class="primary-button" data-provider-limits-save="${p.id}">Save limits</button></form></details>`;
-    const detail = p.requiresLocalApproval ? `<small>${missingKey ? 'Synced from your workspace. Add an API key to connect on this device.' : 'Synced from your workspace. Refresh models to connect on this device.'}</small>` : phoneApp ? '<small>Uses the account signed in to Meta AI. HexiGrid opens Meta AI on this phone for each room turn and returns the reply here.</small>' : direct ? '<small>Encrypted by this browser passcode; direct HTTPS requests use no desktop host.</small>' : browser ? '<small>Model files stay in this browser’s private storage.</small>' : '';
-    return `<article class="saved-provider" data-provider-id="${escapeHtml(p.id)}" tabindex="-1"><header><div class="saved-provider-identity">${window.HexiGridProviderMarks.render(window.HexiGridProviderMarks.forProvider(p), true)}<strong>${escapeHtml(p.name)}</strong></div><span class="tag">${p.invalid ? 'NEEDS SETUP' : label}</span></header><p>${escapeHtml(address)}</p><small>${p.invalid ? 'Unavailable' : `${p.modelIds.length} model${p.modelIds.length===1?'':'s'} · ${(p.capabilities || ['chat']).map(capabilityLabel).join(' + ')} · ${missingKey ? 'API key required for chat' : browser || phoneApp ? 'No API key needed' : p.hasKey ? 'Key protected' : 'No key needed'}`}</small>${detail}${p.lastError?`<p class="error-message">${escapeHtml(p.lastError)}</p>`:''}<div class="provider-actions">${assign}${actions}<button class="ghost-button" data-provider-remove="${p.id}">Disconnect</button></div>${limits}${p.invalid ? '' : `<div class="provider-key-editor hidden" data-provider-editor="${p.id}"><label>New API key<input type="password" autocomplete="off" data-provider-key-input="${p.id}"></label><button class="primary-button" data-provider-key-save="${p.id}">Save new key</button></div>`}</article>`;
+    const label = browser ? 'This browser' : direct ? 'Direct from this browser' : p.local ? 'This computer' : 'Cloud API';
+    const address = p.invalid ? 'Connection details are unavailable. Set up this service again to reconnect.' : browser ? 'Runs locally in this browser' : p.baseUrl;
+    const missingKey = !browser && !p.hasKey && providerKeyRequired(p.baseUrl);
+    const actions = p.invalid ? '' : browser ? `<button class="secondary-button" data-provider-test="${p.id}">Check browser</button>` : `<button class="secondary-button" data-provider-test="${p.id}">Refresh models</button><button class="secondary-button" data-provider-key="${p.id}" ${(isHostBrowser() || direct || isStandaloneBrowser()) ? '' : 'disabled'}>${missingKey ? 'Add key' : 'Change key'}</button>`;
+    const limits = p.invalid || browser ? '' : `<details class="advanced-settings provider-limits-editor"><summary>Edit token limits</summary><form class="stack-form" data-provider-limits-form="${p.id}" aria-label="Edit token limits for ${escapeHtml(p.name)}"><label>Estimated input-context token limit <small id="provider-input-limit-help-${p.id}">Uses the existing four-characters-per-token estimate; image prompts are rejected while set. Leave blank and save to clear.</small><input aria-describedby="provider-input-limit-help-${p.id}" type="number" min="1" max="1000000" step="1" inputmode="numeric" placeholder="No limit" value="${p.maxInputTokens ?? ''}" data-provider-max-input="${p.id}"></label><label>Output-token limit <small id="provider-output-limit-help-${p.id}">Caps reply output, not context size or account cost. Leave blank and save to clear.</small><input aria-describedby="provider-output-limit-help-${p.id}" type="number" min="1" max="32768" step="1" inputmode="numeric" placeholder="Provider default" value="${p.maxOutputTokens ?? ''}" data-provider-max-output="${p.id}"></label><button type="submit" class="primary-button" data-provider-limits-save="${p.id}">Save limits</button></form></details>`;
+    const detail = p.requiresLocalApproval ? `<small>${missingKey ? 'Synced from your workspace. Add an API key to connect on this device.' : 'Synced from your workspace. Refresh models to connect on this device.'}</small>` : direct ? '<small>Encrypted by this browser passcode; direct HTTPS requests use no desktop host.</small>' : browser ? '<small>Model files stay in this browser’s private storage.</small>' : '';
+    return `<article class="saved-provider" data-provider-id="${escapeHtml(p.id)}" tabindex="-1"><header><div class="saved-provider-identity">${window.HexiGridProviderMarks.render(window.HexiGridProviderMarks.forProvider(p), true)}<strong>${escapeHtml(p.name)}</strong></div>${badge}</header><p>${escapeHtml(label)} · ${escapeHtml(address)}</p>${p.invalid || p.requiresLocalApproval ? '' : guidance}<small>${p.invalid ? 'Unavailable' : `${p.modelIds.length} model${p.modelIds.length===1?'':'s'} · ${Array.from(kinds,capabilityLabel).join(' + ') || 'No available models'} · ${missingKey ? 'API key required for chat' : browser ? 'No API key needed' : p.hasKey ? 'Key protected' : 'No key needed'}`}</small>${detail}${p.lastError?`<p class="error-message">${escapeHtml(p.lastError)}</p>`:''}<div class="provider-actions">${assign}${actions}<button class="ghost-button" data-provider-remove="${p.id}">Disconnect</button></div>${limits}${p.invalid ? '' : `<div class="provider-key-editor hidden" data-provider-editor="${p.id}"><label>New API key<input type="password" autocomplete="off" data-provider-key-input="${p.id}"></label><button class="primary-button" data-provider-key-save="${p.id}">Save new key</button></div>`}</article>`;
   });
   const rows = new Map(saved.map((provider, index) => [provider.id, providers[index]]));
   document.querySelector('#providerList').innerHTML = saved.map(provider => {
@@ -1150,13 +1223,37 @@ function renderProviders() {
     if (group[0] !== provider) return '';
     return `<section class="chatgpt-account-group"><h4>${escapeHtml(provider.name)}</h4>${group.map(item => rows.get(item.id)).join('')}</section>`;
   }).join('');
-  const muse = document.querySelector('#museConnectionList');
-  if (muse) {
-    const agents = (state.data?.agents || []).filter(agent => /\b(muse|meta ai)\b/i.test(agent.accountLabel || ''));
-    const paired = agents.filter(agent => (state.data?.agentLinks || []).some(link => link.agentId === agent.id && (link.status === 'connected' || link.authorizationStatus === 'connected')));
-    muse.innerHTML = paired.map(agent => `<button type="button" class="text-button" data-action="edit-agent" data-agent-id="${escapeHtml(agent.id)}">${escapeHtml(agent.name)}</button>`).join(' ') || '<p class="empty-state">No paired Muse agents.</p>';
+  const platformLinks = document.querySelector('#platformLinkList');
+  if (platformLinks) {
+    const platform = activeConnectionPage?.privatePairing;
+    const pairedIds = new Set((state.data?.agentLinks || []).filter(link => {
+      const framework = link.identity?.framework?.trim().toLowerCase();
+      return (framework === platform || (platform === 'muse' && framework === 'meta ai')) &&
+        (link.authorizationStatus || link.status) === 'connected';
+    }).map(link => link.agentId));
+    const paired = (state.data?.agents || []).filter(agent => pairedIds.has(agent.id));
+    if (platform === 'dot' && paired.length) {
+      platformLinks.innerHTML = paired.map(item => {
+        const link = state.data.agentLinks.find(l => l.agentId === item.id && l.identity?.framework?.toLowerCase() === 'dot' &&
+          (l.authorizationStatus || l.status) === 'connected' && l.purpose !== 'profile-return');
+        if (!link) return '';
+        return `<article class="runner-profile"><div class="connection-line continuity-line"><strong>${escapeHtml(agentListLabel(item))}</strong>
+          <span class="status-badge">${link.dotRelay ? (link.lastHeartbeatAt && link.heartbeat?.state === 'online' ? 'LINK ACTIVE' : 'PAIRED') : link.heartbeat?.state === 'online' ? 'CONNECTED' : 'PAIRED'}</span></div>
+          ${link.dotRelay ? `<p class="microcopy">${escapeHtml(window.hexigridDotMail?.dotSetupProgress(link) || '')}</p>` : ''}
+          <div class="provider-actions">${link.capabilities?.includes('messages') && (!link.dotRelay || link.lastHeartbeatAt) ? `<button type="button" class="secondary-button" data-action="message-agent-individually" data-agent-id="${escapeHtml(item.id)}">Message Dot</button>` : ''}
+          <button type="button" class="secondary-button" data-action="edit-agent" data-agent-section="connection" data-agent-id="${escapeHtml(item.id)}">Automatic replies</button>
+          <button type="button" class="secondary-button" data-link-resume="${escapeHtml(link.id)}">Copy reconnect instructions</button></div></article>`;
+      }).join('');
+    } else platformLinks.innerHTML = paired.map(agent => `<button type="button" class="text-button" data-action="edit-agent" data-agent-id="${escapeHtml(agent.id)}">${escapeHtml(agent.name)}</button>`).join(' ') || '<p class="empty-state">No paired agents yet.</p>';
   }
   if (typeof renderHarnesses === 'function') renderHarnesses();
+  const routing = document.querySelector('#codexRoutingIssue');
+  if (routing) {
+    const tool = state.data?.harnesses?.find(item => item.id === 'codex');
+    const issue = window.HexiGridConnections.tool(tool, state.data?.modelCatalog || [], modelAllowedByPreference);
+    routing.hidden = issue.kind === 'ready';
+    routing.innerHTML = routing.hidden ? '' : `Codex CLI · ${escapeHtml(issue.detail)} ${window.HexiGridConnections.recoveryButton(issue)}`;
+  }
   document.querySelector('#providerListEmpty').hidden = !state.data ||
     Boolean(saved.length || ((!accountStyle || activeProviderKind === 'harness') && !document.querySelector('#harnessList').hidden));
   renderAccountSignIn();
@@ -1177,7 +1274,13 @@ const connectionDirectoryReady = import('/workspace-navigation.mjs').then(({ con
   pool.addEventListener('toggle', () => { if (pool.open && !pool.hidden) void refreshModelPool(); });
   renderConnectionDirectory();
 });
-window.addEventListener('hexigrid:view-change', ({ detail }) => showConnectionPage(detail.view, detail.openCodexPool));
+window.addEventListener('hexigrid:view-change', ({ detail }) => {
+  showConnectionPage(detail.view, detail.openCodexPool);
+  if (detail.previousView === 'image-generator' && detail.view === 'connect-grok') {
+    setConnectionKind('api');
+    renderProviders();
+  }
+});
 
 document.querySelector('#providerPreset').addEventListener('change', applyProviderPreset);
 document.querySelector('#providerKey').addEventListener('input', bindProviderKeyDestination);
@@ -1201,11 +1304,7 @@ document.addEventListener('click', (event) => {
     cancelVisibleAccountSignIn();
     return;
   }
-  if (event.target.closest('[data-phone-app-connect]')) { event.preventDefault(); void connectPhoneApp(); return; }
-  if (event.target.closest('[data-phone-app-settings]')) { event.preventDefault(); void openPhoneAppSettings(); return; }
-  if (event.target.closest('[data-phone-app-check]')) { event.preventDefault(); void refreshPhoneAppStatus(); }
 });
-window.addEventListener('focus', () => { void refreshPhoneAppStatus(); });
 document.querySelector('#providerName').addEventListener('input', updateProviderSubmitState);
 function providerDestinationChanged() {
   const retained = checkProviderKeyDestination();
@@ -1249,7 +1348,6 @@ document.addEventListener('click', (event) => {
   }
 });
 setConnectionKind(isHostBrowser() && !isStandaloneBrowser() ? 'harness' : 'api');
-void refreshPhoneAppStatus();
 
 async function switchToStandaloneBrowser() {
   const status = await window.HexiGridBrowserVault.status();
@@ -1306,9 +1404,7 @@ document.querySelector('#providerForm').addEventListener('submit',async(event)=>
       throw new Error('The connection draft changed during setup. Review the address and key, then connect again.');
     }
     const result = await api('/api/providers', { method: 'POST', redirect: 'error', body: JSON.stringify(providerConfig) });
-    document.querySelector('#providerKey').value = '';
-    providerKeyDestination = '';
-    document.querySelector('#providerModels').value = '';
+    clearProviderOptions();
     const count = result.provider.modelIds.length;
     const saved = `Added ${result.directBrowser ? 'to this browser' : 'to this computer'} with ${count} model${count === 1 ? '' : 's'}.`;
     const refreshed = await refresh().catch(() => false);
@@ -1341,14 +1437,34 @@ async function refreshSavedProvider(id) {
       provider.lastError = check.lastError;
       provider.lastCheckedAt = check.lastCheckedAt;
       renderProviders();
+      renderAgents();
     }
     throw error;
   }
 }
 
+async function saveChatGPTPlanLabel(event) {
+  const select = event.target.closest('[data-chatgpt-plan-label]');
+  if (!select) return;
+  const id = select.dataset.chatgptPlanLabel;
+  const provider = state.data?.providers?.find(item => item.id === id);
+  if (!provider) return;
+  select.disabled = true;
+  try {
+    const result = await api(`/api/providers/${encodeURIComponent(id)}/plan`, { method: 'PATCH', body: JSON.stringify({ plan: select.value }) });
+    if (state.data?.providers?.includes(provider)) {
+      Object.assign(provider, result.provider);
+      renderAll({ preserveCommunication: true });
+    }
+  } catch (error) {
+    select.value = provider.chatGPTPlanLabel || '';
+    notify(error.message, true);
+  } finally { select.disabled = false; }
+}
+
 const providerActionsPending = new Set();
 document.addEventListener('click',async(event)=>{
-  const button=event.target.closest('[data-provider-assign],[data-provider-test],[data-provider-remove],[data-provider-key],[data-provider-key-save],[data-provider-limits-save]'); if(!button || button.disabled)return;
+  const button=event.target.closest('[data-provider-assign],[data-provider-test],[data-provider-remove],[data-provider-forget],[data-provider-key],[data-provider-key-save],[data-provider-limits-save]'); if(!button || button.disabled)return;
   if (button.dataset.providerAssign) {
     button.disabled = true;
     try { await assignConnectionModel(button.dataset.providerAssign); }
@@ -1356,7 +1472,7 @@ document.addEventListener('click',async(event)=>{
     finally { button.disabled = false; }
     return;
   }
-  const id=button.dataset.providerTest||button.dataset.providerRemove||button.dataset.providerKey||button.dataset.providerKeySave||button.dataset.providerLimitsSave;
+  const id=button.dataset.providerTest||button.dataset.providerRemove||button.dataset.providerForget||button.dataset.providerKey||button.dataset.providerKeySave||button.dataset.providerLimitsSave;
   if(button.dataset.providerLimitsSave) event.preventDefault();
   if(button.dataset.providerKey){document.querySelector(`[data-provider-editor="${id}"]`)?.classList.toggle('hidden');return;}
   if (providerActionsPending.has(id)) return;
@@ -1365,6 +1481,17 @@ document.addEventListener('click',async(event)=>{
   try {
     if(button.dataset.providerLimitsSave){const form=document.querySelector(`[data-provider-limits-form="${id}"]`);if(!form?.reportValidity())return;const limits=window.HexiGridProviderLimits||await import('/provider-limits.mjs');const request=limits.createProviderLimitRequest(id,{maxInputTokens:form.querySelector('[data-provider-max-input]').value===''?null:Number(form.querySelector('[data-provider-max-input]').value),maxOutputTokens:form.querySelector('[data-provider-max-output]').value===''?null:Number(form.querySelector('[data-provider-max-output]').value)});const result=await api(request.path,{method:request.method,body:request.body});state.data.providers=(state.data.providers||[]).map(provider=>provider.id===id?result.provider:provider);renderProviders();notify('Provider token limits updated.');}
     else if (button.dataset.providerTest) { await refreshSavedProvider(id); }
+    else if (button.dataset.providerForget) {
+      const provider = state.data.providers.find(item => item.id === id);
+      if (!provider) return;
+      if (!await userConfirm(`Remove ${providerConnectionLabel(provider)}?`,
+        'This removes the saved connection. Agent profiles and chats stay. Agents using this connection will need another model.', 'Remove connection', true)) return;
+      const result = await api(`/api/providers/${id}/remove`, { method: 'DELETE' });
+      state.data.providers = state.data.providers.filter(item => item.id !== id);
+      if (Object.hasOwn(result, 'defaultModel')) state.data.settings.model = result.defaultModel;
+      renderAll({ preserveCommunication: true });
+      notify('ChatGPT connection removed. Agent profiles and chats were kept.');
+    }
     else if(button.dataset.providerRemove){
       const prefix = `provider:${id}:`;
       const affected = (state.data?.agents || []).filter(agent => String(agent.model || '').startsWith(prefix)).length;
@@ -1373,15 +1500,19 @@ document.addEventListener('click',async(event)=>{
       if (!currentProvider) return;
       const apiStyle = currentProvider.apiStyle;
       const oauth = serviceForStyle.has(apiStyle);
-      const detail = oauth ? 'The account authorization will be removed from this device. The account and its agent assignments stay saved.' : `Its protected API key will be removed from this device. ${affected ? `${affected} agent profile${affected === 1 ? '' : 's'} will be kept and need a new model. ` : ''}${defaultAffected ? 'The workspace default will change to an available model.' : ''}`;
+      const detail = oauth ? 'The account authorization will be removed from this device. The account and its agent assignments stay saved.' : `${currentProvider.kind === 'browser-webllm' ? 'This removes the local model connection. Downloads are managed separately.' : 'Its protected API key will be removed from this device.'} ${affected ? `${affected} agent profile${affected === 1 ? '' : 's'} will be kept and need a new model. ` : ''}${defaultAffected ? 'The workspace default will change to an available model.' : ''}`;
       if(!await userConfirm(`Disconnect ${providerConnectionLabel(currentProvider)}?`,detail,'Disconnect',true))return;
       const result = await api(`/api/providers/${id}`,{method:'DELETE'});
-      const index = state.data?.providers?.indexOf(currentProvider) ?? -1;
+      // Sync can replace the provider objects while the confirmation is open.
+      const index = state.data?.providers?.findIndex(item => item.id === id) ?? -1;
       if (index !== -1) {
         if (result.provider?.id === id) state.data.providers[index] = result.provider;
         else state.data.providers.splice(index, 1);
         if (Object.hasOwn(result, 'defaultModel') && state.data.settings.model?.startsWith(prefix)) state.data.settings.model = result.defaultModel;
+      }
+      if (state.data) {
         renderAll({ preserveCommunication: true });
+        if (button.isConnected && button.closest('#providerList')) renderProviders();
       }
       if (oauth && result.remoteRevoked === false) notify('Disconnected on this device. You can revoke its authorization in the provider’s account settings.', true);
       else notify(oauth ? 'Account disconnected on this device. Agent profiles and chats were kept.' : 'Service disconnected. Agent profiles and chats were kept.');

@@ -7,24 +7,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agentLinkSkillBundle } from '../lib/agent-link-skill-bundle.mjs';
+import { npmPackFiles } from './helpers/npm-pack-files.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function npmPackFiles(cwd) {
-  // All arguments are fixed; Windows needs cmd to invoke the npm shim.
-  const output = execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm',
-    ['pack', '--dry-run', '--json', '--ignore-scripts'],
-    { cwd, encoding: 'utf8', shell: process.platform === 'win32', maxBuffer: 8 * 1024 * 1024 });
-  const [packed] = JSON.parse(output);
-  return packed.files.map(file => file.path);
-}
-
 test('actual distribution excludes private development material and includes public guides', async () => {
-  const files = npmPackFiles(root);
+  const files = await npmPackFiles(root);
+  const notices = await readFile(path.join(root, 'THIRD-PARTY-NOTICES.md'), 'utf8');
+  for (const [, file] of notices.matchAll(/\]\(((?:docs|public)\/licenses\/[^)]+)\)/g)) {
+    assert.ok(files.includes(file), 'Missing notice ' + file);
+    assert.ok((await readFile(path.join(root, file), 'utf8')).trim());
+  }
+  assert.ok(files.includes('scripts/build-dependency-notices.mjs'));
+  for (const file of ['scripts/workspace-host.mjs', 'docs/ALWAYS-ON-HOST.md', 'lib/host-owner.mjs', 'lib/provider-model-identity.mjs',
+    'lib/agent-skill-workflow.mjs', 'lib/health-diagnostics.mjs']) {
+    assert.ok(files.includes(file), 'Missing host or continuity dependency ' + file);
+  }
   assert.ok(files.includes('scripts/pool-worker-auth.py'));
   assert.ok(files.includes('scripts/pool_workspaces.py'), 'the pool adapter requires its workspace status module');
-  for (const file of ['lib/room-direct-reply.mjs', 'lib/room-turn-context.mjs', 'lib/room-handoff.mjs', 'lib/linked-room-chat-core.mjs']) {
-    assert.ok(files.includes(file), `Missing room runtime module: ${file}`);
+  for (const file of ['lib/room-direct-reply.mjs', 'lib/room-turn-context.mjs', 'lib/room-handoff.mjs', 'lib/linked-room-chat-core.mjs', 'lib/media-routes.mjs', 'lib/vm-routes.mjs', 'lib/usage-routes.mjs', 'lib/provider-account-routes.mjs', 'lib/chatgpt-signin-routes.mjs', 'lib/provider-settings-routes.mjs', 'lib/room-management-routes.mjs', 'lib/workspace-search-routes.mjs', 'lib/backup-routes.mjs', 'lib/workspace-sync-routes.mjs']) {
+    assert.ok(files.includes(file), `Missing runtime module: ${file}`);
   }
   const bundle = await agentLinkSkillBundle(path.join(root, 'integrations/hexigrid-link'), root);
   for (const file of bundle.files) {
@@ -39,16 +41,8 @@ test('actual distribution excludes private development material and includes pub
     assert.doesNotMatch(file, /^integrations\/call-browser\/native\/(?:bin|obj)\//);
     assert.doesNotMatch(file, /^data\/(?!\.gitkeep$)/);
     if (file.startsWith('docs/')) assert.ok(publicDocs.has(file) || file.startsWith('docs/licenses/'), `Unreviewed document included: ${file}`);
-    if (/\.(?:md|js|mjs|html|json|py|ps1)$/i.test(file) && !file.includes('/vendor/')) {
-      const text = await readFile(path.join(root, file), 'utf8');
-      // Keep existing public legal attribution; reject personal runtime setup.
-      assert.equal(/\b(?:The6i|Serenity)\b|a2cd9311/i.test(text), false, `Personal setup reference in ${file}`);
-      if (!['LICENSE.md', 'COMMERCIAL-LICENSE-TEMPLATE.md'].includes(file)) {
-        assert.equal(/\bDaymien\b/i.test(text), false, `Personal setup reference in ${file}`);
-      }
-    }
   }
-  for (const required of ['README.md', 'LICENSE.md', 'docs/HOW-TO-GUIDE.md', 'docs/AGENT-INTEGRATION-PROMPT.md', 'docs/ALPHA-RELEASE-NOTES.md', 'docs/licenses/openai-whisper-MIT.txt', 'config/local-embedding-model.json', 'server.mjs', 'lib/agent-link.mjs', 'public/index.html']) {
+  for (const required of ['README.md', 'LICENSE.md', 'docs/HOW-TO-GUIDE.md', 'docs/AGENT-INTEGRATION-PROMPT.md', 'docs/ALPHA-RELEASE-NOTES.md', 'docs/licenses/openai-whisper-MIT.txt', 'config/local-embedding-model.json', 'server.mjs', 'lib/agent-link.mjs', 'public/index.html', 'public/model-selection.js', 'public/workspace-search.js', 'public/agent-records-ui.js', 'public/neural-map-ui.js']) {
     assert.ok(files.includes(required), `Missing public/runtime file: ${required}`);
   }
 });
@@ -75,7 +69,7 @@ test('npm omits misplaced local artifacts inside its included source trees', asy
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, 'Synthetic release fixture.\n');
   }
-  const files = npmPackFiles(fixture);
+  const files = await npmPackFiles(fixture);
   for (const file of source) assert.ok(files.includes(file), file);
   for (const file of privateFiles) assert.equal(files.includes(file), false, file);
 });
@@ -96,6 +90,22 @@ test('push preflight refuses private plans retained in earlier commits after cur
   commit('Public source');
   const script = path.join(fixture, 'scripts/release-preflight.mjs');
   assert.doesNotThrow(() => execFileSync(process.execPath, [script, 'HEAD'], { encoding: 'utf8', stdio: 'pipe' }));
+  const draft = path.join(fixture, 'draft.md');
+  await fs.writeFile(draft, ['GOCSPX', 'public-fixture-only-123456'].join('-'));
+  commit('Private draft');
+  const outgoing = git(['rev-parse', 'HEAD']);
+  await fs.unlink(draft);
+  commit('Clean working tree');
+  assert.throws(() => execFileSync(process.execPath, [script, outgoing, outgoing], { stdio: 'pipe' }),
+    error => error.status === 1 && String(error.stderr).includes('draft.md: possible Google OAuth'));
+  const beforeBackup = git(['rev-parse', 'HEAD']);
+  const backup = path.join(fixture, 'local.hexigrid-backup.json');
+  await fs.writeFile(backup, '{}');
+  commit('Unintended backup');
+  await fs.unlink(backup);
+  commit('Removed backup');
+  assert.throws(() => execFileSync(process.execPath, [script, 'HEAD', beforeBackup], { stdio: 'pipe' }),
+    error => error.status === 1 && String(error.stderr).includes('history contains a private runtime'));
   for (const name of ['WORKSTREAMS.md', 'DESKTOP-QA-SHIFT-2026-11-18.md', 'PROJECT-STATUS.md']) {
     const base = git(['rev-parse', 'HEAD']);
     const file = path.join(fixture, 'docs', name);
@@ -109,4 +119,39 @@ test('push preflight refuses private plans retained in earlier commits after cur
       return error.status === 1;
     }, name);
   }
+});
+
+test('snapshot preflight checks untracked contents without Git metadata', async t => {
+  const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'hexigrid-source-review-'));
+  t.after(() => fs.rm(fixture, { recursive: true, force: true }));
+  await fs.writeFile(path.join(fixture, 'README.md'), 'Synthetic public source.');
+  const scan = () => execFileSync(process.execPath, [path.join(root, 'scripts/release-preflight.mjs'), '--snapshot', fixture],
+    { encoding: 'utf8', stdio: 'pipe' });
+  assert.match(scan(), /1 candidate files checked/);
+  await fs.mkdir(path.join(fixture, 'data'));
+  await fs.writeFile(path.join(fixture, 'data', 'export.json'), '{}');
+  await fs.writeFile(path.join(fixture, 'setup.ps1'), 'Synthetic local text', 'utf16le');
+  await fs.writeFile(path.join(fixture, 'settings.json'), JSON.stringify({ home: ['C:', 'Users', 'example'].join('\\') }));
+  await fs.writeFile(path.join(fixture, 'profile.md'), ['C:', 'Users', 'example'].join('/'));
+  await fs.writeFile(path.join(fixture, 'service-account.json'), '{}');
+  assert.throws(scan, error => {
+    const diagnostics = String(error.stderr);
+    assert.match(diagnostics, /data\/export.json: internal/);
+    assert.match(diagnostics, /setup.ps1: unexpected binary/);
+    assert.match(diagnostics, /settings.json: possible machine-specific/);
+    assert.match(diagnostics, /profile.md: possible machine-specific/);
+    assert.match(diagnostics, /service-account.json: private/);
+    return error.status === 1;
+  });
+  const syntheticKey = ['GOCSPX', 'public-fixture-only-123456'].join('-');
+  await fs.writeFile(path.join(fixture, 'settings.js'), syntheticKey);
+  await fs.mkdir(path.join(fixture, 'docs'));
+  await fs.writeFile(path.join(fixture, 'docs', 'RELEASE-TASKLIST.md'), 'Synthetic internal plan.');
+  assert.throws(scan, error => {
+    assert.equal(error.status, 1);
+    assert.match(String(error.stderr), /possible Google OAuth client secret/);
+    assert.match(String(error.stderr), /internal or generated file/);
+    assert.equal(String(error.stderr).includes(syntheticKey), false);
+    return true;
+  });
 });

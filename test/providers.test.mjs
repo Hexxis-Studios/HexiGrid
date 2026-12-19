@@ -4,6 +4,18 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { validateProvider, completeWithProvider, normalizeVisionInput, testProviderConnection, requiresProviderKey } from '../lib/providers.mjs';
+
+test('Gemini picks chat-capable catalog entries and explains retired model failures', async () => {
+  const provider = { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiStyle: 'google-gemini' };
+  const catalog = await testProviderConnection(provider, 'fixture', { fetcher: async () => Response.json({ models: [
+    { name: 'models/embedding', supportedGenerationMethods: ['embedContent'] },
+    { name: 'models/chat', supportedGenerationMethods: ['generateContent', 'countTokens'] },
+  ] }) });
+  assert.deepEqual(catalog.models, ['chat']);
+  await assert.rejects(completeWithProvider(provider, 'fixture', 'retired', 'ping', {
+    fetcher: async () => new Response(null, { status: 404 }),
+  }), /Refresh models in the Gemini connection/);
+});
 import { CredentialVault } from '../lib/vault.mjs';
 
 test('provider credentials cannot be embedded in endpoint URLs',()=>{
@@ -27,6 +39,19 @@ test('empty provider replies explain text support and the output-limit recovery 
     fetcher: async () => new Response(JSON.stringify({ choices: [{ message: { content: '' } }] }))
   }), /Check that this model supports text chat.*review its output-token settings/);
 });
+
+test('a tool-only provider reply preserves metering without replaying or retaining the tool arguments', async () => {
+  const failures = [];
+  await assert.rejects(completeWithProvider({ baseUrl: 'https://provider.example/v1' }, '', 'model', 'test', {
+    onAttemptFailure: failure => failures.push(failure),
+    fetcher: async () => Response.json({ choices: [{ message: { content: null,
+      tool_calls: [{ type: 'function', function: { name: 'private', arguments: 'private' } }] } }],
+      usage: { prompt_tokens: 19, completion_tokens: 4 } })
+  }), { noModelFallback: true, inputTokens: 19, outputTokens: 4 });
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].outputTokens, 4);
+  assert.doesNotMatch(JSON.stringify(failures), /private/);
+});
 test('empty replies caused by provider output limits give a direct recovery action without exposing reasoning', async () => {
   const cases = [
     { provider: { baseUrl: 'http://127.0.0.1:1234/v1' }, body: { choices: [{ message: { content: '', reasoning_content: 'private reasoning' }, finish_reason: 'length' }] } },
@@ -35,11 +60,19 @@ test('empty replies caused by provider output limits give a direct recovery acti
     { provider: { baseUrl: 'https://api.openai.com/v1', apiStyle: 'openai-responses' }, body: { output_text: '', status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } } }
   ];
   for (const item of cases) {
+    const failures = [];
+    if (item.provider.apiStyle === 'google-gemini') item.body.usageMetadata = { promptTokenCount: 31, candidatesTokenCount: 9 };
+    else item.body.usage = item.provider.apiStyle ? { input_tokens: 31, output_tokens: 9 } : { prompt_tokens: 31, completion_tokens: 9 };
     await assert.rejects(completeWithProvider(item.provider, '', 'limited-model', 'Reply READY', {
+      onAttemptFailure: failure => failures.push(failure),
       fetcher: async () => new Response(JSON.stringify(item.body))
     }), error => /reached its output-token limit/.test(error.message)
       && /Increase the maximum output tokens/.test(error.message)
       && !error.message.includes('private reasoning'));
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].inputTokens, 31);
+    assert.equal(failures[0].outputTokens, 9);
+    assert.doesNotMatch(JSON.stringify(failures), /private reasoning/);
   }
 });
 test('official cloud providers require credentials even when their model catalog is public', () => {

@@ -19,6 +19,11 @@ function ui() {
   element('#taskSchedule').value = '0'; element('#taskInterval').value = '60'; element('#taskIntervalUnit').value = '60';
   element('#taskMaxRuns').value = '10'; element('#taskMaxRetries').value = '0'; element('#taskMaxTokensPerRun').value = '';
   const root = element('#taskList');
+  element('#taskStatusFilter').value = 'all';
+  element('#taskStatusFilter').insertAdjacentHTML = (_, html) => { element('#taskStatusFilter').optionsHtml = html; };
+  element('#taskFilterResult').append = button => { element('#taskFilterResult').button = button; };
+  element('#taskList .task-closed-assignments').dataset = {};
+  element('.task-automation-history').dataset = {};
   const lanes = ['waiting', 'active', 'review', 'verified', 'attention'];
   let boardHtml = '';
   const mounted = new Map();
@@ -37,7 +42,7 @@ function ui() {
   const automation = element('.task-automation-group');
   automation.querySelector = root.querySelector;
   element('.task-automation-history').querySelector = root.querySelector;
-  const createElement = () => ({ innerHTML: '', querySelectorAll(selector) {
+  const createElement = tag => tag === 'button' ? element('button') : ({ innerHTML: '', querySelectorAll(selector) {
     return [...this.innerHTML.matchAll(/<article class="task-item ([^"]+)" data-task-id="[^"]+" data-status="([^"]+)">[\s\S]*?<\/article>/g)]
       .filter(match => match[1].split(' ').includes(selector.slice(1)))
       .map(match => ({ html: match[0], dataset: { status: match[2] } }));
@@ -78,6 +83,61 @@ test('chat instructions draft a direct assignment without sending or saving', ()
   assert.equal(qa.element('#taskChatOrigin').hidden, true);
   assert.match(qa.element('#taskPrompt').value, /Review the notes/);
   assert.equal(qa.calls.length, 0);
+});
+
+test('changing the reviewer sends only the reviewer and leaves accepted criteria intact', async () => {
+  const qa = ui();
+  qa.context.state.data.tasks = [{ id: 'task-a', kind: 'assignment', status: 'awaiting_review',
+    name: 'QA assignment', prompt: 'Write a checklist.', acceptanceCriteria: 'Include the file path.',
+    agentId: 'agent-a', reviewerAgentId: 'agent-b' }];
+  vm.runInNewContext("editingTaskId = 'task-a'", qa.context);
+  qa.element('#taskKind').value = 'assignment';
+  qa.element('#taskReviewer').value = 'agent-b';
+  qa.element('#taskAcceptanceCriteria').value = 'Include the file path.';
+  await qa.element('#taskForm').listeners.submit({ preventDefault() {} });
+  assert.deepEqual(qa.calls, [{ path: '/api/tasks/task-a', method: 'PATCH', body: { reviewerAgentId: 'agent-b' } }]);
+});
+
+test('attention and multi-word search narrow the board together and clear in one action', () => {
+  const { context, element } = ui();
+  const status = element('#taskStatusFilter');
+  assert.match(status.optionsHtml, /value="attention"/);
+  const cards = ['blocked', 'failed', 'completed'].map((status, index) => ({
+    dataset: { status, taskId: 'report-' + index },
+    closest: selector => selector === '[data-task-lane="attention"]' && index < 2,
+    querySelectorAll: () => [{ textContent: 'Budget' }, { textContent: index === 1 ? 'Morgan' : 'Sol' }],
+  }));
+  const lane = element('verified');
+  lane.querySelectorAll = () => [cards[2]];
+  context.document.querySelectorAll = selector => selector === '#taskList .task-item' ? cards : [lane];
+  status.value = 'attention';
+  status.listeners.change();
+  assert.deepEqual(cards.map(card => card.hidden), [false, false, true]);
+  assert.equal(lane.hidden, true);
+  element('#taskSearch').value = '  SOL  budget report- ';
+  element('#taskSearch').listeners.input();
+  assert.deepEqual(cards.map(card => card.hidden), [false, true, true]);
+  assert.match(element('#taskFilterResult').textContent, /1 of 3/);
+  element('#taskFilterResult').button.listeners.click();
+  assert.deepEqual(cards.map(card => card.hidden), [false, false, false]);
+  assert.equal(lane.hidden, false);
+  assert.equal(element('#taskFilterResult').textContent, '');
+});
+
+test('search reveals past work and restores sections that started collapsed', () => {
+  const { context, element } = ui();
+  const closed = element('#taskList .task-closed-assignments');
+  const group = element('#taskList .task-automation-group');
+  const history = element('.task-automation-history');
+  history.open = true;
+  closed.querySelectorAll = group.querySelectorAll = () => [{ hidden: false }];
+  element('#taskStatusFilter').value = 'cancelled';
+  context.filterTaskList();
+  assert.equal(closed.open, true);
+  assert.equal(history.open, true);
+  context.clearTaskFilters();
+  assert.equal(closed.open, false);
+  assert.equal(history.open, true);
 });
 
 test('opening a task reveals and focuses its exact card despite active filters', () => {
@@ -148,6 +208,31 @@ test('headless task action approvals appear with once and task-scoped choices', 
   assert.match(html, /Approve once/);
   assert.match(html, /Allow for this task/);
   assert.match(html, /Decline/);
+});
+
+test('save schedule turns it on in one request and shows the next check and off control', async () => {
+  const qa = ui();
+  qa.element('#taskKind').value = 'automation';
+  qa.element('#taskAgent').value = 'agent-b';
+  qa.element('#taskSchedule').value = 'daily-time';
+  qa.element('#taskDailyTime').value = '07:30';
+  qa.element('#taskPrompt').value = 'Send my morning summary.';
+  qa.context.updateTaskSchedule();
+  assert.equal(qa.element('#taskSubmit').textContent, 'Save schedule');
+  qa.context.api = async (path, options) => {
+    const body = JSON.parse(options.body);
+    qa.calls.push({ path, body });
+    const task = {...body, id:'morning',status:'running',nextRunAt:'2030-01-01T07:30:00Z'};
+    qa.context.state.data.tasks = [task];
+    return {task};
+  };
+  await qa.element('#taskForm').listeners.submit({preventDefault(){}});
+  assert.equal(qa.calls.length, 1);
+  assert.equal(qa.calls[0].body.startOnSave, true);
+  assert.equal(qa.calls[0].body.dailyTime, '07:30');
+  assert.match(qa.element('#taskFeedback').textContent, /On. Next check/);
+  qa.context.renderTasks();
+  assert.match(qa.element('#taskList').innerHTML, /data-task-status="paused">Turn off/);
 });
 
 test('event-driven automation creates an unlimited webhook task and provisions its one-time key', async () => {
@@ -245,14 +330,14 @@ test('owner and agent readers retain completed results alongside errors and exac
 
 test('task picker prioritizes paired/local profiles while preserving exact selection and exposing idle/unlinked standing', () => {
   const qa=ui();
-  qa.context.state.data.agents=[{id:'old',name:'Serenity old',transport:'agent-link',status:'connected'}, {id:'local',name:'Codex',status:'local_ready'}, {id:'paired',name:'Serenity current',transport:'local-opencode'}];
+  qa.context.state.data.agents=[{id:'old',name:'Aster old',transport:'agent-link',status:'connected'}, {id:'local',name:'Codex',status:'local_ready'}, {id:'paired',name:'Aster current',transport:'local-opencode'}];
   qa.context.state.data.agentLinks=[{agentId:'old',authorizationStatus:'revoked',heartbeat:{state:'online'}},{agentId:'paired',authorizationStatus:'connected',heartbeat:{state:'offline'}}];
   qa.element('#taskAgent').value='local'; qa.context.renderTasks();
   const html=qa.element('#taskAgent').innerHTML;
   assert.ok(html.indexOf('value="paired"')<html.indexOf('value="local"'));
   assert.ok(html.indexOf('value="local"')<html.indexOf('value="old"'));
-  assert.match(html,/Serenity current · Paired · heartbeat idle/);
-  assert.match(html,/Serenity old · No active link/);
+  assert.match(html,/Aster current · Paired · heartbeat idle/);
+  assert.match(html,/Aster old · No active link/);
   assert.match(html,/Codex · Local ready/);
   assert.equal(qa.element('#taskAgent').value,'local');
   assert.equal(qa.calls.length,0);
@@ -310,7 +395,7 @@ test('an expired schedule approval offers renewal while preserving the pause act
   const html = qa.element('#taskList').innerHTML;
   assert.match(html, /previous approval expired/i);
   assert.match(html, /Request fresh approval/);
-  assert.match(html, /data-task-status="paused">Pause/);
+  assert.match(html, /data-task-status="paused">Turn off/);
   assert.doesNotMatch(html, /<span>approval expires/);
   assert.equal(qa.calls.length, 0);
 });
@@ -333,6 +418,31 @@ test('pending execution exposes progress, suppresses duplicate runs and permits 
   assert.deepEqual(qa.calls, ['/api/tasks/qa/run', '/api/tasks/qa/cancel']);
   finish(); await first;
   assert.doesNotMatch(qa.element('#taskList').innerHTML, /Work is running/);
+});
+
+test('a remote task run requests one desktop handoff and keeps host-only grants on the PC', async () => {
+  const qa = ui(), notices = [];
+  qa.context.isHostBrowser = () => false;
+  qa.context.isStandaloneBrowser = () => false;
+  qa.context.notify = message => notices.push(message);
+  qa.context.state.data.tasks = [{ id: 'qa', name: 'QA', agentId: 'agent-a', status: 'paused', editRevision: 'current' }];
+  qa.context.api = async (path, options) => {
+    qa.calls.push(path);
+    assert.equal(options.headers.Prefer, 'respond-async');
+    assert.equal(JSON.parse(options.body).expectedRevision, 'current');
+    throw Object.assign(new Error('Disconnected'), { body: {code:'HOST_UNAVAILABLE'} });
+  };
+  await qa.context.taskRequest('qa', 'run');
+  assert.deepEqual(qa.calls, ['/api/tasks/qa/run']);
+  assert.match(notices[0], /Check Tasks on reconnect/);
+  Object.assign(qa.context.state.data.tasks[0], { status:'running', actionApprovals:[{id:'pending',status:'pending',kind:'chat-folder'}] });
+  qa.context.state.data.taskRuns = [{ id:'run', taskId:'qa', status:'running' }];
+  qa.context.renderTasks();
+  const card = qa.element('#taskList').innerHTML;
+  assert.match(card, /Manage this permission in Tasks on the computer/);
+  assert.doesNotMatch(card, /data-task-action-approval/);
+  assert.match(card, /disabled>Running…/);
+  assert.match(card, /data-task-cancel="qa">Stop/);
 });
 
 test('deliberate cancellation does not report a broken model connection', async () => {
@@ -428,7 +538,7 @@ test('a redraw keeps an unavailable goal and agent visible instead of silently r
   assert.equal(qa.calls.length, 0);
 });
 
-test('saving the drafted goal uses the task route and creates exactly one paused manual run definition', async () => {
+test('a goal drafted after an open assignment saves as one paused manual automation', async () => {
   const qa = ui();
   const state = qa.context.state.data;
   const original = { id: 'goal-qa', title: 'Review the notes', status: 'active' };
@@ -452,11 +562,15 @@ test('saving the drafted goal uses the task route and creates exactly one paused
     if (response.status >= 400) throw new Error(response.body.error);
     return response.body;
   };
-  qa.element('#taskKind').value = 'automation';
+  qa.element('#taskKind').value = 'assignment';
+  qa.element('#taskAssignmentMode').value = 'open';
   qa.element('#taskAgent').value = 'agent-b';
   qa.element('#taskMaxTokensPerRun').value = '900';
   qa.element('#taskWebhookMode').checked = true;
   qa.context.draftTaskFromGoal();
+  assert.equal(qa.element('#taskKind').value, 'automation');
+  assert.equal(qa.element('#taskAssignmentMode').value, 'direct');
+  assert.equal(qa.element('#taskSubmit').textContent, 'Save task');
   assert.deepEqual(posts, []);
 
   state.settings.activeGoal = { ...original, status: 'paused' };
@@ -473,6 +587,7 @@ test('saving the drafted goal uses the task route and creates exactly one paused
   assert.equal(state.tasks.length, 1);
   const task = state.tasks[0];
   assert.equal(task.goalId, original.id);
+  assert.equal(task.kind, 'automation');
   assert.equal(task.agentId, 'agent-b');
   assert.equal(task.maxTokensPerRun, 900);
   assert.equal(task.status, 'paused');
@@ -504,15 +619,52 @@ test('background setup opens the no-cost local provider path without calling inf
 
 
 test('paused task editing saves the exact task paused and restores the preexisting draft', async () => {
-  const qa=ui(); const task={id:'edit-a',agentId:'agent-b',name:'Paused',prompt:'Original',status:'paused',intervalSeconds:60,maxRuns:3,maxRetries:0};
+  const qa=ui(); const task={id:'edit-a',editRevision:'opened',agentId:'agent-b',name:'Paused',prompt:'Original',status:'paused',intervalSeconds:60,maxRuns:3,maxRetries:0};
   qa.context.state.data.tasks=[task]; qa.element('#taskName').value='Unsaved new task';qa.element('#taskPrompt').value='Keep my draft';
   await qa.clicks[0]({target:{closest:()=>({dataset:{taskEdit:task.id}})}});
   assert.equal(qa.element('#taskAgent').disabled,true);assert.equal(qa.element('#taskSubmit').textContent,'Save task changes');
+  task.editRevision = 'refreshed';
   qa.element('#taskPrompt').value='Changed harmless instructions';
   await qa.element('#taskForm').listeners.submit({preventDefault(){}});
+  assert.equal(qa.calls[0].body.expectedRevision, 'opened');
   assert.equal(qa.calls[0].method,'PATCH');assert.equal(qa.calls[0].path,'/api/tasks/edit-a');assert.equal(qa.calls[0].body.status,'paused');assert.equal(qa.calls[0].body.prompt,'Changed harmless instructions');
   assert.equal(qa.calls.length,1);assert.equal(qa.element('#taskPrompt').value,'Keep my draft');assert.equal(task.prompt,'Original','UI does not mutate snapshot or history before refresh');
   assert.equal(qa.element('#taskAgent').disabled,false);
+});
+
+test('Keep in tasks only survives a redraw and clears the saved chat on submit', async () => {
+  const qa = ui();
+  const state = qa.context.state.data;
+  const room = { id: 'room-a', name: 'Project Chat', agentIds: ['agent-b'] };
+  const task = { id: 'edit-a', kind: 'automation', agentId: 'agent-b', name: 'Paused', prompt: 'Review notes',
+    status: 'paused', intervalSeconds: 3600, maxRuns: 3, deliveryRoomId: room.id };
+  state.rooms = [room];
+  state.tasks = [task];
+  qa.context.AbortSignal = AbortSignal;
+  qa.context.api = async (pathname, request) => {
+    let response;
+    await handleTaskRequest({}, {}, {
+      state, pathname, method: request.method || 'GET', readBody: async () => JSON.parse(request.body),
+      json: (_response, status, body) => { response = { status, body }; },
+      cleanString: value => String(value || '').trim(), ownerCanLinkRoom: () => true,
+      now: () => new Date().toISOString(), activeTaskRuns: new Map(), addReceipt() {}, saveState: async () => {}
+    });
+    if (response.status >= 400) throw new Error(response.body.error);
+    return response.body;
+  };
+  await qa.context.checkTaskScheduleCapabilities();
+  await qa.clicks[0]({ target: { closest: () => ({ dataset: { taskEdit: task.id } }) } });
+  const delivery = qa.element('#taskDeliveryRoom');
+  assert.equal(delivery.disabled, false);
+  assert.equal(delivery.value, room.id);
+  delivery.value = '';
+  delivery.listeners.change();
+  qa.context.renderTasks();
+  assert.equal(delivery.value, '');
+  assert.equal(task.deliveryRoomId, room.id);
+  await qa.element('#taskForm').listeners.submit({ preventDefault() {} });
+  assert.equal(task.deliveryRoomId, '', qa.element('#taskFeedback').textContent);
+  assert.equal(task.status, 'paused');
 });
 
 test('failed save retains edit draft; cancellation restores new-task draft without dispatch', async () => {
@@ -535,4 +687,16 @@ test('pending task save is single-flight and cannot discard its edit draft',asyn
  const pending=qa.element('#taskForm').listeners.submit({preventDefault(){}});await qa.element('#taskForm').listeners.submit({preventDefault(){}});
  qa.context.cancelTaskEdit();assert.equal(qa.element('#taskPrompt').value,'Save this');assert.equal(qa.element('#taskSubmit').disabled,true);assert.equal(dispatches,1);
  release();await pending;assert.equal(qa.element('#taskSubmit').disabled,false);assert.equal(dispatches,1);
+});
+
+test('review uses the rendered submission, reviewer and edit revision', async () => {
+  const qa = ui();
+  qa.context.state.data.tasks = [{ id: 'task-a', kind: 'assignment', name: 'Work', prompt: 'Check', agentId: 'agent-a',
+    status: 'awaiting_review', lastRunId: 'run-a', reviewerAgentId: 'agent-b', editRevision: 'first' }];
+  qa.context.renderTasks();
+  const button = qa.element('#taskList').innerHTML.match(/<button [^>]*data-task-review="task-a"[^>]*>/)[0];
+  const dataset = Object.fromEntries([...button.matchAll(/data-([a-z-]+)="([^"]*)"/g)].map(([, key, value]) =>
+    [key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
+  await qa.clicks[0]({ target: { closest: () => ({ dataset }) } });
+  assert.deepEqual(qa.calls[0].body, { sourceRunId: 'run-a', reviewerAgentId: 'agent-b', expectedRevision: 'first' });
 });

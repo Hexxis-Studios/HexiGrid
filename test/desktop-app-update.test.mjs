@@ -32,9 +32,15 @@ test('Windows updater verifies the actual bytes before launch and cleans failed 
   t.after(() => rm(directory, { recursive: true, force: true }));
   let response = new Response(Buffer.alloc(bytes.length));
   let launched = false;
+  let launchError = true;
   const apply = createAppUpdate({ currentVersion: '0.1.1', directory,
     fetch: async url => String(url).startsWith('https://api.github.com/') ? Response.json([release('0.1.2')]) : response,
-    launch: async installer => { assert.deepEqual(await readFile(installer), bytes); launched = true; }
+    launch: async (installer, sha256) => {
+      assert.deepEqual(await readFile(installer), bytes);
+      assert.equal(sha256, checksum);
+      if (launchError) throw new Error('Could not start Windows updater');
+      launched = true;
+    }
   });
   await assert.rejects(apply('install'), /Check for updates/);
   assert.deepEqual(await apply('check'), { currentVersion: '0.1.1', availableVersion: '0.1.2' });
@@ -42,8 +48,12 @@ test('Windows updater verifies the actual bytes before launch and cleans failed 
   assert.deepEqual(await readdir(directory), []);
   assert.equal(launched, false);
   response = new Response(bytes);
+  await assert.rejects(apply('install', async () => {}), /Could not start Windows updater/);
+  launchError = false;
+  response = new Response(bytes);
   let authorized = false;
   assert.deepEqual(await apply('install', async () => { authorized = true; }), { installing: true });
   assert.equal(authorized, true);
   assert.equal(launched, true);
+  await assert.rejects(apply('check'), /already in progress/);
 });

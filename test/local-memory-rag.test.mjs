@@ -5,8 +5,67 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatedMemoryStore } from '../lib/dated-memory.mjs';
 import { LocalMemoryRag } from '../lib/local-memory-rag.mjs';
+import { buildMemoryTurnContext } from '../lib/memory-turn-context.mjs';
+import { createMemoryMcpHandler } from '../lib/memory-mcp.mjs';
+import { openLocalRetrievalMetrics } from '../lib/retrieval-metrics.mjs';
 
 const lineageId = 'lineage-88888888-8888-4888-8888-888888888888';
+
+test('private MCP feedback reorders current automatic turns while explicit and protected facts remain available', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-rag-feedback-'));
+  const store = new DatedMemoryStore({ root: path.join(root, 'logs') });
+  const agentId = 'agent-one';
+  const scope = { agentId, lineageId };
+  const options = { file: path.join(root, 'metrics.json'), scope };
+  let retrievalMetrics = await openLocalRetrievalMetrics(options);
+  const rag = new LocalMemoryRag({ root: path.join(root, 'index'), store,
+    getRetrievalMetrics: () => retrievalMetrics });
+  const handler = createMemoryMcpHandler({ store, rag, ...scope, linkId: 'signed-link', retrievalMetrics });
+  const call = async (name, args) => {
+    const response = await handler({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+    assert.equal(response.error, undefined);
+    return response.result.structuredContent;
+  };
+  const first = 'memory-11111111-1111-4111-8111-111111111111';
+  const second = 'memory-22222222-2222-4222-8222-222222222222';
+  const createdAt = new Date(Date.now() - 60_000).toISOString();
+  const contextScope = { projectId: 'alpha' };
+  const turn = async extra => (await buildMemoryTurnContext({ store, rag, lineageId, rankingAgentId: agentId,
+    scope: contextScope, latestMessage: 'quartz', maxFacts: 1, ...extra })).text;
+  const search = () => call('semantic-search', { query: 'quartz', limit: 2 });
+  const rate = async usefulIds => {
+    const { retrievalId, matches } = await search();
+    assert.deepEqual(matches.map(row => row.id), [first, second]);
+    await call('record-retrieval-feedback', { retrievalId, usefulIds });
+  };
+  try {
+    for (const [id, text] of [[first, 'quartz amber'], [second, 'quartz jade']]) {
+      await store.append({ ...scope, id, createdAt, text, contextScope, originKind: 'automatic-learning' });
+    }
+    assert.match(await turn(), /quartz amber/);
+    for (let i = 0; i < 4; i++) await rate([second]);
+    assert.match(await turn(), /quartz amber/);
+    await rate([second]);
+    retrievalMetrics = await openLocalRetrievalMetrics(options);
+    assert.match(await turn(), /quartz jade/);
+    assert.match(await turn({ maxFacts: 2 }), /quartz amber/);
+    assert.match(await turn({ rankingAgentId: 'agent-other' }), /quartz amber/);
+    assert.match(await turn({ asOf: new Date().toISOString() }), /quartz amber/);
+    await rate([first]);
+    retrievalMetrics = await openLocalRetrievalMetrics(options);
+    assert.match(await turn(), /quartz amber/);
+    for (let i = 0; i < 5; i++) await rate([second]);
+    retrievalMetrics = await openLocalRetrievalMetrics(options);
+    assert.match(await turn(), /quartz jade/);
+    await store.appendVerification({ lineageId, id: first, expectedRevision: 0, by: 'owner:qa', why: 'Owner confirmed' });
+    for (let i = 0; i < 5; i++) await rate([second]);
+    retrievalMetrics = await openLocalRetrievalMetrics(options);
+    assert.match(await turn(), /quartz amber/);
+  } finally {
+    await rag.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 function fakeRuntime() {
   const vector = (text, query = false) => {

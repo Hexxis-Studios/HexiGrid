@@ -3,6 +3,7 @@ package app.hexigrid.mobile;
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
+import android.util.Base64;
 import android.provider.OpenableColumns;
 import android.provider.DocumentsContract.Document;
 import android.database.Cursor;
@@ -15,6 +16,7 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +32,10 @@ public class WorkspaceFilePlugin extends Plugin {
     private String selectionId;
     private boolean writable;
     private boolean pending;
+    private OutputStream download;
+    private String downloadId;
+    private int downloadSize;
+    private int written;
 
     @PluginMethod
     public synchronized void choose(PluginCall call) {
@@ -41,7 +47,7 @@ public class WorkspaceFilePlugin extends Plugin {
     }
 
     private synchronized void openPicker(PluginCall call, Intent intent, String callback) {
-        if (pending) { call.reject("Finish the current file picker first."); return; }
+        if (pending || download != null) { call.reject("Finish the current file picker first."); return; }
         pending = true;
         try { startActivityForResult(call, intent, callback); }
         catch (RuntimeException error) { pending = false; call.reject("Android could not open the file picker."); }
@@ -145,6 +151,86 @@ public class WorkspaceFilePlugin extends Plugin {
         BackupWriter.write(getContext().getContentResolver().openOutputStream(uri, "wt"), bytes);
         if (!Arrays.equals(readBytes(uri), bytes)) throw new java.io.IOException("The saved file differs from the draft.");
         return hash(bytes);
+    }
+
+    // The WebView's private blob URLs cannot be given to Android's download manager.
+    // Only the destination chosen here is writable, and only for this transfer.
+    @PluginMethod
+    public synchronized void createDownload(PluginCall call) {
+        String filename = call.getString("filename", "");
+        int size = call.getInt("size", 0);
+        if (!filename.matches("[A-Za-z0-9][A-Za-z0-9._ -]{0,179}") || size <= 0 || size > 64 * 1024 * 1024) {
+            call.reject("Invalid download name or size.");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, filename);
+        openPicker(call, intent, "downloadPicked");
+    }
+
+    @ActivityCallback
+    private void downloadPicked(PluginCall call, ActivityResult result) {
+        getBridge().execute(() -> beginDownload(call, result));
+    }
+
+    private synchronized void beginDownload(PluginCall call, ActivityResult result) {
+        pending = false;
+        if (call == null) return;
+        Uri uri = pickedUri(result);
+        JSObject response = new JSObject();
+        if (uri == null) { call.resolve(response); return; }
+        if (!"content".equals(uri.getScheme()) || uri.equals(selected)) {
+            call.reject("Choose a separate destination for the download.");
+            return;
+        }
+        try {
+            download = getContext().getContentResolver().openOutputStream(uri, "wt");
+            if (download == null) throw new java.io.IOException();
+            downloadId = java.util.UUID.randomUUID().toString();
+            downloadSize = call.getInt("size", 0);
+            written = 0;
+            response.put("downloadId", downloadId);
+            call.resolve(response);
+        } catch (Exception error) { closeDownload(); call.reject("Android could not open the download destination."); }
+    }
+
+    @PluginMethod
+    public synchronized void writeDownload(PluginCall call) {
+        if (download == null || !downloadId.equals(call.getString("downloadId", ""))) {
+            call.reject("This download is no longer open.");
+            return;
+        }
+        if (call.getBoolean("cancel", false)) { closeDownload(); call.resolve(); return; }
+        try {
+            String data = call.getString("data", "");
+            if (call.getInt("offset", -1) != written || data.isEmpty() || data.length() > 262144) throw new java.io.IOException();
+            byte[] bytes = Base64.decode(data, Base64.NO_WRAP);
+            if (bytes.length == 0 || bytes.length > downloadSize - written) throw new java.io.IOException();
+            download.write(bytes);
+            written += bytes.length;
+            if (written == downloadSize) {
+                download.close();
+                download = null;
+                downloadId = null;
+            }
+            JSObject response = new JSObject();
+            response.put("written", written);
+            call.resolve(response);
+        } catch (Exception error) { closeDownload(); call.reject("Android could not finish the download. The copy may be incomplete."); }
+    }
+
+    private synchronized void closeDownload() {
+        if (download != null) try { download.close(); } catch (Exception ignored) { }
+        download = null;
+        downloadId = null;
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        closeDownload();
+        super.handleOnDestroy();
     }
 
     @PluginMethod

@@ -111,6 +111,12 @@
     return webllm.hasModelInCache(modelId, webllm.prebuiltAppConfig);
   }
 
+  async function supportsImages(modelId) {
+    const webllm = await loadModule();
+    return webllm.prebuiltAppConfig.model_list.some(record =>
+      record.model_id === modelId && record.model_type === webllm.ModelType.VLM);
+  }
+
   function progressValue(value) {
     const text = String(value?.text || value?.stage || '').trim();
     const fraction = Number(value?.progress);
@@ -247,23 +253,42 @@
       engine = await ensureEngine(modelId, onProgress);
       preparing = false;
       check();
-      const inputText = messages.map(item => `${item.role || 'user'}\n${typeof item.content === 'string' ? item.content : JSON.stringify(item.content)}`).join('\n\n');
+      // Reuse the active model's @mlc-ai/web-llm catalog override. Reserve
+      // output space before estimating input and recording the usage hold.
+      const catalog = (await state.module)?.prebuiltAppConfig?.model_list;
+      const contextTokens = catalog?.find(item => item.model_id === modelId)?.overrides?.context_window_size;
+      if (Number.isSafeInteger(contextTokens) && contextTokens > 0) {
+        messages = window.HexiGridBrowserChat?.fitRoomMessages?.(messages, (contextTokens - tokenLimit) * 4, 'webllm') ?? messages;
+      }
+      check();
+      // The text reservation must never carry the owner's local image bytes.
+      const inputText = messages.map(item => `${item.role || 'user'}\n${Array.isArray(item.content)
+        ? item.content.map(part => part.type === 'text' ? part.text : '[image]').join('\n')
+        : item.content}`).join('\n\n');
       usageReservation = await window.hexigridCheckUsageBudget?.({ model: model || modelId, agentId, inputText, maxOutputTokens: tokenLimit, roomId, turnRequestId, parentMessageId, workspaceContextTag });
       if (signal.aborted) { reportUnconfirmed(usageReservation); usageReservation = null; }
       check();
       const dispatchStartedAt = Date.now();
       generating = true;
+      onProgress?.({ generating: true, processingPrompt: true });
       const stream = await engine.chat.completions.create({ messages, temperature: 0.7, max_tokens: Math.min(tokenLimit, usageReservation?.outputTokenLimit || tokenLimit), stream: true, stream_options: { include_usage: true } });
       let content = '';
       let usage = null;
+      let nextProgressAt = 0;
       for await (const chunk of stream) {
         if (signal.aborted) continue;
-        content += chunk?.choices?.[0]?.delta?.content || '';
         if (chunk?.usage) usage = chunk.usage;
-        onProgress?.({ text: content.slice(-240), progress: null, generating: true });
+        const delta = chunk?.choices?.[0]?.delta?.content;
+        if (!delta) continue;
+        content += delta;
+        const now = Date.now();
+        if (now < nextProgressAt) continue;
+        nextProgressAt = now + 250;
+        onProgress?.({ text: window.HexiGridAndroidContent ? 'Generating…' : content.slice(-240), progress: null, generating: true, characters: content.length });
       }
       check();
       if (!content.trim()) throw runtimeError('The on-device model returned no text. Try a smaller model or another connection.');
+      if (window.HexiGridAndroidContent) content = window.HexiGridAndroidContent.filter(content);
       return { content: content.trim().slice(0, 20000), inputTokens: Number.isSafeInteger(usage?.prompt_tokens) ? usage.prompt_tokens : null, outputTokens: Number.isSafeInteger(usage?.completion_tokens) ? usage.completion_tokens : null, modelId, elapsedMs: Math.max(0, Date.now() - dispatchStartedAt),
         ...(usageReservation?.reservationId ? { usageReservationId: usageReservation.reservationId } : {}) };
     })();
@@ -312,6 +337,6 @@
     });
   }
 
-  window.HexiGridOnDevice = Object.freeze({ capabilities, supportedModels, hasCachedModel, complete, unload, clearCache, cancelLoad, retryLoad, retry: (options) => complete(options), activeModel: () => state.modelId, failureGuidance });
+  window.HexiGridOnDevice = Object.freeze({ capabilities, supportedModels, supportsImages, hasCachedModel, complete, unload, clearCache, cancelLoad, retryLoad, retry: (options) => complete(options), activeModel: () => state.modelId, failureGuidance });
   window.addEventListener?.('pagehide', unload);
 })();

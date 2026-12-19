@@ -26,6 +26,36 @@ const evidenceText = 'The signed owner inspection confirms code 3914 and the wes
 const condition = 'Only while the local tunnel is active.';
 const unsupported = 'Atlas Ops relay has a hidden emergency tunnel under the north stairs.';
 
+test('duplicate current claims leave room for another fact without merging conditions or history', async t => {
+  const root = await mkdtemp(path.join(process.cwd(), '.memory-normal-use-quality-'));
+  const store = new DatedMemoryStore({ root: path.join(root, 'logs') });
+  const rag = new LocalMemoryRag({ root: path.join(root, 'index'), store });
+  t.after(async () => { await rag.close(); await rm(root, { recursive: true, force: true }); });
+  const add = async changes => {
+    const id = 'memory-' + crypto.randomUUID();
+    await store.append({ id, lineageId: sourceLineage, agentId: sourceAgent, contextScope: relay,
+      createdAt: date, text: currentFact, importance: 1, ...changes });
+    return id;
+  };
+  const stale = await add({ verify_by: '2026-10-01' });
+  const copy = await add({});
+  const confirmed = await add({ importance: 0.9 });
+  await store.appendVerification({ lineageId: sourceLineage, id: confirmed, expectedRevision: 0,
+    createdAt: '2026-10-02T00:00:00.000Z', by: 'owner:qa', why: 'Checked the inspection record.' });
+  const secondary = await add({ text: 'Atlas Ops relay maintenance begins at midnight.', importance: 0.1 });
+  const turn = options => buildMemoryTurnContext({ store, rag, lineageId: sourceLineage, agentId: sourceAgent,
+    scope: relay, latestMessage: 'Atlas Ops relay maintenance code west door',
+    now: () => Date.parse('2026-10-03T00:00:00.000Z'), ...options });
+  const bounded = await turn({ maxFacts: 2 });
+  assert.deepEqual(bounded.selectedFactIds, [confirmed, secondary]);
+  assert.equal(bounded.omittedCount, 2);
+  const conditional = await add({ status: 'conditional', valid_while: condition });
+  const current = await turn({});
+  assert.deepEqual(new Set(current.selectedFactIds), new Set([confirmed, conditional, secondary]));
+  const history = await turn({ asOf: '2026-10-03T00:00:00.000Z' });
+  assert.deepEqual(new Set(history.selectedFactIds), new Set([stale, copy, confirmed, secondary, conditional]));
+});
+
 test('normal-use relevance, correction, and explicit shared recall stay within synthetic scopes', async () => {
   const root = await mkdtemp(path.join(process.cwd(), '.memory-normal-use-quality-'));
   let runtimeCalls = 0;

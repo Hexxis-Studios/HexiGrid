@@ -4,9 +4,51 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { serveStaticAsset } from '../lib/static-assets.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const publicRoot = path.join(root, 'public');
+
+test('release manifests and lockfile roots agree on the app version and license', async () => {
+  const manifest = async name => JSON.parse(await readFile(path.join(root, name), 'utf8'));
+  const app = await manifest('package.json');
+  assert.equal(app.license, 'PolyForm-Noncommercial-1.0.0');
+  for (const file of ['desktop/package.json', 'mobile-android/package.json', 'package-lock.json', 'mobile-android/package-lock.json']) {
+    const item = await manifest(file);
+    assert.equal(item.version, app.version, file);
+    const entry = item.packages?.[''] || item;
+    assert.equal(entry.version, app.version, file);
+    assert.equal(entry.license, app.license, file);
+  }
+});
+
+test('workspace sync is served and cached without the removed Dot modules', async () => {
+  const context = vm.createContext({ URL });
+  vm.runInContext(await readFile(path.join(publicRoot, 'pwa-policy.js'), 'utf8'), context);
+  const { SHELL_ASSETS, LAZY_STATIC_ASSETS } = context.HexiGridPwaPolicy;
+  const cacheableAssets = new Set([...SHELL_ASSETS, ...LAZY_STATIC_ASSETS]);
+  for (const asset of ['/dot-mail.js','/dot-setup.mjs']) assert.equal(cacheableAssets.has(asset),false);
+  const modules = new Set(['/google-workspace-backup.mjs']);
+  for (const pathname of modules) {
+    let source;
+    const served = await serveStaticAsset({
+      method: 'GET', pathname, publicDir: publicRoot,
+      securityHeaders: contentType => ({ 'content-type': contentType }),
+      res: {
+        writeHead(status, headers) {
+          assert.equal(status, 200, pathname);
+          assert.match(headers['content-type'], /^text\/javascript\b/, pathname);
+        },
+        end(body) { source = body.toString('utf8'); },
+      },
+    });
+    assert.ok(served, `${pathname} must be served`);
+    assert.ok(cacheableAssets.has(pathname), `${pathname} must be cacheable`);
+    for (const [, specifier] of source.matchAll(/(?:\bfrom\s*|^import\s*)['"](\.[^'"]+)['"]/gm)) {
+      modules.add(new URL(specifier, `https://hexigrid.local${pathname}`).pathname);
+    }
+  }
+});
 const expected = new Map([
   ['/icon-192.png', [192, 192, 'any']],
   ['/icon-512.png', [512, 512, 'any']],

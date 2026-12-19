@@ -3,6 +3,7 @@ const { readFileSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { Script } = require('node:vm');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { app, BrowserWindow, session } = require('electron');
 
 const scratch = process.env.HEXIGRID_WORKSPACE_EDITOR_FIXTURE;
@@ -31,6 +32,8 @@ async function until(check, label) {
 async function main() {
   await app.whenReady();
   const { evaluatePolicy } = await import('../../lib/policy.mjs');
+  const { chatApprovalPolicy } = await import('../../public/chat-work-mode.mjs');
+  const activeChatPolicy = new AsyncLocalStorage();
   const { readAgentLinkWorkspaceFile, writeAgentLinkWorkspaceFile } = await import('../../lib/agent-link-workspace.mjs');
   const workspace = path.join(scratch, 'workspace');
   const fixtureName = 'QA editor conflict by Codex.txt';
@@ -41,6 +44,9 @@ async function main() {
 
   const server = source('server.mjs');
   const routing = new Script(`${between(server, 'function safeWorkspacePath(', 'function splitCommand(')}
+    ${between(server, 'function effectiveWorkMode(', 'function requestConnectorPolicy(')}
+    ${between(server, 'function authenticatedMemoryOwner(', 'function assertCurrentMemoryOwner(')}
+    ${between(server, 'function authStatus(', '\n}')}\n}
     ${between(server, 'function cleanString(', '\n}')}\n}
     (async () => {${between(server, '  if (method === "GET" && pathname === "/api/workspace/tree")', '  if (method === "POST" && pathname === "/api/workspace/command")')}})()`);
   const appSource = source('public/app.js');
@@ -93,7 +99,8 @@ async function main() {
     }
     return routing.runInNewContext({ method, url, pathname: url.pathname, req: request, res: null,
       fs, path, Buffer, WORKSPACE_DIR: workspace, state: { settings: { approvalPolicy: 'full', workMode: 'build' } },
-      evaluatePolicy, readAgentLinkWorkspaceFile, writeAgentLinkWorkspaceFile,
+      activeChatPolicy, chatApprovalPolicy, evaluatePolicy, readAgentLinkWorkspaceFile, writeAgentLinkWorkspaceFile,
+      sessionForRequest: current => current === request ? { id: 'local-editor', authMethod: 'local' } : null,
       readBody: async () => body, addActivity() {}, addReceipt: receipt => receipts.push(receipt), saveState: async () => {},
       json: (_res, status, data) => Response.json(data, { status }),
     });
@@ -109,6 +116,8 @@ async function main() {
   const save = '[data-action="save-workspace-file"]';
   const reload = '[data-action="reload-workspace-file"]';
   const contents = 'document.querySelector("#workspaceEditor").value';
+  const filePath = 'document.querySelector("#workspacePathInput").value';
+  const changePath = value => `${filePath} = ${JSON.stringify(value)}; document.querySelector('#workspacePathInput').dispatchEvent(new Event('input', { bubbles: true }))`;
   const open = click('#workspaceFiles [data-action="open-workspace-file"]');
   const edit = text => `${contents} = ${JSON.stringify(text)}; document.querySelector('#workspaceEditor').dispatchEvent(new Event('input', { bubbles: true }))`;
   const status = name => `document.querySelector('#workspaceDraftStatus').dataset.state === ${JSON.stringify(name)}`;
@@ -167,7 +176,43 @@ async function main() {
     assert.notEqual(writes[2].expectedSha256, writes[1].expectedSha256);
     assert.equal(await fs.readFile(file, 'utf8'), 'Second window reconciled the file.\n');
     assert.equal(receipts.length, 2);
-    console.log('Two Chromium windows preserved the stale draft and saved bytes, then reloaded and saved the reconciled revision.');
+
+    // The first window still has newer typing based on the previous revision.
+    await first(click(save));
+    await until(() => first(status('conflict')), 'conflict in the first window');
+    assert.equal(await first(contents), laterText);
+    const occupiedName = 'QA occupied name by Codex.txt';
+    const occupied = path.join(workspace, occupiedName);
+    await fs.writeFile(occupied, 'Keep this file too.');
+    await first(changePath(occupiedName));
+    assert.equal(await first(`document.querySelector('${save}').textContent`), 'Save a copy');
+    await first(click(save));
+    await until(() => first(`${status('conflict')} && ${disabled}`), 'refused copy over another file');
+    assert.equal(writes[4].createOnly, true);
+    assert.equal(await fs.readFile(occupied, 'utf8'), 'Keep this file too.');
+    assert.equal(await first(contents), laterText);
+    assert.equal(receipts.length, 2);
+    await first(changePath('/' + fixtureName));
+    assert.equal(await first(disabled), true);
+    const copyName = 'QA draft copy by Codex.txt';
+    const copy = path.join(workspace, copyName);
+    await first(changePath(copyName));
+    await first(click(save));
+    await until(() => first(status('saved')), 'saved copy using a relative name');
+    assert.equal(await first(filePath), '/' + copyName);
+    assert.equal(await first(contents), laterText);
+    assert.equal(writes[5].createOnly, true);
+    assert.equal(writes[5].expectedSha256, undefined);
+    assert.equal(await fs.readFile(copy, 'utf8'), laterText);
+    await first(edit('Continue editing the copy.'));
+    await first(click(save));
+    await until(() => first(status('saved')), 'subsequent save on the copy');
+    assert.match(writes[6].expectedSha256, /^[a-f0-9]{64}$/);
+    assert.equal(await fs.readFile(copy, 'utf8'), 'Continue editing the copy.');
+    assert.equal(await fs.readFile(file, 'utf8'), 'Second window reconciled the file.\n');
+    assert.equal(reads, 3, 'saving a copy must never reload the editor');
+    assert.equal(receipts.length, 4);
+    console.log('Two Chromium windows recovered conflicts through both explicit reload and saving a separate, editable copy.');
   } finally {
     releaseFirstSave();
     console.log('Chromium fixture PIDs:', app.getAppMetrics().map(process => process.pid).join(', '));

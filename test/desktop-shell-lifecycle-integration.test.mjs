@@ -12,7 +12,7 @@ const mainSource = await fs.readFile(path.join(root, 'desktop/main.cjs'), 'utf8'
 
 function makeDesktopHarness({ pickerResult = { canceled: false, filePaths: ['C:/HexiGrid Backups'] }, pickerError,
   showMessageBox = async () => ({ response: 1 }), getSources = async () => [], initialGrants = {},
-  ownerStatus = { authenticated: false } } = {}) {
+  ownerStatus = { authenticated: false }, platform = 'win32', trayError } = {}) {
   const calls = { engineStops: 0, quits: 0, picker: 0, tray: null, window: null, ipc: new Map(), savedGrants: [] };
   let finishStop;
   const stopGate = new Promise(resolve => { finishStop = resolve; });
@@ -29,9 +29,10 @@ function makeDesktopHarness({ pickerResult = { canceled: false, filePaths: ['C:/
     whenReady: async () => {},
     setName() {},
     setAppUserModelId() {},
+    setToastActivatorCLSID(id) { calls.toastActivator = id; },
     setToastActivatorCLSID() {},
     setPath() {},
-    getPath(name) { return name === 'appData' ? 'C:/Users/QA/AppData/Roaming' : 'C:/Users/QA/AppData/Local/HexiGrid'; },
+    getPath(name) { return name === 'appData' ? 'C:/Profiles/QA/AppData/Roaming' : 'C:/Profiles/QA/AppData/Local/HexiGrid'; },
     getLoginItemSettings: () => ({ openAtLogin: false }),
     setLoginItemSettings: async () => {},
     quit() {
@@ -56,6 +57,7 @@ function makeDesktopHarness({ pickerResult = { canceled: false, filePaths: ['C:/
       calls.window = this;
     }
     setMenuBarVisibility(value) { this.actions.push(['menu-bar', value]); }
+    setMenu(menu) { this.menu = menu; }
     isMinimized() { return this.minimized; }
     restore() { this.minimized = false; this.actions.push(['restore']); }
     show() { this.actions.push(['show']); }
@@ -66,7 +68,7 @@ function makeDesktopHarness({ pickerResult = { canceled: false, filePaths: ['C:/
   }
 
   class FakeTray extends EventEmitter {
-    constructor(icon) { super(); this.icon = icon; calls.tray = this; }
+    constructor(icon) { super(); if (trayError) throw trayError; this.icon = icon; calls.tray = this; }
     setToolTip(value) { this.tooltip = value; }
     setContextMenu(menu) { this.menu = menu; }
   }
@@ -105,6 +107,8 @@ function makeDesktopHarness({ pickerResult = { canceled: false, filePaths: ['C:/
     './engine.cjs': { startEngine: async () => engine },
     './policy.cjs': require('../desktop/policy.cjs'),
     './autostart.cjs': require('../desktop/autostart.cjs'),
+    './host.cjs': require('../desktop/host.cjs'),
+    './app-update.cjs': require('../desktop/app-update.cjs'),
     './embedded-browser.cjs': { installEmbeddedBrowser() {} },
     './guest-workspace.cjs': require('../desktop/guest-workspace.cjs'),
     './entertainment-games.cjs': require('../desktop/entertainment-games.cjs')
@@ -116,7 +120,7 @@ function makeDesktopHarness({ pickerResult = { canceled: false, filePaths: ['C:/
   module.paths = Module._nodeModulePaths(path.dirname(filename));
   module.require = mockedRequire;
   const simulatedProcess = {
-    platform: 'win32', argv: [], execPath: process.execPath, env: {}
+    platform, argv: [], execPath: process.execPath, env: {}
   };
   module._compile(`const process = ${JSON.stringify(simulatedProcess)};\n${mainSource}`, filename);
 
@@ -134,6 +138,31 @@ test('desktop Games checks the main frame and owner session before opening a fil
   const paired = await games({ sender: contents, senderFrame: contents.mainFrame }, 'save-engine', item);
   assert.match(paired.error, /workspace owner/);
   assert.equal(calls.picker, 0);
+});
+
+test('Linux offers Quit without a tray and keeps running when the window is hidden', async () => {
+  const { desktop, calls, finishStop } = makeDesktopHarness({ platform: 'linux' });
+  const { window } = await desktop.startDesktop({ root, node: process.execPath });
+  assert.ok(window.actions.some(([name, visible]) => name === 'menu-bar' && visible));
+  window.emit('close', { preventDefault() {} });
+  assert.equal(calls.engineStops, 0);
+  const quit = window.menu[0].submenu.find(item => item.label === 'Quit HexiGrid');
+  assert.equal(quit.accelerator, 'Ctrl+Q');
+  quit.click();
+  assert.equal(calls.engineStops, 1);
+  finishStop();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.quits, 2);
+});
+
+test('a Linux tray startup failure still stops the owned engine on quit', async () => {
+  const { app, desktop, calls, finishStop } = makeDesktopHarness({ platform: 'linux', trayError: new Error('tray failure') });
+  await assert.rejects(desktop.startDesktop({ root, node: process.execPath }), /tray failure/);
+  assert.equal(app.quit().prevented, true);
+  assert.equal(calls.engineStops, 1);
+  finishStop();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.quits, 2);
 });
 
 test('desktop quit completes when stopping its engine fails', async () => {
@@ -163,6 +192,7 @@ test('desktop startup wires tray restore, close-to-tray, owned-engine quit, and 
   assert.ok(calls.tray, 'startDesktop constructs the native tray');
   assert.equal(calls.tray.tooltip, 'HexiGrid · Local workspace');
 
+  assert.equal(calls.window.options.webPreferences.backgroundThrottling, true);
   calls.window.actions.length = 0;
   calls.window.minimized = true;
   calls.tray.emit('click');

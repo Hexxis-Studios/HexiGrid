@@ -1,0 +1,74 @@
+// Copyright (c) Tailscale Inc & contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+//go:build js || ((linux || darwin) && ts_debug_websockets)
+
+package derphttp
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"sync"
+
+	"github.com/coder/websocket"
+	"tailscale.com/net/wsconn"
+)
+
+const canWebsockets = true
+
+func init() {
+	dialWebsocketFunc = dialWebsocket
+}
+
+var dotDERPDenied atomic.Bool
+var excluded sync.Map
+
+func excludeRelay(host string) {
+    excluded.Store(host, true)
+    log.Printf("Relay excluded for this process: %s", host)
+    for _, candidate := range tailcfg.DotAllowedRelayHosts() {
+        if _, denied := excluded.Load(candidate); !denied { return }
+    }
+    dotDERPDenied.Store(true)
+}
+
+func dialWebsocket(ctx context.Context, urlStr string) (net.Conn, error) {
+	u, parseErr := url.Parse(urlStr)
+	if parseErr != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "wss" && u.Scheme != "https") {
+		return nil, fmt.Errorf("DERP WSS refused non-TLS or invalid destination before dialing")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if dotDERPDenied.Load() {
+		return nil, fmt.Errorf("DERP WSS suppressed after explicit denial")
+	}
+	if _, denied := excluded.Load(host); denied || host == "derp27d.tailscale.com" {
+		log.Printf("DERP WSS refused before dial: %s was previously denied by policy", host)
+		return nil, fmt.Errorf("DERP WSS to previously denied relay was not attempted")
+	}
+	log.Printf("DERP WSS selected relay host: %s", host)
+	c, res, err := websocket.Dial(ctx, urlStr, &websocket.DialOptions{
+		Subprotocols: []string{"derp"},
+	})
+	if err != nil {
+		if res != nil {
+			log.Printf("DERP WSS upgrade error: HTTP %s", res.Status)
+			if res.StatusCode == 401 || res.StatusCode == 403 {
+				dotDERPDenied.Store(true)
+			}
+		} else {
+			text := err.Error()
+			text = strings.ReplaceAll(text, urlStr, "[URL redacted]")
+			text = strings.ReplaceAll(text, u.String(), "[URL redacted]")
+			log.Printf("DERP WSS dial error: %s", text)
+		}
+		return nil, err
+	}
+	log.Printf("DERP WSS connected to selected relay: %s", host)
+	netConn := wsconn.NetConn(context.Background(), c, websocket.MessageBinary, urlStr)
+	return netConn, nil
+}

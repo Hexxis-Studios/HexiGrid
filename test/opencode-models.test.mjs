@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseOpenCodeModels } from '../lib/opencode-models.mjs';
+import { parseOpenCodeModels, parseOpenCodeV2Models } from '../lib/opencode-models.mjs';
+
+test('OpenCode 2 prices use every reported rate tier and do not expose provider settings', () => {
+  const example = { id: 'big-pickle', modelID: 'big-pickle', providerID: 'opencode', name: 'Big Pickle', type: 'chat',
+    enabled: true, settings: { apiKey: 'private-fixture-key' }, capabilities: { tools: true, input: ['text'] },
+    cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }] };
+  const catalog = parseOpenCodeV2Models({ data: [example, { ...example, id: 'metered', cost: [...example.cost, { input: 1, output: 0 }] },
+    { ...example, id: 'hidden', enabled: false }, { ...example, id: 'missing-prices', cost: [] }] });
+  assert.deepEqual(catalog.map(item => [item.id, item.free]), [['opencode/big-pickle', true], ['opencode/metered', false], ['opencode/missing-prices', false]]);
+  assert.doesNotMatch(JSON.stringify(catalog), /private-fixture-key/);
+});
 import { runHarnessProcess } from '../lib/harnesses.mjs';
 
 test('oversized harness output reports an error instead of returning a partial catalog', async () => {

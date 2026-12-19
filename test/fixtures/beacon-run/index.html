@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Beacon Run</title>
+<style>
+  body { margin:0; background:#111827; color:white; text-align:center; font:16px system-ui }
+  h1 { margin:0; line-height:56px; font-size:26px }
+  p { margin:0; line-height:40px }
+  main { margin:auto; width:480px; display:grid; grid-template-columns:repeat(5,96px) }
+  main button { height:96px; border:4px solid #111827; border-radius:16px; cursor:pointer }
+  main button:focus-visible { outline:2px solid white }
+  footer { margin-top:20px }
+  footer button { margin-left:20px; padding:8px 16px; cursor:pointer }
+</style>
+<h1>Beacon Run</h1>
+<p>Move blue to gold in six steps. Choose an adjacent tile and avoid red.</p>
+<main></main>
+<footer><output>Loading…</output><button>Restart</button></footer>
+<script type="module" src="game.mjs"></script>

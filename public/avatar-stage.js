@@ -1,26 +1,65 @@
 (() => {
-  let current = null, selected = '', loading = false, timer = null, localExpression = '';
+  let current = null, session = null, localExpression = '';
   const $ = selector => document.querySelector(selector);
+  const settings = () => $('.bridge-call-settings');
+  function activeAgent() {
+    const panel = settings();
+    return state.activeView === 'device-sharing' && !document.hidden && panel?.open && !panel.hidden
+      ? $('#avatarStageAgent')?.value : '';
+  }
+  function active(request) {
+    return request && request === session && request.id === activeAgent();
+  }
+  function releaseBody() {
+    const stage = $('#avatarStageBody');
+    stage.hidden = true;
+    const model = stage.querySelector('model-viewer') || stage.querySelector('hexi-vrm-viewer');
+    if (model?.paused === false) model.pause();
+    stage.innerHTML = '';
+    delete stage.dataset.asset;
+    localExpression = '';
+    $('#avatarStageExpressionLabel').hidden = true;
+    $('#avatarStageExpression').innerHTML = '<option value="">Model default</option>';
+    $('#avatarStageAnimation').innerHTML = '<option value="">Default animation</option>';
+    $('#avatarStageAnimation').disabled = $('#avatarStagePlay').disabled = true;
+  }
+  function sync() {
+    const id = activeAgent();
+    if (session && id !== session.id) {
+      clearInterval(session.timer);
+      session.controller.abort();
+      session = current = null;
+      releaseBody();
+    }
+    if (session) return;
+    $('#avatarStageToggle').disabled = true;
+    $('#avatarStageStatus').textContent = id ? 'Loading avatar controls…' : 'Add an agent to use an avatar.';
+    if (!id) return;
+    session = { id, controller: new AbortController(), timer: setInterval(refresh, 3000) };
+    void refresh();
+  }
   async function refresh() {
-    if (loading || state.activeView !== 'integrations') return;
-    const select = $('#avatarStageAgent');
-    if (!select?.value) return;
-    const agentId = select.value;
-    loading = true;
+    const request = session;
+    if (!active(request) || request.loading || request.saving) return;
+    request.loading = true;
     try {
-      const result = await api(`/api/agents/${encodeURIComponent(agentId)}/avatar-presence`);
-      if (select.value !== agentId) return;
-      current = result.avatar; selected = agentId; paint();
-    } catch (error) { $('#avatarStageStatus').textContent = error.message; }
-    finally { loading = false; }
+      const result = await api(`/api/agents/${encodeURIComponent(request.id)}/avatar-presence`, { signal: request.controller.signal });
+      if (!active(request) || request.saving || result.avatar.revision < current?.revision) return;
+      current = result.avatar;
+      paint();
+    } catch (error) {
+      if (active(request)) $('#avatarStageStatus').textContent = error.message;
+    } finally { request.loading = false; }
   }
   function paint() {
-    if (!current || selected !== $('#avatarStageAgent')?.value) return;
+    if (!current || !active(session)) return;
+    const selected = session.id;
     const item = agent(selected), stage = $('#avatarStageBody');
     const source = item?.avatarModel?.url || item?.avatarImage || '';
     const kind = item?.avatarModel?.url ? '3d' : '2d';
     const format = item?.avatarModel?.format || 'glb';
     const key = `${selected}:${kind}:${format}:${source}`;
+    if (stage.dataset.asset && (!current.visible || stage.dataset.asset !== key)) releaseBody();
     if (current.visible && stage.dataset.asset !== key) {
       stage.dataset.asset = key;
       localExpression = '';
@@ -86,36 +125,53 @@
         ? 'Image could not load. Edit this agent to choose another avatar image.'
         : `${current.state} · revision ${current.revision} · ${current.visible ? 'visible' : 'hidden'} · ${kind === '3d' ? '3D model; loads when shown' : source ? '2D image' : 'initials; add an image or GLB in Edit agent'}`;
     }
+    $('#avatarStageToggle').disabled = false;
     $('#avatarStageToggle').textContent = current.visible ? 'Hide avatar' : 'Show avatar';
     $('#avatarStagePlay').textContent = current.playing ? 'Pause animation' : 'Play animation';
     $('#avatarStagePlay').disabled = !model;
     $('#avatarStageAnimation').disabled = !model || !(model.availableAnimations || []).length;
   }
   async function change(patch) {
-    if (!current || selected !== $('#avatarStageAgent').value) return;
-    const agentId = selected;
+    const request = session;
+    if (!current || !active(request) || request.saving) return;
+    request.saving = true;
     try {
-      const result = await api(`/api/agents/${encodeURIComponent(agentId)}/avatar-presence`, { method: 'PATCH', body: JSON.stringify({ ...patch, expectedRevision: current.revision }) });
-      if ($('#avatarStageAgent').value === agentId) { current = result.avatar; paint(); }
-    } catch (error) { const message = error.message; current = null; await refresh(); $('#avatarStageStatus').textContent = message; }
+      const result = await api(`/api/agents/${encodeURIComponent(request.id)}/avatar-presence`, { method: 'PATCH', body: JSON.stringify({ ...patch, expectedRevision: current.revision }) });
+      if (active(request)) { current = result.avatar; paint(); }
+    } catch (error) {
+      if (!active(request)) return;
+      request.saving = false;
+      await refresh();
+      if (active(request)) $('#avatarStageStatus').textContent = error.message;
+    } finally { request.saving = false; }
   }
+  let observedPanel;
+  const observer = new MutationObserver(sync);
   function render() {
+    if (state.activeView !== 'device-sharing') {
+      if (session) sync();
+      return;
+    }
     const select = $('#avatarStageAgent');
     if (!select) return;
     const value = select.value;
     const agents = (state.data?.agents || []).filter(item => item.status !== 'suspended');
-    select.innerHTML = agents.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(agentListLabel(item))}</option>`).join('') || '<option value="">No agents yet</option>';
+    const nameCounts = typeof chatAgentNameCounts === 'function' ? chatAgentNameCounts(state.data?.agents || []) : undefined;
+    select.innerHTML = agents.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(agentListLabel(item, nameCounts))}</option>`).join('') || '<option value="">No agents yet</option>';
     select.value = agents.some(item => item.id === value) ? value : agents[0]?.id || '';
-    $('#avatarStageToggle').disabled = !select.value;
-    if (selected !== select.value || !select.value) {
-      current = null; localExpression = ''; $('#avatarStageBody').hidden = true;
-      $('#avatarStageStatus').textContent = select.value ? 'Loading avatar controls…' : 'Add an agent to use an avatar.';
+    const panel = settings();
+    if (panel && panel !== observedPanel) {
+      observer.disconnect();
+      observer.observe(panel, { attributes: true, attributeFilter: ['hidden', 'open'] });
+      observedPanel = panel;
     }
-    if (state.activeView === 'integrations') void refresh();
-    if (!timer) timer = setInterval(() => { if (state.activeView === 'integrations' && !document.hidden) void refresh(); }, 3000);
+    sync();
+    if (current) paint();
   }
+  window.addEventListener('hexigrid:view-change', render);
+  document.addEventListener('visibilitychange', () => { if (observedPanel) sync(); });
   document.addEventListener('change', event => {
-    if (event.target.id === 'avatarStageAgent') { current = null; $('#avatarStageBody').hidden = true; $('#avatarStageStatus').textContent = 'Loading avatar controls…'; void refresh(); }
+    if (event.target.id === 'avatarStageAgent') sync();
     if (event.target.id === 'avatarStageAnimation') void change({ animation: event.target.value });
     if (event.target.id === 'avatarStageExpression') { localExpression = event.target.value; paint(); }
   });

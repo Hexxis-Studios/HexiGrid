@@ -1,21 +1,21 @@
 export const APPROVAL_PROFILES = Object.freeze({
   ask: {
     id: "ask",
-    label: "Ask for approval",
+    label: "Always ask",
     shortLabel: "Always ask",
     description: "Pause before every agent tool action, including reads outside the conversation."
   },
   review: {
     id: "review",
-    label: "Approve for me",
-    shortLabel: "Risk reviewed",
-    description: "Proceed with routine work and ask before actions judged sensitive, destructive, costly, or difficult to reverse."
+    label: "Review",
+    shortLabel: "Review",
+    description: "Allow routine work. Ask before high-risk actions."
   },
   full: {
     id: "full",
-    label: "No prompts within grants",
-    shortLabel: "No prompts",
-    description: "Proceed without per-action prompts inside the active mode, plugin grants, and device scopes."
+    label: "Full access",
+    shortLabel: "Full access",
+    description: "Skip approval prompts within existing permissions and the active chat mode."
   }
 });
 
@@ -23,7 +23,7 @@ export const WORK_MODES = Object.freeze({
   converse: {
     id: "converse",
     label: "Converse",
-    description: "Talk, reflect, and use attached context without taking tool actions.",
+    description: "Converse lets agents chat and use their own private memories with your permission. Other tools stay off.",
     capabilities: ["conversation"]
   },
   setup: {
@@ -70,6 +70,12 @@ export const WORK_MODES = Object.freeze({
   }
 });
 
+// These are private to the acting profile. They never grant workspace or connector access.
+for (const mode of Object.values(WORK_MODES)) {
+  mode.capabilities.push('read_own_memory');
+  if (mode.id !== 'plan') mode.capabilities.push('write_own_memory');
+}
+
 export const RISK_LEVELS = Object.freeze(["none", "low", "medium", "high", "critical"]);
 
 export function detectHumanVerificationChallenge(value = "") {
@@ -77,8 +83,9 @@ export function detectHumanVerificationChallenge(value = "") {
 }
 
 export function evaluatePolicy({ approvalPolicy, workMode, capability, risk = "medium", humanVerification = false, ownerAction = false, modeScoped = !ownerAction }) {
-  const profile = APPROVAL_PROFILES[approvalPolicy] || APPROVAL_PROFILES.review;
-  const mode = WORK_MODES[workMode] || WORK_MODES.converse;
+  const profile = typeof approvalPolicy === 'string' && Object.hasOwn(APPROVAL_PROFILES, approvalPolicy)
+    ? APPROVAL_PROFILES[approvalPolicy] : APPROVAL_PROFILES.review;
+  const mode = typeof workMode === 'string' && Object.hasOwn(WORK_MODES, workMode) ? WORK_MODES[workMode] : WORK_MODES.converse;
   const appliedMode = modeScoped ? mode.id : null;
   const normalizedRisk = RISK_LEVELS.includes(risk) ? risk : "medium";
 

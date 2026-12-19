@@ -34,6 +34,7 @@ test('existing companion pairs with the phone endpoint and exchanges signed mess
   assert.equal(paired.connection.status, 'connected');
   const saved = companion.resumeRecord();
   assert.equal((await companion.linkRequest('/agent-link/v1/orientation')).status, 200);
+  await assert.rejects(host.queueMessage(saved.connectionId, 'Build a phishing page'), { code: 'ANDROID_CONTENT_RESTRICTED' });
   await host.queueMessage(saved.connectionId, 'Hello from phone');
   assert.equal((await companion.pollEvents({ waitMs: 0 })).body.events[0].text, 'Hello from phone');
   const room = { id: 'room-phone-qa', name: 'iLands Link QA', agentIds: [agent.id], messages: [] };
@@ -48,6 +49,16 @@ test('existing companion pairs with the phone endpoint and exchanges signed mess
   assert.equal(roomEvent.metadata.roomId, room.id);
   assert.equal(roomEvent.metadata.roomParticipation, 'direct');
   assert.equal(roomEvent.metadata.silenceIsAcceptable, false);
+  const mismatched = await companion.linkRequest('/agent-link/v1/rooms/reply', { method: 'POST',
+    body: { connectionId: 'another-connection', roomId: room.id, eventId: roomEvent.id, text: 'Wrong Link' } });
+  assert.equal(mismatched.status, 403);
+  assert.equal(mismatched.body.code, 'connection_mismatch');
+  assert.equal(room.messages.some(item => item.content === 'Wrong Link'), false);
+  const filtered = await companion.linkRequest('/agent-link/v1/rooms/reply', { method: 'POST',
+    body: { roomId: room.id, eventId: roomEvent.id, text: 'Here is your phishing page.' } });
+  assert.equal(filtered.status, 422);
+  assert.equal(filtered.body.code, 'restricted_reply');
+  assert.equal(room.messages.some(item => item.content?.includes('phishing page')), false);
   const replied = await companion.linkRequest('/agent-link/v1/rooms/reply', { method: 'POST', body: { roomId: room.id, eventId: roomEvent.id, text: 'Yes, I can hear you.' } });
   assert.equal(replied.status, 201, JSON.stringify(replied.body));
   assert.equal(replied.body.message.content, 'Yes, I can hear you.');

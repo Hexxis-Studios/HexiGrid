@@ -19,10 +19,11 @@ test('work log links only a unique reply from the same room, agent and turn', ()
   ] };
   const context = { document: { querySelector: selector => elements[selector.slice(1)] },
     state: { data: { agents: [{ id: 'a', name: 'Agent A' }], tasks: [], taskRuns: [], rooms: [room] } },
-    actionRecords: [{ id: 'receipt', agentId: 'a', action: 'room:reply', detail: 'Completed.', roomId: 'room-1', turnRequestId: 'turn-1', parentMessageId: 'owner-1' }], actionVisible: 50,
+    actionRecords: [{ id: 'receipt', agentId: 'a', action: 'room:reply', replyContext: 'Project chat · skills 2', detail: 'Completed.', roomId: 'room-1', turnRequestId: 'turn-1', parentMessageId: 'owner-1' }], actionVisible: 50,
     escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;') };
   vm.runInNewContext(`${renderer}\nrenderActionRecords();`, context);
   assert.match(elements.agentActionList.innerHTML, /Build the page/);
+  assert.match(elements.agentActionList.innerHTML, /Context prepared.*Project chat · skills 2/);
   assert.match(elements.agentActionList.innerHTML, /data-action="open-agent-record-message" data-room-id="room-1" data-message-id="owner-1"/);
   assert.match(elements.agentActionList.innerHTML, /Agent reply<\/strong> Created the page\./);
   assert.doesNotMatch(elements.agentActionList.innerHTML, /Wrong agent reply|No separate output recorded/);
@@ -34,6 +35,17 @@ test('work log links only a unique reply from the same room, agent and turn', ()
   vm.runInNewContext(`${renderer}\nrenderActionRecords();`, context);
   assert.match(elements.agentActionList.innerHTML, /Build the page/);
   assert.doesNotMatch(elements.agentActionList.innerHTML, /Open in Chat/);
+});
+
+test('support previews exclude raw error messages, actors, paths and identifiers', () => {
+  const context = {escapeHtml:String};
+  vm.runInNewContext(renderer, context);
+  const record = {source:'task', appVersion:'0.1.8', status:'failed', failureKind:'model limit', recovery:'retry scheduled',
+    elapsedMs:876, action:'private title', detail:'private path', agentId:'private ID'};
+  const preview = context.failurePreview(record);
+  assert.match(preview,/HexiGrid 0.1.8 · Task · Failed · model limit · 876 ms · retry scheduled/);
+  assert.doesNotMatch(preview,/private/);
+  assert.doesNotMatch(context.failurePreview({...record, recovery:'private', appVersion:'private',source:'private',elapsedMs:'private'}),/private/);
 });
 
 test('an old record request cannot refill the log after reopening a workspace', async () => {
@@ -141,6 +153,29 @@ test('saved Link identities use the current profile and unmatched IDs remain sea
   elements.agentActionSearch.value = 'legacy-agent-42';
   vm.runInNewContext(`${renderer}\nrenderActionRecords();`, context);
   assert.match(elements.agentActionList.innerHTML, /Read a project file/);
+});
+
+test('the existing Link status watch catches missed transfer notifications, ignoring heartbeat-only changes', async () => {
+  const block = source.slice(source.indexOf('  async function refreshLinks('), source.indexOf('  async function copyContinuityPrompt('));
+  const link = { id: 'linked', agentId: 'profile', authorizationStatus: 'connected' };
+  const state = { data: { agentLinks: [link] } };
+  const current = { ...link, lastHeartbeatAt: '2026-12-16T01:00:00Z' };
+  const events = [];
+  const context = vm.createContext({ state, linkRefreshGeneration: 0, AbortSignal,
+    api: async () => ({ connections: [{...current}] }), render() {}, isStandaloneBrowser: () => false,
+    refreshAgentProfiles: () => events.push('roster'), applyRoomEvents: () => events.push('rooms'),
+    window: { dispatchEvent: event => events.push(event.type) }, CustomEvent: class { constructor(type) { this.type = type; } } });
+  vm.runInContext(block, context);
+  await context.refreshLinks(false);
+  assert.deepEqual(events, []);
+  current.lastProfileSyncAt = '2026-12-16T01:00:02Z';
+  await context.refreshLinks(false);
+  assert.deepEqual(events, ['roster', 'hexigrid:memory-changed', 'hexigrid:skills-changed']);
+  events.length = 0;
+  current.lastSignedReplyAt = '2026-12-16T01:00:04Z';
+  await context.refreshLinks(false);
+  await context.refreshLinks(false);
+  assert.deepEqual(events, ['roster', 'rooms']);
 });
 
 test('a late Link refresh cannot restore a binding replaced by the roster or a newer request', async () => {

@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { QuickTunnel } from '../lib/quick-tunnel.mjs';
+import { QuickTunnel, quickTunnelStartupError } from '../lib/quick-tunnel.mjs';
+test('the bundled client provisioning limit is actionable without leaking the vendor log', () => {
+  const observed = 'quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed';
+  const error = quickTunnelStartupError(observed, 1);
+  assert.equal(error.status, 429);
+  assert.equal(error.code, 'TUNNEL_RATE_LIMITED');
+  assert.match(error.message, /Cloudflare.*Try again/);
+  assert.doesNotMatch(error.message, /Tunnelstore|10000|stopped before it created/);
+  assert.equal(quickTunnelStartupError('request failed', 1).status, 503);
+});
 
 test('quick tunnel recognizes only its active Cloudflare hostname and connecting IP', () => {
   const tunnel = new QuickTunnel();

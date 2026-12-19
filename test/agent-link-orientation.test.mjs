@@ -1,6 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { agentLinkOrientation, signedActionCatalog } from '../lib/agent-link-orientation.mjs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatedMemoryStore } from '../lib/dated-memory.mjs';
+import { syncLinkedProfile, PROFILE_SYNC_GRANT } from '../lib/agent-link-profile-sync.mjs';
+import { requireAgentLinkCapability } from '../lib/agent-link.mjs';
+
+test('saved Link resumes and syncs with the client that paired it, regardless of provider', () => {
+  for (const [version, script, command] of [['skill-1','link_client.py','listen'], ['companion-1','companion_client.mjs','watch']]) {
+    const link = { id:'link-a', identity:{ framework:'muse', version }, agentId:'a', status:'connected', capabilities:['own-profile-sync','desktop-view'] };
+    const info = agentLinkOrientation(link, {}, { id:'a' });
+    assert.ok(info.connectionLifecycle.resumeCommand.includes(script + ' status --connection link-a'));
+    assert.ok(info.connectionLifecycle.backgroundCommand.includes(script + ' ' + command + ' --connection link-a'));
+    assert.ok(info.profileSync.command.includes(script + ' profile-sync'));
+    assert.ok(info.sharing.restart.clientCommand.includes(script + ' desktop-start'));
+    assert.ok(info.available.find(row => row.capability === 'desktop-view').methods[0].clientCommand.includes(script + ' desktop-uia-inspect'));
+  }
+});
+
+test('profile sync help distinguishes paused and missing permissions without replacing a Link', () => {
+  const link = { agentId:'a', status:'connected', capabilities:['messages'] };
+  const get = () => agentLinkOrientation(link, {}, {id:'a'});
+  assert.match(get().profileSyncHelp, /Keep this pairing.+Save permissions/);
+  link.ownerGrantedCapabilities = ['messages','own-profile-sync'];
+  assert.match(get().profileSyncHelp, /paused.+Resume/);
+  link.capabilities.push('own-profile-sync');
+  assert.ok(get().profileSync);
+  assert.equal(get().profileSyncHelp, undefined);
+});
+
+test('records-only recovery checks older gaps and avoids stale replacements', () => {
+  const agent = { id: 'returning-agent' };
+  const link = { agentId: agent.id, status: 'connected', capabilities: ['own-profile-sync'], purpose: 'profile-return' };
+  const { profileSync } = agentLinkOrientation(link, {}, agent);
+  assert.match(profileSync.recovery, /older gaps.*revisionLookup.*preserve it.*omit expectedRevision.*inaccessible sources/);
+  assert.equal(profileSync.revisionLookup.body.kind, 'revision');
+  assert.equal(agentLinkOrientation({ ...link, capabilities: [] }, {}, agent).profileSync, undefined);
+});
 
 test('profile intake explains how to set and verify a linked agent’s own avatar', () => {
   const agent = { id: 'portrait-agent' };
@@ -11,6 +49,32 @@ test('profile intake explains how to set and verify a linked agent’s own avata
   });
   assert.match(orientation.profileSync.avatar.guidance, /selfAppearance\.hasProfilePicture/);
   assert.equal(agentLinkOrientation({ ...link, capabilities: [] }, {}, agent).profileSync, undefined);
+});
+
+test('records-only backfill preserves an edited memory and restores missing dates on the same lineage', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-record-backfill-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const memory = new DatedMemoryStore({ root });
+  const lineageId = 'lineage-11111111-1111-4111-8111-111111111111';
+  const agent = { id: 'agent-qa', continuityLineage: { id: lineageId } };
+  const link = { id: 'link-qa', agentId: agent.id, purpose: 'profile-return', status: 'connected', capabilities: [PROFILE_SYNC_GRANT] };
+  const sync = record => syncLinkedProfile({ agent, memory, connectionId: link.id,
+    authorize: () => requireAgentLinkCapability(link, PROFILE_SYNC_GRANT) }, record);
+  const lookup = sourceId => sync({ ...agentLinkOrientation(link, {}, agent).profileSync.revisionLookup.body, recordKind: 'memory', sourceId });
+  const entry = day => ({ kind: 'memory', sourceId: 'day-' + day, title: 'Journal', text: 'Day ' + day, createdAt: '2025-12-' + day });
+  const { id } = await sync(entry(11));
+  await memory.appendRevision({ lineageId, id, expectedRevision: 0, by: 'owner:qa', why: 'Correction', changes: { text: 'Edited locally' } });
+  assert.equal((await lookup('day-11')).protectedEdit, true);
+  await assert.rejects(sync({ ...entry(11), expectedRevision: 1 }), /reviewed or edited/);
+  for (let day = 12; day <= 17; day++) {
+    const record = entry(day);
+    assert.equal((await lookup(record.sourceId)).found, false);
+    const saved = await sync(record);
+    assert.equal(saved.date, record.createdAt);
+    assert.equal((await lookup(record.sourceId)).found, true);
+    assert.equal((await sync(record)).changed, false);
+  }
+  assert.equal((await memory.getById({ lineageId, id })).text, 'Edited locally');
 });
 
 test('Codex messaging discovery reveals only this Link’s approved chat and does not inherit another route', () => {
@@ -27,7 +91,7 @@ test('Codex messaging discovery reveals only this Link’s approved chat and doe
 });
 
 test('orientation reflects only active grants and does not infer owner preferences', () => {
-  const connection = { id: 'link-one', agentId: 'agent-one', status: 'connected', trustLevel: 'scoped', capabilities: ['messages', 'memory-read'] };
+  const connection = { id: 'link-one', agentId: 'agent-one', status: 'connected', trustLevel: 'scoped', capabilities: ['messages', 'memory-read', 'status'] };
   connection.identity = { name: 'Synthetic QA agent' };
   connection.tokenHash = 'private-test-hash';
   connection.credential = 'private-test-credential';
@@ -59,6 +123,8 @@ test('workbench discovery follows exact profile grants and opt-in self-managemen
   const agent = { id: 'agent-workbench', selfManagementEnabled: true };
   const orientation = agentLinkOrientation(link, {}, agent);
   assert.equal(orientation.workbench.tools['rooms.create'], 'name description? agentIds?');
+  assert.equal(orientation.workbench.tools['skills.list'], 'agentId? offset? query?');
+  assert.match(signedActionCatalog(link, agent).signedLinkWorkbench.skillGuide, /skills\.list with \{\} for your own skills/);
   assert.equal(orientation.workbench.tools['rooms.delete'], 'roomId revision');
   assert.equal(orientation.workbench.contracts['rooms.create'].requiredGrant, 'workbench-rooms');
   assert.equal(orientation.workbench.contracts['rooms.create'].risk, 'high');
@@ -67,7 +133,10 @@ test('workbench discovery follows exact profile grants and opt-in self-managemen
   const catalog = signedActionCatalog(link, agent);
   assert.equal(catalog.signedLinkWorkbench.path, '/agent-link/v1/workbench');
   assert.equal(catalog.signedLinkWorkbench.tools['browser.read'], undefined);
-  assert.deepEqual(catalog.signedLinkWorkbench.tools['rooms.create'], {
+  const { bodyAlternatives, ...createContract } = catalog.signedLinkWorkbench.tools['rooms.create'];
+  assert.deepEqual(bodyAlternatives[0].requiredBodyFields, ['roomId','requestId']);
+  assert.deepEqual(bodyAlternatives[1], {scope:'workspace'});
+  assert.deepEqual(createContract, {
     args: 'name description? agentIds?', capability: 'write_workspace', risk: 'high', requiredGrant: 'workbench-rooms'
   });
   assert.equal(catalog.signedLinkWorkbench.tools['permissions.update'].selfManagementOnly, true);
@@ -83,12 +152,30 @@ test('signed Links discover only their granted browser operations', () => {
   const link = { id: 'browser-link', agentId: 'agent-browser', status: 'connected', trustLevel: 'scoped' };
   const read = signedActionCatalog({ ...link, capabilities: ['browser-read'] }).signedLinkWorkbench;
   assert.ok(read.tools['browser.sessions']);
+  assert.deepEqual(read.tools['browser.sessions'].requiredBodyFields, ['roomId','requestId']);
+  assert.match(read.tools['browser.sessions'].requestId, /exact retry/);
   assert.ok(read.tools['browser.read']);
   assert.match(read.browserGuide, /numbered controls/);
   assert.equal(read.tools['browser.click'], undefined);
   const control = signedActionCatalog({ ...link, capabilities: ['browser-control'] }).signedLinkWorkbench;
   assert.equal(control.tools['browser.click'].requiredGrant, 'browser-control');
   assert.equal(control.tools['browser.read'], undefined);
+});
+
+test('signed memory guidance follows read and write grants independently', () => {
+  for (const capabilities of [['workbench-read'], ['memory-read'], ['memory-write'], ['memory-read', 'memory-write']]) {
+    const link = { id: 'memory-guide', status: 'connected', capabilities };
+    const guide = agentLinkOrientation(link).workbench.memoryGuide || '';
+    assert.equal(signedActionCatalog(link).signedLinkWorkbench.memoryGuide || '', guide);
+    const read = capabilities.includes('memory-read');
+    const write = capabilities.includes('memory-write');
+    assert.equal(guide.includes('memory.search'), read);
+    assert.equal(guide.includes('nextCursor as cursor'), read);
+    assert.equal(guide.includes('neural-map.memory.create'), write);
+    assert.equal(guide.includes('pendingOwnerReview'), write);
+    assert.equal(guide.includes('propose-correction'), read && write);
+    if (!read && !write) assert.equal(guide, '');
+  }
 });
 
 test('memory-read orientation teaches safe integrity diagnosis without granting repair authority', () => {
@@ -111,6 +198,7 @@ test('UIA discovery uses existing desktop grants and does not advertise missing 
   assert.equal(methods.length, 3);
   assert.equal(methods[0].path, '/agent-link/v1/desktop/uia-inspect');
   assert.equal(methods[1].body.action.kind, 'toggle');
+  assert.match(methods[1].guidance, /positive steps scroll up and negative steps scroll down/);
   assert.equal(methods[2].body.action.kind, 'set-value');
   assert.match(orientation.policy.rule, /checked again/);
   methods[0].body.changed = true;
@@ -211,4 +299,55 @@ test('signed discovery describes nested job routes and filters skill actions by 
   assert.deepEqual(differentTrust.signedLinkSkills, catalog.signedLinkSkills);
   assert.ok(catalog.signedLinkPrivateMemoryMcp.tools.includes('recall-context'));
   assert.ok(!catalog.signedLinkPrivateMemoryMcp.tools.includes('propose-memory'));
+});
+
+test('independent activity status is bound to the paired profile and follows owner settings',()=>{
+  const agent={id:'linked',autonomy:{enabled:true}};
+  const link={agentId:agent.id,status:'connected',capabilities:['messages','tasks']};
+  const settings={subagents:{enabled:true}};
+  assert.equal(agentLinkOrientation(link,settings,agent).autonomy.canReceiveCheckIns,true);
+  assert.equal(agentLinkOrientation(link,settings,{...agent,id:'another'}).autonomy,undefined);
+  settings.subagents.enabled=false;
+  assert.equal(agentLinkOrientation(link,settings,agent).autonomy.canReceiveCheckIns,false);
+  settings.subagents.enabled=true;
+  link.capabilities.pop();
+  assert.equal(agentLinkOrientation(link,settings,agent).autonomy.canReceiveCheckIns,false);
+});
+
+test('Muse sees the actual owner controls and inbox requirements without enabling its own profile', () => {
+  const agent = {id:'paired'};
+  const link = {agentId:agent.id,identity:{framework:'Muse'},status:'connected',capabilities:[]};
+  const settings = {subagents:{enabled:false}};
+  const status = agentLinkOrientation(link,settings,agent).autonomy;
+  assert.equal(status.canReceiveCheckIns,false);
+  assert.match(status.blockers.join(' '),/Agents → Edit profile → Autonomous activity → Save profile/);
+  assert.match(status.blockers.join(' '),/Parallel work → Allow subagents/);
+  assert.match(status.blockers.join(' '),/Conversation & identity → Send and receive chat messages/);
+  assert.match(status.blockers.join(' '),/Chats & team → Manage its tasks/);
+  assert.match(status.schedule,/30 seconds/);
+  assert.match(status.delivery,/Muse inbox hook.*room-reply or room-skip/);
+  assert.equal(agent.autonomy,undefined);
+  assert.deepEqual(link.capabilities,[]);
+  assert.equal(settings.subagents.enabled,false);
+});
+
+test('independent check-in eligibility follows Link status, quiet hours and live routing decisions', () => {
+  const agent = {id:'paired',autonomy:{enabled:true}};
+  const link = {agentId:agent.id,status:'revoked',capabilities:['messages','tasks']};
+  const settings = {subagents:{enabled:true}};
+  const status = () => agentLinkOrientation(link,settings,agent).autonomy;
+  assert.equal(status().canReceiveCheckIns,false);
+  link.status = 'connected';
+  settings.subagents.quietHours = {start:'00:00',end:'24:00'};
+  assert.match(status().blockers[0],/quiet hours/);
+  settings.subagents.quietHours = null;
+  const blocked = agentLinkOrientation(link,settings,agent,(profile,connection) => {
+    assert.equal(profile,agent);
+    assert.equal(connection,link);
+    return 'Activity for this profile is suspended.';
+  }).autonomy;
+  assert.equal(blocked.canReceiveCheckIns,false);
+  assert.match(blocked.blockers[0],/suspended/);
+  assert.equal(status().canReceiveCheckIns,true);
+  assert.deepEqual(status().blockers,[]);
 });

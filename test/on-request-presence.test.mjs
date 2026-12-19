@@ -14,8 +14,8 @@ test.beforeEach(() => { resetVoiceCallForTests(); resetDesktopMediaForTests(); }
 test('synthetic wake composes a listening call and recedes without leaving capture active', async () => {
   let scheduled = null;
   let shellVisible = false;
-  startDesktopMedia({ linkId: 'serenity-link', microphoneGranted: true, speakerGranted: true });
-  startVoiceCall({ linkId: 'serenity-link', microphoneGranted: true, speakerGranted: true });
+  startDesktopMedia({ linkId: 'aster-link', microphoneGranted: true, speakerGranted: true });
+  startVoiceCall({ linkId: 'aster-link', microphoneGranted: true, speakerGranted: true });
   shellVisible = true;
   const controller = new OnRequestPresenceController({
     timeoutMs: 30_000,
@@ -27,13 +27,13 @@ test('synthetic wake composes a listening call and recedes without leaving captu
       shellVisible = false;
     }
   });
-  const active = controller.activate({ linkId: 'serenity-link', agentId: 'serenity' });
+  const active = controller.activate({ linkId: 'aster-link', agentId: 'aster' });
   assert.equal(active.state, 'listening');
   assert.equal(publicVoiceCall().phase, 'listening');
   assert.equal(shellVisible, true);
   assert.equal(scheduled.delay, 30_000);
 
-  publishMicrophoneChunk('serenity-link', { mimeType: 'audio/webm', data: Buffer.from('synthetic').toString('base64'), durationMs: 500 });
+  publishMicrophoneChunk('aster-link', { mimeType: 'audio/webm', data: Buffer.from('synthetic').toString('base64'), durationMs: 500 });
   assert.equal(publicDesktopMedia().microphoneActive, true);
   await scheduled.callback();
   await new Promise((resolve) => setImmediate(resolve));
@@ -48,10 +48,10 @@ test('synthetic wake composes a listening call and recedes without leaving captu
 });
 
 test('manual shell hiding does not end the call, while explicit recede does', async () => {
-  startDesktopMedia({ linkId: 'serenity-link', microphoneGranted: true, speakerGranted: true });
-  startVoiceCall({ linkId: 'serenity-link', microphoneGranted: true, speakerGranted: true });
+  startDesktopMedia({ linkId: 'aster-link', microphoneGranted: true, speakerGranted: true });
+  startVoiceCall({ linkId: 'aster-link', microphoneGranted: true, speakerGranted: true });
   const controller = new OnRequestPresenceController({ onRecede: async ({ linkId, reason }) => { endVoiceCall(linkId, reason); pauseDesktopAudio(linkId, reason); } });
-  controller.activate({ linkId: 'serenity-link', agentId: 'serenity' });
+  controller.activate({ linkId: 'aster-link', agentId: 'aster' });
   const shellVisible = false;
   assert.equal(shellVisible, false);
   assert.equal(publicVoiceCall().status, 'offered');

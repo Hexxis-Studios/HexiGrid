@@ -7,7 +7,9 @@ apply plugin: 'com.android.application'
 apply plugin: 'com.google.gms.google-services'
 
 def packageVersionCode = providers.gradleProperty('hexigridAndroidVersionCode').orElse('1').get()
-def packageVersionName = providers.gradleProperty('hexigridAndroidVersionName').orElse('1.0').get()
+def packageVersionName = providers.gradleProperty('hexigridAndroidVersionName').orElse(
+    providers.provider { new JsonSlurper().parse(rootProject.file('../../package.json')).version.toString() }
+).get()
 if (!(packageVersionCode ==~ /[1-9][0-9]{0,9}/) || packageVersionCode.toLong() > 2100000000L) {
     throw new GradleException('hexigridAndroidVersionCode must be an integer from 1 to 2100000000.')
 }
@@ -93,8 +95,10 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
-// A packaged workspace can always open locally. Use the Google plugin for
-// variant-specific configuration and to invalidate removed config resources.
+// Local-only development variants are supported. A production build must
+// match the Windows signing identity used for in-place upgrades.
+def releaseGoogleSha1 = '2e1f14aabcd947f3f96b68d24f36d145ce51f89f'
+def releaseGoogleConfig = file('src/release/google-services.json')
 def googleSigningSha1 = providers.gradleProperty('hexigridGoogleSigningSha1')
 googleServices {
     missingGoogleServicesStrategy = googleSigningSha1.isPresent()
@@ -106,10 +110,19 @@ if (googleSigningSha1.isPresent() && !(expectedGoogleSha1 ==~ /[0-9a-f]{40}/)) {
     throw new GradleException('hexigridGoogleSigningSha1 must be the package signing certificate SHA-1.')
 }
 tasks.withType(GoogleServicesTask).configureEach { task ->
-    task.inputs.property('hexigridGoogleSigningSha1', expectedGoogleSha1)
+    def production = task.name == 'processReleaseGoogleServices'
+    def signingSha1 = production ? releaseGoogleSha1 : expectedGoogleSha1
+    task.inputs.property('hexigridGoogleSigningSha1', signingSha1)
+    task.inputs.property('suppliedGoogleSigningSha1', expectedGoogleSha1)
     task.doFirst {
         def configFile = task.googleServicesJsonFiles.get().find { it.isFile() }
         def packageId = task.applicationId.get()
+        if (production && (packageId != 'app.hexigrid.mobile' || configFile != releaseGoogleConfig)) {
+            throw new GradleException('Release requires src/release/google-services.json for app.hexigrid.mobile.')
+        }
+        if (production && expectedGoogleSha1 && expectedGoogleSha1 != releaseGoogleSha1) {
+            throw new GradleException('Release requires the HexiGrid Android Release certificate.')
+        }
         if (!configFile) {
             if (expectedGoogleSha1) throw new GradleException("Add the Google configuration for ${packageId} before checking sign-in.")
             // Google Services 4.4.4 exits early on missing config and can
@@ -118,7 +131,7 @@ tasks.withType(GoogleServicesTask).configureEach { task ->
             Files.deleteIfExists(task.gmpAppId.get().asFile.toPath())
             return
         }
-        if (!expectedGoogleSha1) return
+        if (!signingSha1) return
         def config
         try {
             config = new JsonSlurper().parse(configFile)
@@ -129,11 +142,19 @@ tasks.withType(GoogleServicesTask).configureEach { task ->
         if (config.project_info?.project_id != 'hexigrid' || !client) {
             throw new GradleException("The Google configuration must register ${packageId} in the HexiGrid Firebase project.")
         }
-        if (!client.oauth_client?.any { it.client_type == 3 && it.client_id }) {
+        if (config.project_info.project_number != '1007956777224' ||
+                !(client.client_info.mobilesdk_app_id ==~ /1:1007956777224:android:[a-f0-9]+/) ||
+                !client.api_key?.any { it.current_key?.trim() }) {
+            throw new GradleException('Expected the registered HexiGrid Android Firebase app and API key.')
+        }
+        // Match the first web client selected by the Google Services plugin.
+        def oauthId = ~/1007956777224-[a-z0-9]+\.apps\.googleusercontent\.com/
+        if (!(client.oauth_client?.find { it.client_type == 3 }?.client_id ==~ oauthId)) {
             throw new GradleException('The selected Google configuration is missing its web OAuth client.')
         }
-        if (!client.oauth_client?.any { it.client_type == 1 && it.android_info?.package_name == packageId &&
-                it.android_info?.certificate_hash?.replace(':', '')?.toLowerCase(Locale.ROOT) == expectedGoogleSha1 }) {
+        if (!client.oauth_client?.any { it.client_type == 1 && it.client_id ==~ oauthId &&
+                it.android_info?.package_name == packageId &&
+                it.android_info?.certificate_hash?.replace(':', '')?.toLowerCase(Locale.ROOT) == signingSha1 }) {
             throw new GradleException("The Google configuration does not register the signing certificate for ${packageId}.")
         }
     }

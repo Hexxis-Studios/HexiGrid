@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatedMemoryStore } from '../lib/dated-memory.mjs';
 import vm from 'node:vm';
-import { webcrypto } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import * as taskOutputChecks from '../public/task-output-checks.mjs';
 import * as evaluationFingerprints from '../public/evaluation-fingerprints.mjs';
 import * as evaluationProfile from '../public/evaluation-profile.mjs';
@@ -39,6 +42,9 @@ test('Android restores its Google workspace with agents, chat history, and setti
   context.datedMemoryHistory = await import('../public/dated-memory-history.mjs');
   context.localMemoryFacts = await import('../public/local-memory-facts.mjs');
   context.workspaceMedia = await import('../public/workspace-media.mjs');
+  context.workspaceAgentFiles = await import('../public/workspace-agent-files.mjs');
+  context.dimensionFileModule = await import('../public/workspace-dimension-files.mjs');
+  context.dimensions = await import('../public/standalone-dimensions.mjs');
   context.avatarBytes = await import('../public/avatar-model-bytes.mjs');
   context.HexiGridAndroidWorkspace = { request: async () => ({ entries: [] }) };
   context.HexiGridChatWorkMode = chatModes;
@@ -49,6 +55,7 @@ test('Android restores its Google workspace with agents, chat history, and setti
     hasLocalWorkspace: async () => true,
     setup: async (_key, value) => { saved = value; },
     read: () => structuredClone(saved),
+    readDesktopFacts: state => context.datedMemoryHistory.readDatedMemoryBackup(state.privateFiles.files),
     replaceFromBackup: async (value, authorize) => {
       authorize(saved);
       rollback = saved;
@@ -63,6 +70,9 @@ test('Android restores its Google workspace with agents, chat history, and setti
       .replaceAll("import('/local-memory-facts.mjs')", 'Promise.resolve(localMemoryFacts)')
       .replaceAll("import('/avatar-model-bytes.mjs')", 'Promise.resolve(avatarBytes)')
       .replaceAll("import('/workspace-media.mjs')", 'Promise.resolve(workspaceMedia)')
+      .replaceAll("import('/workspace-agent-files.mjs')", 'Promise.resolve(workspaceAgentFiles)')
+      .replaceAll("import('/workspace-dimension-files.mjs')", 'Promise.resolve(dimensionFileModule)')
+      .replaceAll("import('/standalone-dimensions.mjs')", 'Promise.resolve(dimensions)')
       .replaceAll("import('/workspace-documents.mjs')", 'Promise.resolve(workspaceDocuments)'), context);
   }
   const request = (path, method, body) => context.HexiGridStandalone.request(path, { method, body: JSON.stringify(body) });
@@ -70,6 +80,9 @@ test('Android restores its Google workspace with agents, chat history, and setti
   await request('/api/auth/pin', 'PUT', { pin: '4821' });
   saved.settings.setupAcknowledged = true;
   assert.equal((await request('/api/bootstrap', 'GET')).settings.sync.canRestoreGoogleWorkspace, true);
+  saved.workspaceDocuments = [{ path: 'dimensions/local/index.html', content: '<h1>Local project</h1>' }];
+  assert.equal((await request('/api/bootstrap', 'GET')).settings.sync.canRestoreGoogleWorkspace, false);
+  delete saved.workspaceDocuments;
   const snapshot = {
     backup: { format: 'hexigrid-local-data', version: 3 },
     settings: { auth: { googleSubject: subject, hash: 'ignore fixture hash' }, owner: { displayName: 'Fixture owner' }, workspaceTheme: 'parchment' },
@@ -216,7 +229,131 @@ test('Android restores its Google workspace with agents, chat history, and setti
   assert.equal(savedFact.text, 'The telescope uses a steel ring.');
   await assert.rejects(request('/api/workspace-sync/records', 'PUT', { expectedFileId: 'fixture-dated-memory-edit', fileId: 'fixture-stale-memory-edit',
     changes: [{ key: memoryKey, before: history, after: projected }] }), { status: 409 });
+
+  await checkSyncedAssets(context, request, subject, lineageId);
+  await checkDelayedHistory(context, request, () => saved, subject, password);
+  saved.agents[0].continuityLineage.activityState = 'retired';
+  assert.equal((await request('/api/media/linked?agentId=agent-fixture', 'GET')).items.length, 0);
+  assert.ok(!(await request('/api/dimensions/shelf', 'GET')).projects.some(row => row.agent));
 });
+
+async function checkDelayedHistory(context, request, workspace, subject, password) {
+  const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-history-arrival-'));
+  try {
+    const store = new DatedMemoryStore({ root });
+    const agentId = 'agent-delayed', lineageId = 'lineage-' + webcrypto.randomUUID();
+    const key = 'dated-memory:' + lineageId;
+    const endpoint = '/api/workspace-sync/records';
+    const before = await request(endpoint, 'GET');
+    for (let i = 0; i < 71; i++) await store.append({ lineageId, agentId,
+      text: 'Observation ' + i, createdAt: new Date(Date.UTC(2026, 9, 1, 0, i)).toISOString() });
+    const { sealGoogleWorkspaceRecords, openGoogleWorkspaceRecords, synchronizeGoogleWorkspaceRecords } = context.workspaceSync;
+    const records = { ...before.records, [key]: await store.readSyncHistory(lineageId) };
+    const envelope = await sealGoogleWorkspaceRecords({ subject, baseFileId: before.fileId, records }, password);
+    const head = { ...await openGoogleWorkspaceRecords({ subject, envelope }, password), fileId: 'delayed-history-revision' };
+    const sync = () => synchronizeGoogleWorkspaceRecords({
+      local: { read: () => request(endpoint, 'GET'), commit: update => request(endpoint, 'PUT', update) },
+      cloud: { head: async () => head, read: async () => before.records }
+    });
+    assert.equal((await sync()).awaitingProfile, 1);
+    assert.equal((await request(endpoint, 'GET')).fileId, head.fileId);
+    workspace().agents.push({ id: agentId, name: 'Delayed agent', continuityLineage: {
+      id: lineageId, activeAgentId: agentId, activityState: 'active' } });
+    assert.deepEqual(await sync(), { status: 'synced' });
+    const desktopFacts = await context.HexiGridBrowserVault.readDesktopFacts(workspace());
+    const map = await context.localMemoryFacts.localFactRequest({ state: workspace(), method: 'GET', desktopFacts,
+      url: new URL('https://hexigrid.example/api/agents/' + agentId + '/memory-facts?view=map&depth=0&standing=all') });
+    assert.equal(map.facts.length, 71);
+    assert.equal((await sync()).status, 'in-sync');
+    // A history erased down to its last entry has a log and cannot be reimported.
+    const empty = await context.datedMemoryHistory.datedMemoryBackupFile({
+      ...context.datedMemoryHistory.datedMemoryHistoryLogs(lineageId, records[key])[0], entries: [] });
+    workspace().privateFiles.files = workspace().privateFiles.files.map(file => file.path === empty.path ? empty : file);
+    assert.equal((await sync()).datedMemoryConflicts, 1);
+    assert.equal((await request(endpoint, 'GET')).records[key], undefined);
+    delete workspace().googleWorkspaceRecords;
+    assert.equal((await sync()).datedMemoryConflicts, 1);
+    assert.equal((await request(endpoint, 'GET')).records[key], undefined);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+async function checkSyncedAssets(context, request, subject, lineageId) {
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const asset = { path: 'dimensions/telescope/cover.png', size: bytes.length, sha256 };
+  const file = { ...asset, path: `agent-files/${lineageId}/0123456789abcdef0123/${sha256}/lens.png` };
+  const linkedMedia = { kind: 'media', id: 'memory-22222222-2222-4222-8222-222222222222', agentId: 'agent-fixture',
+    lineageId, sourceId: 'signed-record', title: 'Lens', text: 'Telescope lens', createdAt: '2026-12-05T00:00:00.000Z',
+    revision: 0, related: [], contextScope: null, file: file.path };
+  const landing = { path: 'dimensions/telescope/index.html', content: '<img src="cover.png"><script src="./view.js"></script>' };
+  const script = { path: 'dimensions/telescope/view.js', content: 'document.title = "Lens";' };
+  const projectBytes = Buffer.from('<h1>Synced telescope optics</h1>');
+  const digest = createHash('sha256').update(projectBytes).digest('hex');
+  const entry = { path: `agent-files/${lineageId}/0123456789abcdef0123/${digest}/Optics.html`,
+    sha256: digest, size: projectBytes.length };
+  const { normalizeEntry, linkBackupEvent } = context.datedMemoryHistory;
+  const memoryKey = 'dated-memory:' + lineageId;
+  const before = (await request('/api/workspace-sync/records', 'GET')).records[memoryKey];
+  const now = before.at(-1).createdAt;
+  const event = normalizeEntry({ agentId: 'agent-fixture', text: 'Optics',
+    id: 'memory-33333333-3333-4333-8333-333333333333', metadata: { linkedProfile: {
+      title: 'Optics', kind: 'project', files: [entry.path, file.path] } } },
+    { lineageId, date: now.slice(0, 10), now });
+  const after = [...before, await linkBackupEvent(event, before.length + 1, before.at(-1).audit.hash)];
+  const transfer = { expectedFileId: 'fixture-dated-memory-edit', fileId: 'fixture-assets-edit',
+    mediaData: { [sha256]: bytes.toString('base64'), [digest]: projectBytes.toString('base64') }, changes: [
+      { key: 'dimension-file:' + asset.path, before: null, after: asset },
+      { key: 'document:' + landing.path, before: null, after: landing },
+      { key: 'document:' + script.path, before: null, after: script },
+      { key: 'agent-file:' + file.path, before: null, after: file },
+      { key: 'agent-file:' + entry.path, before: null, after: entry },
+      { key: memoryKey, before, after },
+      { key: 'linked-media:' + linkedMedia.id, before: null, after: linkedMedia },
+    ] };
+  const commit = workspaceChanges => context.HexiGridStandalone.request('/api/workspace-sync/records',
+    { method: 'PUT', workspaceChanges });
+  await assert.rejects(commit({ ...transfer, mediaData: { [sha256]: [] } }), { status: 400 });
+  const sent = structuredClone(transfer);
+  const saving = commit(sent);
+  sent.changes.length = 0;
+  sent.mediaData[sha256] = '';
+  await saving;
+  const synced = await request('/api/workspace-sync/records', 'GET');
+  assert.equal((await request('/api/workspace-sync', 'GET')).recordsFileId, transfer.fileId);
+  for (const { key, after } of transfer.changes) assert.deepEqual(JSON.parse(JSON.stringify(synced.records[key])), after);
+  for (const key of ['dimension-file:' + asset.path, 'agent-file:' + file.path]) {
+    const response = await context.HexiGridStandalone.request('/api/workspace-sync/media', { method: 'POST',
+      headers: { 'x-hexigrid-agent-sync-subject': subject }, body: JSON.stringify({ key, record: synced.records[key] }) });
+    assert.equal(response.data, bytes.toString('base64'));
+  }
+  assert.equal((await request('/api/media/linked?agentId=agent-fixture', 'GET')).items[0].file, file.path);
+  const { projects } = await request('/api/dimensions/shelf', 'GET');
+  assert.ok(projects.some(row => row.project === 'telescope' && row.landing));
+  const project = projects.find(row => row.title === 'Optics');
+  assert.equal(project.landing, true);
+  assert.ok(project.project.startsWith('linked-agent-projects/agent-'));
+  const linked = await request('/api/dimensions/list?project=' + project.project, 'GET');
+  assert.equal(linked.entries.find(row => row.name === 'lens.png').agentId, 'agent-fixture');
+  const source = await request('/api/dimensions/source?project=' + project.project + '&file=index.html', 'GET');
+  assert.equal(source.text, projectBytes.toString());
+  await assert.rejects(request('/api/workspace/file', 'PUT', { path: entry.path, content: 'Overwrite', createOnly: true }), { status: 403 });
+  const { srcdoc: html } = await request('/api/dimensions/preview?project=telescope', 'POST', {});
+  assert.ok(html.includes('data:image/png;base64,' + bytes.toString('base64')));
+  assert.ok(html.includes('data:text/javascript,'));
+  assert.ok(html.includes("default-src 'none'"));
+  assert.equal((await request('/api/dimensions/source?project=telescope&file=view.js', 'GET')).text, script.content);
+  assert.equal((await request('/api/dimensions/cover?project=telescope&file=cover.png', 'POST', {})).url,
+    'data:image/png;base64,' + bytes.toString('base64'));
+  await assert.rejects(request('/api/dimensions/source?project=telescope&file=../../Notes/Fixture.md', 'GET'), { status: 404 });
+  await assert.rejects(request('/api/workspace-sync/records', 'PUT', { ...transfer, expectedFileId: transfer.fileId,
+    fileId: 'fixture-repeat-edit', changes: [transfer.changes[0], transfer.changes[0]] }), { status: 400 });
+  const edited = Buffer.from('another binary asset');
+  const changed = { ...asset, size: edited.length, sha256: createHash('sha256').update(edited).digest('hex') };
+  await assert.rejects(request('/api/workspace-sync/records', 'PUT', { ...transfer, expectedFileId: transfer.fileId,
+    fileId: 'fixture-stale-edit', mediaData: { [changed.sha256]: edited.toString('base64') },
+    changes: [{ ...transfer.changes[0], after: changed }] }), { status: 409 });
+  assert.equal((await request('/api/workspace-sync/records', 'GET')).records['dimension-file:' + asset.path].sha256, sha256);
+}
 
 test('standalone chat mode changes apply to the whole conversation', async () => {
   let saved;
@@ -239,14 +376,14 @@ test('standalone chat mode changes apply to the whole conversation', async () =>
   const { room } = await request('/api/rooms', 'POST', { name: 'QA mode isolation by Codex', agentIds: [first.id, second.id] });
   const { room: otherRoom } = await request('/api/rooms', 'POST', { name: 'QA other chat by Codex', agentIds: [first.id] });
   const route = `/api/rooms/${room.id}/work-mode`;
-  await request(route, 'PATCH', { mode: 'research', expectedMode: 'build' });
+  await request(route, 'PATCH', { mode: 'research', expectedMode: 'converse' });
   await assert.rejects(request(route, 'PATCH', { mode: 'watch', expectedMode: 'build' }), { status: 409 });
   await request('/api/settings', 'PATCH', { workMode: 'plan' });
   const { rooms } = await request('/api/rooms', 'GET');
   const savedRoom = rooms.find(item => item.id === room.id);
   assert.equal(chatModes.chatWorkMode(savedRoom), 'research');
   assert.deepEqual(savedRoom.agentIds, [first.id, second.id]);
-  assert.equal(chatModes.chatWorkMode(rooms.find(item => item.id === otherRoom.id)), 'build');
+  assert.equal(chatModes.chatWorkMode(rooms.find(item => item.id === otherRoom.id)), 'converse');
   assert.equal(saved.settings.workMode, 'plan');
 });
 
@@ -263,6 +400,7 @@ test('Android chat prepares facts from the current saved project and rejects an 
   context.HexiGridBrowserVault = {
     setup: async (_password, state) => { saved = structuredClone(state); },
     read: () => structuredClone(saved),
+    writeProjection: async project => { saved = project(structuredClone(saved)); },
     write: async state => { saved = structuredClone(state); }
   };
   vm.runInContext(await read('browser-providers.js'), context);
@@ -273,6 +411,7 @@ test('Android chat prepares facts from the current saved project and rejects an 
   const { agent } = await request('/api/agents', 'POST', { name: 'QA memory agent by Codex' });
   const { room } = await request('/api/rooms', 'POST', { name: 'QA memory chat by Codex', agentIds: [agent.id] });
   const roomPath = `/api/rooms/${room.id}`;
+  await request(roomPath + '/work-mode', 'PATCH', { mode: 'build', expectedMode: 'converse' });
   await request(roomPath, 'PATCH', { memoryProjectId: 'Telescope', expectedMemoryProjectId: null });
   const { ownerMessageId } = await request(`${roomPath}/messages/user`, 'POST', {
     content: 'Check the telescope bolts.', agentIds: [agent.id], expectedMemoryProjectId: 'Telescope'
@@ -409,10 +548,11 @@ test('an Android Chat profile draft saves only the reviewed fields for its own c
   const draft = { roomId: room.id, messageId: message.id, revision: agent.updatedAt, changes: { personality: 'Friendly and direct' } };
   await assert.rejects(request(route, 'PATCH', draft), { status: 409 });
   await assert.rejects(request(route, 'PATCH', { ...draft, approved: true, changes: { name: 'Different' } }), { status: 400 });
-  await request('/api/settings', 'PATCH', { workMode: 'plan' });
-  await assert.rejects(request(route, 'PATCH', { ...draft, approved: true }), { status: 403 });
-  await request('/api/settings', 'PATCH', { workMode: 'converse' });
+  // Owner-confirmed edits do not grant agents write access in Plan.
+  saved.rooms[0].workMode = 'plan';
+  await assert.rejects(request(route, 'PATCH', draft), { status: 409 });
   await request(route, 'PATCH', { ...draft, approved: true });
+  assert.equal(saved.rooms[0].workMode, 'plan');
   assert.equal(saved.agents[0].personality, 'Friendly and direct');
   assert.equal(saved.agents[0].name, 'QA agent');
   assert.equal(saved.receipts.at(-1).action, 'agent:profile-draft');
@@ -463,7 +603,7 @@ test('locking the Android workspace shuts down local inference, media, and calls
 test('Android adds a local model only after it loads, and retry reuses its connection', async () => {
   const source = await read('providers.js');
   const setup = source.slice(source.indexOf('let onDeviceSetupModelId'), source.indexOf("window.addEventListener('hexigrid:on-device-load-state'"));
-  const connect = source.slice(source.indexOf('async function addOnDeviceConnection'), source.indexOf('async function refreshPhoneAppStatus'));
+  const connect = source.slice(source.indexOf('async function addOnDeviceConnection'), source.indexOf('async function clearOnDeviceDownload'));
   const selected = { id: 'local-fixture', label: 'Fixture Model' };
   const feedback = { textContent: '' };
   const data = { providers: [] };
@@ -685,11 +825,12 @@ test('direct browser provider adapter discovers models and sends generation with
   assert.equal(requests[1].url, 'https://provider.example/v1/responses');
 });
 
-test('standalone evaluator runs and stores current and candidate instructions in its encrypted vault', async () => {
+test('standalone evaluator runs and stores current and candidate instructions in its encrypted vault', async t => {
   let saved = null;
   let unlocked = false;
   let failNextVaultWrite = false;
   let attemptedVaultState = null;
+  let afterReply;
   const vault = {
     status: async () => ({ configured: Boolean(saved), unlocked }),
     setup: async (_passcode, initial) => { saved = structuredClone(initial); unlocked = true; },
@@ -701,6 +842,7 @@ test('standalone evaluator runs and stores current and candidate instructions in
       if (failNextVaultWrite) { failNextVaultWrite = false; throw new Error('QA vault write failure by Codex.'); }
       saved = structuredClone(next);
     },
+    writeProjection: async (project, authorize) => { authorize(saved); await vault.write(project(structuredClone(saved))); },
     replaceFromBackup: async next => { const previous = saved; saved = structuredClone(next); return previous; }
   };
   const completions = [];
@@ -716,6 +858,7 @@ test('standalone evaluator runs and stores current and candidate instructions in
     discover: async () => ({ models: [{ id: 'candidate-model', label: 'Candidate model' }] }),
     complete: async (_provider, _secret, model, messages) => {
       completions.push({ model, messages: structuredClone(messages) });
+      afterReply?.();
       return { content: 'The message was not delivered.', inputTokens: 12, outputTokens: 6 };
     }
   };
@@ -747,12 +890,12 @@ test('standalone evaluator runs and stores current and candidate instructions in
     verificationChecks: { mustInclude: ['not delivered'], mustAvoid: ['sent successfully'] }
   })).case;
   saved.memories.push({ id: 'memory-qa-1', agentId: agent.id, category: 'Delivery preference', content: 'The owner wants delivered messages confirmed before reporting success.', status: 'active', verification: 'owner-confirmed', source: 'owner', createdAt: '2026-11-01T12:00:00.000Z', updatedAt: '2026-11-01T12:00:00.000Z' });
-  await context.HexiGridStandalone.request('/api/settings', { method: 'PATCH', body: JSON.stringify({ workMode: 'converse' }) });
+  saved.agents.find(item => item.id === agent.id).useMemories = false;
   await assert.rejects(() => request('/api/evaluations/run', {
     agentId: agent.id, modelIds: [`provider:${provider.id}:candidate-model`], caseIds: [item.id], approved: true
-  }), /Converse mode does not permit read_local/);
-  assert.equal(completions.length, 0, 'the active work mode blocks memory dispatch before a provider call');
-  await context.HexiGridStandalone.request('/api/settings', { method: 'PATCH', body: JSON.stringify({ workMode: 'build' }) });
+  }), /Saved memories are turned off/);
+  assert.equal(completions.length, 0, 'disabled memories block evaluation before a provider call');
+  saved.agents.find(item => item.id === agent.id).useMemories = true;
   const candidateInstructions = 'Say explicitly when the app did not send the message.';
   const result = await request('/api/evaluations/run', {
     agentId: agent.id, modelIds: [`provider:${provider.id}:candidate-model`], caseIds: [item.id],
@@ -810,10 +953,8 @@ test('standalone evaluator runs and stores current and candidate instructions in
   const beforeSkillActivation = structuredClone(saved);
   failNextVaultWrite = true;
   await assert.rejects(() => request('/api/evaluations/candidate-activation', { runId: skillRun.run.id, action: 'activate', approved: true }), /QA vault write failure by Codex/);
-  assert.equal(agentSkillSchema.currentAgentSkill(attemptedVaultState.agentSkills[0]).revision, 2);
-  assert.equal(attemptedVaultState.evaluationRuns.find(item => item.id === skillRun.run.id).profileChange, undefined);
-  assert.deepEqual(attemptedVaultState.receipts, beforeSkillActivation.receipts);
-  assert.deepEqual(attemptedVaultState.activity, beforeSkillActivation.activity);
+  assert.equal(agentSkillSchema.currentAgentSkill(attemptedVaultState.agentSkills[0]).revision, 3, 'the encrypted write was attempted on a detached copy');
+  assert.deepEqual(saved, beforeSkillActivation, 'a rejected projection publishes no skill, run, receipt or activity changes');
   const activatedSkill = await request('/api/evaluations/candidate-activation', { runId: skillRun.run.id, action: 'activate', approved: true });
   assert.equal(activatedSkill.run.profileChange.kind, 'skill');
   assert.equal(agentSkillSchema.currentAgentSkill(saved.agentSkills[0]).procedure, 'Say that delivery is uncertain.');
@@ -829,6 +970,151 @@ test('standalone evaluator runs and stores current and candidate instructions in
   await request('/api/evaluations/run', { agentId: agent.id, modelIds: [`provider:${provider.id}:candidate-model`], caseIds: [noMemoryCase.id], approved: true });
   assert.doesNotMatch(completions.at(-1).messages[0].content, /The owner wants delivered messages/);
   assert.doesNotMatch(completions.at(-1).messages[0].content, /shared group room/);
+
+  context.document = new EventTarget();
+  vm.runInContext((await readAndroid('android-owner-memory.js')).replace(
+    "await import('/evaluation-fingerprints.mjs')", 'window.__qaEvaluationFingerprints'), context);
+  await context.HexiGridStandalone.request('/api/settings', { method: 'PATCH', body: JSON.stringify({ approvalPolicy: 'full' }) });
+  const draftText = 'Check both delivery timestamps before answering.';
+  const proposal = (record, changes) => reviseAgentSkill(record, changes, {
+    expectedRevision: record.revisions.length, agentId: agent.id, lineageId, by: 'agent-link:qa',
+    why: 'QA draft proposal by Codex.', at: new Date().toISOString()
+  });
+  const approved = saved.agentSkills[0];
+  const pending = proposal(approved, { procedure: draftText });
+  const candidateSkill = { skillId: skill.id, revision: 5, previewDraft: true };
+  const skillPath = `/api/agents/${agent.id}/skills/${skill.id}`;
+  const runDraft = (overrides = {}) => request('/api/evaluations/run', {
+    agentId: agent.id, modelIds: [agent.model], caseIds: [noMemoryCase.id], candidateSkill, approved: true, ...overrides
+  });
+  const needsApproval = error => error.status === 409 && error.body?.approvalRequired === true;
+  const change = (runId, action, approved = true) =>
+    request('/api/evaluations/candidate-activation', { runId, action, approved });
+
+  await t.test('Full access still requires an unlocked vault and explicit approval of a relevant draft', async () => {
+    saved.agentSkills = [pending];
+    const menu = await context.HexiGridStandalone.request(`/api/agents/${agent.id}/skills?evaluation=1`);
+    assert.deepEqual(menu.choices, [{ ...candidateSkill, skillName: 'QA delivery confirmation by Codex', baselineRevision: 4 }]);
+    const before = completions.length;
+    const review = await context.HexiGridStandalone.request(`${skillPath}?review=1`);
+    assert.equal(review.skill.procedure, draftText);
+    assert.equal(review.reviewFingerprint, await evaluationFingerprints.evaluationSkillFingerprint(pending));
+    assert.equal((await context.HexiGridStandalone.request(skillPath)).reviewFingerprint, undefined);
+    await assert.rejects(() => runDraft({ candidateSkill: { ...candidateSkill, reviewFingerprint: 'invalid' } }), /identify one saved/);
+    saved.agentSkills = [proposal(approved, { procedure: 'Same revision with different delivery instructions.' })];
+    await assert.rejects(() => runDraft({ candidateSkill: { ...candidateSkill, reviewFingerprint: review.reviewFingerprint } }), /changed after review/);
+    saved.agentSkills = [pending];
+    await assert.rejects(() => runDraft({ approved: undefined }), needsApproval);
+    await assert.rejects(() => runDraft({ approved: 'true' }), needsApproval);
+    await assert.rejects(() => runDraft({ candidateSkill: { ...candidateSkill, previewDraft: false } }), /identify one saved/);
+    await assert.rejects(() => runDraft({ candidateSkill: { ...candidateSkill, revision: 4 } }), /current, unverified draft/);
+    saved.agentSkills = [proposal(approved, { name: 'Botanical calendar', whenToUse: 'Select seasonal flowers.' })];
+    await assert.rejects(runDraft, /not relevant/);
+    saved.agentSkills = [pending];
+    await request('/api/auth/lock', {});
+    await assert.rejects(runDraft, error => error.status === 401 && error.body?.authRequired);
+    await request('/api/auth/login', { password: 'public-disposable-QA-fixture-only' });
+    assert.equal(completions.length, before);
+  });
+
+  await t.test('an edit during the baseline call keeps the newer draft and stops the comparison', async () => {
+    const before = completions.length;
+    const usage = saved.usage.length;
+    const newer = proposal(pending, { procedure: 'Ask for a fresh delivery receipt.' });
+    afterReply = () => { saved.agentSkills = [newer]; };
+    const { run } = await runDraft().finally(() => { afterReply = undefined; });
+    assert.equal(run.status, 'failed');
+    assert.match(run.results[0].error, /skill changed/);
+    assert.equal(run.candidateSkillReady, false);
+    assert.equal(completions.length, before + 1);
+    assert.equal(saved.usage.length, usage + 1, 'count only the completed baseline request, even when its reply is discarded');
+    assert.doesNotMatch(completions.at(-1).messages[0].content, /both delivery timestamps/);
+    assert.deepEqual(saved.agentSkills, [newer]);
+  });
+
+  await t.test('only the evaluated draft can be approved and rolled back to its trusted baseline', async () => {
+    saved.agentSkills = [pending];
+    const { run } = await runDraft();
+    assert.equal(run.candidateSkillReady, true);
+    assert.equal(run.candidateSkill.baselineRevision, 4);
+    assert.equal(run.candidateSkill.previewDraft, true);
+    assert.notEqual(run.candidateFingerprint, run.profileFingerprint);
+    assert.match(completions.at(-2).messages[0].content, /Check the confirmed delivery record/);
+    assert.doesNotMatch(completions.at(-2).messages[0].content, /both delivery timestamps|unverified draft/);
+    assert.match(completions.at(-1).messages[0].content, /Evaluation only.+unverified draft/);
+    assert.match(completions.at(-1).messages[0].content, /both delivery timestamps/);
+    assert.doesNotMatch(completions.at(-1).messages[0].content, /Check the confirmed delivery record/);
+    assert.deepEqual(saved.agentSkills, [pending]);
+    assert.doesNotMatch(JSON.stringify(run), /both delivery timestamps|skillRevisionFingerprint|skillRestoreVersion/);
+    await assert.rejects(() => change(run.id, 'activate', false), needsApproval);
+    await request('/api/auth/lock', {});
+    await assert.rejects(() => change(run.id, 'activate'), error => error.status === 401);
+    await request('/api/auth/login', { password: 'public-disposable-QA-fixture-only' });
+    const before = structuredClone(saved);
+    saved.agentSkills[0].revisions.at(-1).procedure = 'Replacement with the same revision number.';
+    await assert.rejects(() => change(run.id, 'activate'), /skill changed/);
+    saved = structuredClone(before);
+    saved.agents.find(item => item.id === agent.id).continuityLineage.generation = 1;
+    await assert.rejects(() => change(run.id, 'activate'), /skill changed/);
+    saved = structuredClone(before);
+    const activation = change(run.id, 'activate');
+    const newer = proposal(pending, { procedure: 'Review the newest delivery event.' });
+    saved.agentSkills[0] = newer;
+    await assert.rejects(activation, /changed/);
+    assert.deepEqual(saved.agentSkills, [newer]);
+    saved = structuredClone(before);
+    saved.localRestoreVersion = webcrypto.randomUUID();
+    await assert.rejects(() => change(run.id, 'activate'), /restored/);
+    assert.equal((await context.HexiGridStandalone.request('/api/evaluations')).runs.find(item => item.id === run.id).candidateSkillReady, false);
+    saved = before;
+    const activated = (await change(run.id, 'activate')).run;
+    assert.equal(activated.profileChange.previousRevision, 4);
+    assert.equal(activated.profileChange.activatedRevision, 6);
+    assert.equal(agentSkillSchema.currentAgentSkill(saved.agentSkills[0]).verification, 'owner-confirmed');
+    assert.equal(agentSkillSchema.currentAgentSkill(saved.agentSkills[0]).procedure, draftText);
+    assert.doesNotMatch(JSON.stringify(activated), /activatedSkillFingerprint/);
+    await assert.rejects(() => change(run.id, 'rollback', false), needsApproval);
+    const active = structuredClone(saved);
+    saved.agentSkills[0].revisions.at(-1).procedure = 'A different approved procedure at the same revision.';
+    await assert.rejects(() => change(run.id, 'rollback'), /skill changed/);
+    saved = structuredClone(active);
+    saved.evaluationRuns.find(entry => entry.id === run.id).profileChange.previousRevision = 1;
+    await assert.rejects(() => change(run.id, 'rollback'), /active change/);
+    saved = active;
+    assert.equal((await change(run.id, 'rollback')).run.profileChange.rollbackRevision, 7);
+    assert.equal(agentSkillSchema.currentAgentSkill(saved.agentSkills[0]).procedure, 'Check the confirmed delivery record before answering.');
+    assert.doesNotMatch(JSON.stringify(saved.receipts), /both delivery timestamps/);
+    await assert.rejects(() => change(run.id, 'rollback'), /active change/);
+  });
+
+  await t.test('the encrypted temporary vault commits the reviewed skill and rejects replay after a restore', async () => {
+    vm.runInContext(await read('browser-crypto.js'), context);
+    vm.runInContext(await read('browser-vault.js'), context);
+    const encrypted = context.HexiGridBrowserVault;
+    await encrypted.selectWorkspace('temporary');
+    try {
+      await encrypted.setup('public-disposable-QA-fixture-only', { ...saved, agentSkills: [pending] });
+      const { reviewFingerprint } = await context.HexiGridStandalone.request(`${skillPath}?review=1`);
+      const { run } = await runDraft({ candidateSkill: { ...candidateSkill, reviewFingerprint } });
+      const compared = encrypted.read();
+      assert.equal(run.candidateSkillReady, true);
+      assert.equal(compared.evaluationRuns.find(item => item.id === run.id).skillRevisionFingerprint, reviewFingerprint);
+      await change(run.id, 'activate');
+      assert.equal(agentSkillSchema.currentAgentSkill(encrypted.read().agentSkills[0]).procedure, draftText);
+      await change(run.id, 'rollback');
+      const rolledBack = encrypted.read();
+      assert.equal(rolledBack.agentSkills[0].revisions.length, 7);
+      assert.equal(rolledBack.evaluationRuns.find(item => item.id === run.id).profileChange.status, 'rolled_back');
+      assert.equal(rolledBack.receipts.filter(item => item.action.startsWith('evaluation:skill-') && item.action.endsWith(run.id)).length, 2);
+      await encrypted.replaceFromBackup(compared);
+      await assert.rejects(() => change(run.id, 'activate'), /restored/);
+      assert.deepEqual(encrypted.read().agentSkills, [pending]);
+    } finally {
+      encrypted.lock();
+      assert.equal((await encrypted.status()).configured, false);
+      context.HexiGridBrowserVault = vault;
+    }
+  });
 });
 
 test('standalone runtime stores direct-provider state behind its vault and completes a room turn', async () => {
@@ -972,42 +1258,30 @@ test('standalone runtime stores direct-provider state behind its vault and compl
   assert.match(afterSilentRetry.activity[0].text, /chose not to reply in this group/);
   assert.equal(Object.hasOwn(afterSilentRetry.rooms.find(item => item.id === createdRoom.room.id), 'browserNoReplyReceipts'), false);
 
-  const phone = await context.HexiGridStandalone.request('/api/on-device/providers', { method: 'POST', body: JSON.stringify({ name: 'Meta AI phone QA', models: [{ id: 'meta-ai-app', label: 'Meta AI app', kind: 'android-app', packageName: 'com.facebook.aura' }] }) });
-  assert.equal(phone.provider.local, false);
-  const setupState = await context.HexiGridStandalone.request('/api/bootstrap');
-  assert.match(setupState.receipts[0].detail, /room reply has not been verified yet/i);
+  const retired = { id: 'meta-ai-app', kind: 'android-app', packageName: 'com.facebook.aura' };
+  for (const models of [[retired], [retired.id], ['local-qa', retired]]) {
+    await assert.rejects(() => context.HexiGridStandalone.request('/api/on-device/providers', {
+      method: 'POST', body: JSON.stringify({ models })
+    }), { status: 400, message: /retired/ });
+  }
+  const oldProvider = { ...local.provider, id: 'old-provider', modelIds: [retired.id], modelMeta: [retired] };
+  const oldModel = `provider:${oldProvider.id}:${retired.id}`;
+  saved.providers.push(structuredClone(oldProvider));
+  saved.agents.find(item => item.id === quietAgent.agent.id).model = oldModel;
+  const preserved = structuredClone(saved);
+  const snapshot = await context.HexiGridStandalone.request('/api/bootstrap');
+  const disabled = snapshot.providers.find(item => item.id === oldProvider.id);
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.retired, true);
+  assert.equal(disabled.modelIds.length, 0);
   const exposed = await context.HexiGridStandalone.request('/api/models');
-  assert.equal(exposed.models.find(item => item.id.endsWith(':meta-ai-app')).androidApp, true);
-  const phoneAgent = await context.HexiGridStandalone.request('/api/agents', { method: 'POST', body: JSON.stringify({ name: 'Meta phone agent', model: `provider:${phone.provider.id}:meta-ai-app` }) });
-  await context.HexiGridStandalone.request(roomPath, { method: 'PATCH', body: JSON.stringify({ agentIds: [phoneAgent.agent.id] }) });
-  await context.HexiGridStandalone.request(`${roomPath}/messages/user`, { method: 'POST', body: JSON.stringify({ content: 'Use the phone app and reply with PHONE_APP_STANDALONE_OK.', agentIds: [phoneAgent.agent.id] }) });
-  let forwardedPrompt = '';
-  let phoneCalls = 0;
-  context.HexiGridAndroidAgentApps = { complete: async ({ packageName, prompt }) => { phoneCalls++; assert.equal(packageName, 'com.facebook.aura'); forwardedPrompt = prompt; return { content: 'PHONE_APP_STANDALONE_OK' }; } };
-  await context.HexiGridStandalone.request('/api/usage/budget', { method: 'PUT', body: JSON.stringify({ tokens: 1000, expectedTokens: null, approved: true }) });
-  const blockedPhoneTurn = await context.HexiGridStandalone.request(`${roomPath}/messages`, { method: 'POST', body: JSON.stringify({ agentIds: [phoneAgent.agent.id], includeUserMessage: false }) });
-  assert.equal(phoneCalls, 0, 'a phone-app request does not dispatch while a token limit cannot be enforced');
-  assert.match(blockedPhoneTurn.room.messages.at(-1).content, /cannot enforce a token limit/i);
-  await context.HexiGridStandalone.request('/api/usage/budget', { method: 'PUT', body: JSON.stringify({ tokens: null, expectedTokens: 1000, approved: true }) });
-  const phoneTurn = await context.HexiGridStandalone.request(`${roomPath}/messages`, { method: 'POST', body: JSON.stringify({ agentIds: [phoneAgent.agent.id], includeUserMessage: false }) });
-  assert.equal(phoneTurn.room.messages.at(-1).content, 'PHONE_APP_STANDALONE_OK');
-  assert.equal(phoneCalls, 1);
-  assert.match(forwardedPrompt, /PHONE_APP_STANDALONE_OK/);
-  const phoneReply = phoneTurn.room.messages.at(-1);
-  const phoneUsage = saved.usage.find(item => item.id === phoneReply.usageId);
-  const phoneReceipt = saved.receipts.find(item => item.source === 'android-app-bridge' && item.turnRequestId === phoneReply.turnRequestId);
-  assert.equal(phoneReply.delivery, 'phone-app');
-  assert.equal(phoneReply.transport, 'android-app-bridge');
-  assert.equal(phoneUsage.source, 'android-app-bridge');
-  assert.equal(phoneUsage.estimated, true, 'phone-app calls are reported as estimated when the app does not expose token counts');
-  assert.ok(phoneUsage.inputTokens > 0 && phoneUsage.outputTokens > 0);
-  assert.equal(phoneUsage.parentMessageId, phoneReply.parentMessageId);
-  assert.match(phoneReceipt.detail, /connected phone app/);
-  const phoneSaved = await saveReply({ agentId: phoneAgent.agent.id, content: 'PHONE_APP_BRIDGE_SAVED', replyId: 'phone-app-standalone-qa' });
-  assert.equal(phoneSaved.message.transport, 'android-app-bridge');
-  assert.equal(phoneSaved.message.delivery, 'phone-app');
-  const phoneState = await context.HexiGridStandalone.request('/api/bootstrap');
-  assert.ok(phoneState.receipts.some(item => item.source === 'android-app-bridge' && item.detail.includes('connected Meta AI phone app')));
+  assert.equal(exposed.models.some(item => item.id === oldModel), false);
+  assert.ok(exposed.models.some(item => item.id === localAgent.agent.model && item.browser && item.local));
+  await assert.rejects(() => context.HexiGridStandalone.request('/api/usage/reserve', {
+    method: 'POST', body: JSON.stringify({ model: oldModel, inputText: 'Do not dispatch.' })
+  }), { status: 409, message: /retired/ });
+  await assert.rejects(() => saveReply({ agentId: quietAgent.agent.id, content: 'Rejected reply' }), { status: 409, message: /retired/ });
+  assert.deepEqual(saved, preserved, 'rejected routes leave the saved connection, profile, history and usage unchanged');
 });
 
 test('Android standalone runtime persists owner notes through its encrypted workspace vault', async () => {

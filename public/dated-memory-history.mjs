@@ -359,7 +359,7 @@ function validateMemoryRelations(ordered) {
   validateConflictReferences(ordered);
 }
 
-export function materializeDatedMemory(events) {
+export function materializeDatedMemory(events, { onRegistry } = {}) {
   const records = new Map();
   const revisionIds = new Set();
   const conflictRetractionIds = new Set();
@@ -472,6 +472,7 @@ export function materializeDatedMemory(events) {
       ...(event.learning ? { learning: event.learning } : {}) });
   }
   const registry = materializeEntityRegistry(events);
+  onRegistry?.(registry);
   for (const record of records.values()) {
     const linked = registry.links.get(record.id) || [];
     const confirmed = new Set();
@@ -580,12 +581,23 @@ export async function datedMemoryBackupLogs(files) {
 export async function verifyBackupEvents(logs, lineageId) {
   const events = orderDatedMemoryEvents(logs, { lineageId });
   let tip = AUDIT_GENESIS;
-  for (const [index, event] of events.entries()) {
-    const hash = await digestHex(utf8.encode(`${tip}\n${stableContinuityJson(auditPayload(event))}`));
-    if (event.audit && (event.audit.sequence !== index + 1 || event.audit.previousHash !== tip || event.audit.hash !== hash)) {
-      throw new Error('Memory audit chain is broken.');
+  const digest = (event, previous) => digestHex(utf8.encode(`${previous}\n${stableContinuityJson(auditPayload(event))}`));
+  for (let index = 0; index < events.length;) {
+    // Legacy entries have no recorded predecessor to hash against. Audited
+    // entries do, so check a bounded batch in WebCrypto and still require
+    // every predecessor to match the actual digest of the preceding event.
+    if (!events[index].audit) {
+      tip = await digest(events[index++], tip);
+      continue;
     }
-    tip = hash;
+    let end = index;
+    while (end < events.length && end < index + 32 && events[end].audit) end++;
+    const hashes = await Promise.all(events.slice(index, end).map(event => digest(event, event.audit.previousHash)));
+    for (const hash of hashes) {
+      const { audit } = events[index++];
+      if (audit.sequence !== index || audit.previousHash !== tip || audit.hash !== hash) throw new Error('Memory audit chain is broken.');
+      tip = hash;
+    }
   }
   validateMemoryRelations(events);
   return { events, tip };
@@ -598,21 +610,25 @@ async function linkBackupEvent(event, sequence, previousHash) {
     hash: await digestHex(utf8.encode(`${previousHash}\n${stableContinuityJson(auditPayload(event))}`)) } };
 }
 
-export async function datedMemoryBackupHistory(files, lineageId) {
+export async function verifiedDatedMemoryEvents(files, lineageId) {
   ensureLineageId(lineageId);
   const selected = files.filter(file => file?.area === 'dated-memory' && file.path?.startsWith(`${lineageId}/`));
   const logs = (await datedMemoryBackupLogs(selected)).get(lineageId) || [];
   if (logs.length !== selected.length) throw new Error('A dated memory file has an invalid path.');
   const { events } = await verifyBackupEvents(logs, lineageId);
-  return events.map(syncedEvent);
+  return events;
 }
 
-export async function datedMemoryBackupHistories(workspace) {
+export async function datedMemoryBackupHistory(files, lineageId, readEvents = verifiedDatedMemoryEvents) {
+  return (await readEvents(files, lineageId)).map(syncedEvent);
+}
+
+export async function datedMemoryBackupHistories(workspace, readEvents) {
   const files = (workspace.privateFiles?.files || []).filter(file => file?.area === 'dated-memory');
   const lineages = new Set((workspace.agents || []).map(agent => agent.continuityLineage?.id).filter(id => LINEAGE_ID.test(id || '')));
   const histories = new Map();
   for (const lineageId of lineages) {
-    const history = await datedMemoryBackupHistory(files, lineageId);
+    const history = await datedMemoryBackupHistory(files, lineageId, readEvents);
     if (history.length) histories.set(lineageId, history);
   }
   return histories;

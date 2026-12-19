@@ -23,7 +23,7 @@
     return values;
   }
 
-  async function requestJson(url, options, signalTimeout = 30000) {
+  async function requestJson(url, options, signalTimeout = 30000, apiStyle) {
     let response;
     try {
       const timeout = AbortSignal.timeout(signalTimeout);
@@ -39,6 +39,13 @@
     }
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
+      if (response.status === 401 && ['grok-oauth', 'huggingface-oauth'].includes(apiStyle)) {
+        throw Object.assign(new Error('The provider rejected this session. Reconnect the account in Connections.'),
+          { code: 'OAUTH_ACCESS_REJECTED', status: 401 });
+      }
+      if (apiStyle === 'google-gemini' && response.status === 404 && new URL(url).pathname.endsWith(':generateContent')) {
+        throw new Error('Gemini could not find this model for chat. Refresh models in the Gemini connection and choose a current model.');
+      }
       if (response.status === 429 && new URL(url).origin === 'https://api.x.ai') {
         const { grokRateLimitError } = await import('/grok-oauth.mjs');
         throw grokRateLimitError(response.status, body);
@@ -52,6 +59,7 @@
     const items = provider.apiStyle === 'google-gemini' ? body.models : body.data;
     if (!Array.isArray(items)) return [];
     return items.map((item) => {
+      if (provider.apiStyle === 'google-gemini' && Array.isArray(item?.supportedGenerationMethods) && !item.supportedGenerationMethods.includes('generateContent')) return null;
       const id = String(item?.id || item?.name || '').replace(/^models\//, '').trim();
       if (!id || /\s/.test(id) || id.length > 240) return null;
       return { id, label: String(item?.displayName || item?.name || item?.id || id).replace(/^models\//, '').slice(0, 240), pricing: item?.pricing || item?.cost || null };
@@ -67,13 +75,16 @@
   }
 
   function visionParts(content) {
-    if (!Array.isArray(content)) return { text: String(content || ''), image: null };
+    if (!Array.isArray(content)) return { text: String(content || ''), images: [] };
     const text = content.filter((part) => part?.type === 'text').map((part) => String(part.text || '')).join('\n');
-    const image = content.find((part) => part?.type === 'image_url')?.image_url?.url || null;
-    const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(image || ''));
-    if (image && !match) throw new Error('The attached frame must be a PNG, JPEG, or WebP image.');
-    if (match && Math.floor(match[2].length * 3 / 4) > 1536 * 1024) throw new Error('The attached frame must be smaller than 1.5 MB.');
-    return { text, image: match ? { url: image, mimeType: match[1], base64: match[2] } : null };
+    const images = content.filter(part => part?.type === 'image_url').map(part => {
+      const url = part.image_url?.url;
+      const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(url || ''));
+      if (!match) throw new Error('The attached frame must be a PNG, JPEG, or WebP image.');
+      if (Math.floor(match[2].length * 3 / 4) > 1536 * 1024) throw new Error('The attached frame must be smaller than 1.5 MB.');
+      return { url, mimeType: match[1], base64: match[2] };
+    });
+    return { text, images };
   }
 
   function estimateTextTokens(value) {
@@ -108,9 +119,24 @@
     const baseUrl = cleanUrl(provider.baseUrl);
     const system = messages.filter((item) => item.role === 'system').map((item) => visionParts(item.content).text).join('\n\n');
     const conversation = messages.filter((item) => item.role !== 'system');
-    if (provider.apiStyle === 'anthropic') return { url: `${baseUrl}/messages`, body: { model, max_tokens: provider.maxOutputTokens ?? 4096, system, messages: conversation.map((item) => { const parts = visionParts(item.content); return { role: item.role, content: parts.image ? [{ type: 'text', text: parts.text }, { type: 'image', source: { type: 'base64', media_type: parts.image.mimeType, data: parts.image.base64 } }] : parts.text }; }) } };
-    if (provider.apiStyle === 'google-gemini') return { url: `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`, body: { systemInstruction: system ? { parts: [{ text: system }] } : undefined, contents: conversation.map((item) => { const parts = visionParts(item.content); return { role: item.role === 'assistant' ? 'model' : 'user', parts: parts.image ? [{ text: parts.text }, { inlineData: { mimeType: parts.image.mimeType, data: parts.image.base64 } }] : [{ text: parts.text }] }; }), generationConfig: { maxOutputTokens: provider.maxOutputTokens ?? 4096 } } };
-    if (['openai-responses', 'grok-oauth'].includes(provider.apiStyle)) return { url: `${baseUrl}/responses`, body: { model, instructions: system || undefined, input: conversation.map((item) => { const parts = visionParts(item.content); return { role: item.role, content: parts.image ? [{ type: 'input_text', text: parts.text }, { type: 'input_image', image_url: parts.image.url }] : parts.text }; }), ...(provider.apiStyle === 'grok-oauth' ? { store: false } : {}), ...(provider.maxOutputTokens === undefined ? {} : { max_output_tokens: provider.maxOutputTokens }) } };
+    if (provider.apiStyle === 'anthropic') return { url: `${baseUrl}/messages`, body: { model, max_tokens: provider.maxOutputTokens ?? 4096, system, messages: conversation.map(({ role, content }) => {
+      const { text, images } = visionParts(content);
+      return { role, content: images.length ? [{ type: 'text', text }, ...images.map(image => ({
+        type: 'image', source: { type: 'base64', media_type: image.mimeType, data: image.base64 }
+      }))] : text };
+    }) } };
+    if (provider.apiStyle === 'google-gemini') return { url: `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`, body: { systemInstruction: system ? { parts: [{ text: system }] } : undefined, contents: conversation.map(({ role, content }) => {
+      const { text, images } = visionParts(content);
+      return { role: role === 'assistant' ? 'model' : 'user', parts: [{ text }, ...images.map(image => ({
+        inlineData: { mimeType: image.mimeType, data: image.base64 }
+      }))] };
+    }), generationConfig: { maxOutputTokens: provider.maxOutputTokens ?? 4096 } } };
+    if (['openai-responses', 'grok-oauth'].includes(provider.apiStyle)) return { url: `${baseUrl}/responses`, body: { model, instructions: system || undefined, input: conversation.map(({ role, content }) => {
+      const { text, images } = visionParts(content);
+      return { role, content: images.length ? [{ type: 'input_text', text }, ...images.map(image => ({
+        type: 'input_image', image_url: image.url
+      }))] : text };
+    }), ...(provider.apiStyle === 'grok-oauth' ? { store: false } : {}), ...(provider.maxOutputTokens === undefined ? {} : { max_output_tokens: provider.maxOutputTokens }) } };
     return { url: `${baseUrl}/chat/completions`, body: { model, messages, stream: false, ...(provider.maxOutputTokens === undefined ? {} : { max_tokens: provider.maxOutputTokens }) } };
   }
 
@@ -127,7 +153,7 @@
     enforceInputContextLimit(effectiveProvider, messages);
     const request = completionRequest(effectiveProvider, secret, model, messages);
     if (reasoningEffort) Object.assign(request.body, (await import('/provider-reasoning.mjs')).providerReasoningFields(effectiveProvider, model, reasoningEffort));
-    const body = await requestJson(request.url, { method: 'POST', signal, headers: headers(provider, secret, true), body: JSON.stringify(request.body) }, 120000);
+    const body = await requestJson(request.url, { method: 'POST', signal, headers: headers(provider, secret, true), body: JSON.stringify(request.body) }, 120000, provider.apiStyle);
     const result = parseCompletion(provider, body);
     if (typeof result.content !== 'string' || !result.content.trim()) throw new Error('The provider returned no text. Choose a chat-capable model.');
     return result;

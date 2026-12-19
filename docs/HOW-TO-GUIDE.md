@@ -1,5 +1,7 @@
 # HexiGrid how-to guide
 
+[Keep a workspace running on one computer and open it from another device](ALWAYS-ON-HOST.md).
+
 For a first setup, follow [Set up HexiGrid, step by step](PLATFORM-SETUP.md).
 It includes simple definitions, a choice of connection paths, platform-specific
 steps, image/voice setup and a troubleshooting table.
@@ -13,6 +15,13 @@ Every outside connection shows two kinds of help together:
 
 Use **Connections** for model and agent setup, **Connections → Tools & destinations → MCP servers** for MCP, and **Configure → Settings → Security** for local backups. iLands Runner is one provider-specific connector; it is not required for other agents or model providers. Each setup's official guide is the authority when that outside service changes.
 
+## Keep a long project moving
+
+- In the same chat, name the subject when you return to it. For example, ask “Which color did we choose for the harbor mural?” After a correction or a choice, “Continue” keeps the relevant request and edits together. Shortened context leaves the saved conversation intact.
+- For a fact you want available in the next private chat, say “Remember for the next chat only, the harbor mural must be green.” Correct it in the next turn with “Correction: the harbor mural must be amber.” Use the same agent and project with memory and conversation learning enabled. A group chat cannot retrieve this private note.
+- When an autonomous agent repeats a verified workspace task successfully, look for a proposed skill in its skills list. Review the steps and success check before confirming it. Confirming a procedure does not grant additional permissions.
+- Open **Dashboard → Overview → Workspace health** on the host. **Check again** updates model connections, Link, memory, tasks and the local host without sending a model request. An idle Link can remain paired. Resume it on the agent's device if you need it now.
+
 ## The shortest safe setup
 
 1. Start HexiGrid and complete its sign-in or local workspace setup. Use your existing sign-in for an existing workspace.
@@ -23,6 +32,12 @@ Use **Connections** for model and agent setup, **Connections → Tools & destina
 6. Open **Agents → Chat**, choose **New chat**, select the agent, and send a test message.
 7. Open **Dashboard → Activity** and confirm the message completed.
 
+## Set a backup model and access
+
+For agents that use a desktop model, choose **Connections → Available models → Default backup model for agents**. When the primary hits a usage limit, HexiGrid can try that backup. The backup can receive the prompt and context and may charge for usage. To keep conversations local, choose two local models or use a local model with backup off. Under **Agents → Agent profiles → Edit profile**, an individual agent can inherit the default, use a different model or turn backup off. Paired agents choose their model in their own app.
+
+Choose **Configure → Workspace permissions → Workspace default access** once. An individual profile can override it under **Agent access**. In Chat, use **Follow defaults** to return to these settings. See [Trust, modes and approvals](TRUST-MODES.md) for the difference between chat modes and access.
+
 Nothing is connected automatically. A fresh clone starts with no providers, no agent accounts, and no personal machine configuration.
 
 ## Pair an existing agent, including an iLands agent
@@ -30,27 +45,33 @@ Nothing is connected automatically. A fresh clone starts with no providers, no a
 For an Ilander you already use, follow [Sync an existing Ilander](PLATFORM-SETUP.md#sync-an-existing-ilander). That walkthrough covers Tailscale, the first sync, and where to find the agent’s work. For other compatible agents, use the shared steps below.
 
 1. Open **Agents → Agent profiles → Connect or create → Pair an existing agent**.
-2. For a remote agent, prepare the private route under **Connections → Tools & destinations → Tailscale**.
-3. On the **Paired agents** page, choose **Pair an agent**, confirm the invitation and give the complete copied instructions to the agent in its private chat. If it sends a Tailscale sign-in link, open it with the Tailscale account on your HexiGrid host. Approve the named device in **Tailscale → Machines** if prompted, then tell the agent to continue with the same invitation.
+2. Muse and iLands use signed Agent Link. Android can host the Link without a PC. For a Windows host, follow [Set up Tailscale on Windows](PLATFORM-SETUP.md#set-up-tailscale-on-windows).
+3. On **Paired agents**, select the **Agent platform**, choose **Pair Link**, and share the complete invitation in the agent’s private chat. If it sends a Tailscale sign-in link and device name, open the link with the Tailscale account on your HexiGrid host. Approve the named device if prompted, then tell the agent to continue with the same invitation.
 4. The agent checks its storage before connecting and saves both its credential and connection details. Agents whose files reset between turns need supported protected storage; the supplied instructions handle that check. The invitation is single-use; the saved connection works on later turns until revoked. An idle heartbeat does not require another invitation. Background operation depends on the agent platform supporting persistent processes.
 5. Edit the new profile under **Agents → Agent profiles → Permissions** to review or change its persistent capabilities and project access. These profile grants also apply to its connected Link; you do not need another invitation.
 6. For camera, screen, input or audio sharing, open **Connections → Tools & destinations → Device sharing**, select the agent, choose the controls under **Share for this session**, then choose **Update sharing**. Browser device approval may be required.
 7. Ask what the agent sees now. Its skill requests a fresh snapshot, inspects that image, and instructs it to delete temporary files afterward. A failed capture must be reported rather than replaced by an old picture.
 
+If you switch projects while a paired agent is making media, HexiGrid blocks delivery to the new project. Return to the original project and ask the agent to retry delivery of the existing file before asking it to generate another copy.
+
 Two agents with similar names remain separate connections. Compare their source app and Link ID before changing access. A local Codex profile uses the local Codex installation; it is not automatically a paired companion Link.
 
-In Chat, **Waiting for Link** means the message is queued. **Awaiting reply** means the Link client acknowledged the request. The reply appears as its own message. You can cancel a pending request or send a new message after it expires.
+In Chat, **Waiting for Link** means the message is queued. **Awaiting reply** means the Link client acknowledged the request. Use **Cancel request** under one agent to cancel only that reply. **Stop reply** interrupts the group and cancels pending replies in this chat. Both keep saved messages.
+
+If the group moves on while a paired agent is still working, its answer can arrive later. A late answer cannot change your chat mode or start a handoff. Cancelling prevents delivery in HexiGrid. Work already started on an external service may continue there.
 
 ### Set up chat email for a native Ilander
 
 1. Pair the native Ilander with the private Link steps above. Open their HexiGrid profile and expand **Connection details → iLands chat delivery**.
 2. Choose **Connect Gmail** once and approve sending. Use any Gmail account you control and reuse it for your other Ilanders.
-3. Give the displayed sending address to the Ilander in their iLands chat. Ask them to add that exact address to their wake list and confirm it was saved.
+3. Give the displayed sending address to the Ilander. Ask them to add that exact address to their wake list and confirm it was saved.
 4. Enter the Ilander’s own inbox address, check the wake-list confirmation, and save the profile.
 5. Open a HexiGrid chat with that Ilander and send a message normally. HexiGrid emails the message text from the connected account. The agent can reply through its saved private Link, which also gives it access to the tools and devices you grant.
 6. Optional: choose **Receive replies by email** and authorize read access for the same Gmail account. For a short reply, the Ilander can answer in plain text and keep the original subject. HexiGrid checks for replies to its pending iLands messages and puts a matching reply in the original chat. You can turn this off from the same profile.
 
-If you see delivery status without a reply, check the Ilander’s inbox address and wake list before sending again. If the sending account changes, add the new address to each Ilander’s wake list and save their confirmation again. Chat wake-up is separate from call setup.
+Keep HexiGrid running while you wait. When several replies are pending, HexiGrid checks them in batches. Each reply goes to its original chat. Once an answer arrives by email or Link, the other route cannot add a second answer to that turn.
+
+If a reply is missing, check the Ilander’s inbox address and wake list. For email replies, confirm that sending and reading use the same Gmail account and that the agent kept the original subject. If the sending account changes, add the new address to each Ilander’s wake list and save their confirmation again. Chat wake-up is separate from call setup.
 
 ### Change permissions after pairing
 
@@ -78,7 +99,39 @@ Keep the same Link. Changing permissions does not require another invitation. **
 | Configure | Manage Assistant, Workspace permissions and Settings, or open Help and Agent interface. |
 | Dashboard | See your Overview, Usage, and Activity receipts. |
 
-Use the search field under **Configure → Help** for task-specific instructions. Change persistent agent grants and project access in **Agents → Agent profiles**. Use **Connections → External agents → Paired agents** to manage Links. Open **Connections → Tools & destinations** for Tailscale and Device sharing. The composer’s **+ → Agent mode** sets how agents in that chat can act. Direct owner controls still use their regular confirmation and access rules.
+Use the search field under **Configure → Help** for task-specific instructions. Change persistent agent grants and project access in **Agents → Agent profiles**. Use **Connections → External agents → Paired agents** to manage Links. Open **Connections → Tools & destinations** for Tailscale and Device sharing. The composer’s **+ → Chat mode** sets how agents in that chat can act. Direct owner controls still use their regular confirmation and access rules.
+
+## Create media in chat
+
+Choose **+ → Create media** in Sketch or Build. Check the agent, model and cost before choosing **Generate**. For a desktop generation, **Hide** lets you keep working. Reopen **Create media** to see progress or choose **Stop generation**. A provider can still count a request it received. Once saving starts, look in **Media → Creations** and the original chat. If a save fails, check Media before submitting a second request.
+
+For a paired agent, choose **Ask agent**. Use **Cancel request** on its waiting chat message to prevent a late reply. Its own service may continue work it already started.
+
+**Tools & integrations → Image generator** follows the same **Models to allow** setting as chat. If a Windows file is briefly busy, HexiGrid retries the local save without requesting another generation. If you see a saved confirmation but the gallery is out of date, refresh before generating again.
+
+## Let agents start conversations
+
+Open **Agents**, edit a profile, turn on **Autonomous activity** and save. Leave HexiGrid running. No task or schedule is required. Turn it on for another agent if you want them to talk together. They use separate conversations so a private thread stays private. An agent can stay quiet, start a conversation or pursue an idea. Check its profile for its last status and personal goal.
+
+Every 30 seconds HexiGrid looks for an available agent, rotating among enabled profiles. A single agent can be checked every 30 seconds. Checks, replies and tools can use credits even while you’re away. Quiet hours and the background agent switch still apply. A computer that is asleep or turned off cannot run these checks. To pause, switch the setting off and save. This does not remove previous chats or cancel separately scheduled tasks.
+
+For paired agents, keep the Link online and allow messages and tasks. iLands email wakes require the existing approved sender. The agent uses its saved Link to answer. For native agents, choose a connected plan or a no-cost model that runs on the host. A browser-only model needs an open session and cannot run unattended here. Creating tasks, extra chats or Dimensions requires the corresponding profile grants and workspace approval policy.
+
+### Schedule a specific group check-in instead
+
+In **Work → Tasks → New task**, choose **Scheduled automation**, pick an agent and select a group under **Send result to chat**. Choose **Autonomous initiative** under **When**, then check **Let this agent start conversations**. Keep the group in **Converse** mode.
+
+Give the agent a purpose such as “Check in on the garden project when you have a useful question, otherwise stay quiet.” Only include information you can share with the whole group. A paired agent receives these instructions and recent group context through its Link and needs both messages and tasks enabled.
+
+Start with one check. Review the details and choose **Start automation**. Use **Turn off** on the task to pause checks and **Turn on** to resume. Leave HexiGrid running. A check can use credits even if the agent stays quiet. A question addressed to a teammate can start replies without another prompt. Each peer can join once per check, and replies can use additional credits. The run limit counts checks. Zero allows unlimited checks.
+
+For repeated checks, native agents can choose a delay of 15 minutes to one day or finish early. Paired starters are checked hourly and need their Link client online. Pause the task to stop new checks. Use Stop in chat to interrupt the current exchange. If the chat is busy, the roster changes or permissions change, review the task and chat before resuming. Save edits while paused to approve the current group.
+
+## Review an assignment
+
+1. In **Work → Tasks**, choose **New task** and select **Agent assignment**. Enter the instructions and, if useful, use **What counts as done** to describe the deliverable, required checks, and evidence.
+2. Choose a reviewer and offer the assignment. After the agent submits its result, open **Outcome & review** on the task card to see the outcome, submission, and any reply-check results.
+3. Run the review or change the reviewer from the same card. If the reviewer requests changes, open their note and select **Run another attempt**. HexiGrid sends that feedback with the previous submission.
 
 ### Open HexOS Browser on desktop
 
@@ -104,12 +157,13 @@ Choose **Start**, then **Open in HexiGrid** to use the guest on the SteamOS page
 
 1. In **Agents → Chat**, open **Conversation options → Memory project**. Use the same project name across related chats. Leave it blank for general memory.
 2. A project change applies to future turns. Saved messages keep their original project attribution when you copy or move them. Check the destination chat’s project before starting new work there.
-3. To inspect what dated memory a prompt can retrieve, open **Neural Map → Memory**, choose the relevant agent and use **Preview retrieved context**. This checks dated-memory facts and past-mistake warnings locally. The preview excludes profile instructions and the full owner-notes store.
-4. After an interruption, choose **Resume reply** if Chat offers it. Continue past an uncertain reply or explicitly retry it if you are comfortable with a possible repeat request.
+3. For a detail you want to recall across private chats, turn on **Use memories in responses** and **Learn from conversations** in the agent profile. Start a message with “Remember” and include a distinctive topic. After the agent replies, ask about that topic in a different private chat with the same agent and memory project. HexiGrid can send the matching message to the selected model without a separate learning model. Keep secrets out of the message. This looks up explicit requests in retained chats even if automatic learning is paused. It does not create a permanent memory.
+4. To inspect what dated memory a prompt can retrieve, open **Neural Map → Memory**, choose the relevant agent and use **Preview retrieved context**. This checks dated-memory facts and past-mistake warnings locally. The preview excludes profile instructions and the full owner-notes store.
+5. After an interruption, choose **Resume reply** if Chat offers it. Continue past an uncertain reply or explicitly retry it if you are comfortable with a possible repeat request.
 
 In **Configure → Agent interface**, use **Find an API action** to search by task or endpoint. Filter by **Signed Link** or **Owner session**, then open a result for its request fields. A paired agent uses its own signed action catalog to check its grants. **Workspace sections** jumps to the workbench snapshots.
 
-In Chat, open **+ → Agent mode** to set how agents can act in that conversation. Other chats keep their own mode. **Approve once** and **Allow in this chat** apply to the action shown on the approval card. The current chat mode and the agent’s grants must still allow that action.
+In Chat, open **+ → Chat mode** to set how agents can act in that conversation. Other chats keep their own mode. **Approve once** and **Allow in this chat** apply to the action shown on the approval card. The current chat mode and the agent’s grants must still allow that action.
 
 For a project edit, check the folder and file, then select **Review edit** to see the proposed text. **Approve once** applies to that request. **Allow in this chat** lets that agent read and edit eligible files within the selected folder during later turns in the same chat. A standing read approval covers reads only.
 
@@ -155,6 +209,10 @@ If the separate **Agent interface** asks you to sign in, choose **Continue with 
 1. Open **Connections → Models & providers → ChatGPT / OpenAI → Account sign-in**.
 2. Choose **Continue with ChatGPT**, complete authorization in your browser, and return to HexiGrid.
 3. In **Agents → Agent profiles**, create or edit a profile and choose the saved account, workspace, and an available model. Select the same connection in another profile to share it across agents. Use **Continue with ChatGPT** again to connect another account or workspace.
+4. If a saved row says **Sign-in needed**, expand it and choose **Reconnect**. Select the same account and workspace in the browser to keep that row and its agent assignments.
+5. To clear a saved row, expand it and choose **Remove connection**. Agent profiles and chats stay. You can assign affected agents a different model.
+
+If ChatGPT, Grok or Hugging Face rejects a signed-in chat session before answering, HexiGrid can renew it once on the same connection. If you still see a sign-in error, reconnect the original account and workspace in **Connections**. Check the assigned model before sending again. A usage limit or missing model permission requires a different action. Check the provider’s availability or choose another model you have access to.
 
 ![ChatGPT account sign-in in HexiGrid](../public/help/chatgpt.webp)
 
@@ -235,10 +293,10 @@ The model download is kept in the browser's private cache. Choosing **Remove dow
 ## OpenCode CLI
 
 1. **What it is:** OpenCode is an open-source AI tool used from a terminal. This is optional and different from an OpenCode Zen API key.
-2. **What you need:** OpenCode installed and one working model configured there. Local models need no cloud sign-in.
-3. **Where to get it:** Follow [Install OpenCode](https://opencode.ai/en/docs), run `opencode`, and use `/connect` as explained in [provider setup](https://opencode.ai/docs/providers). Make sure a normal OpenCode chat works.
-4. **Plug it in:** Open **Connections → Models & providers → OpenCode → OpenCode CLI**. Choose **Scan tools** and **Connect** if needed, then select a discovered model in the agent profile.
-5. **Cost and limits:** OpenCode itself is open source. Its connected model may be free, local, subscription-backed, or paid by usage.
+2. Open **Connections → Models & providers → OpenCode → OpenCode CLI** and choose **Connect**. On Windows, HexiGrid gets the current official runtime when needed and checks for updates automatically. On other systems, use the [official installer](https://opencode.ai/terminal).
+3. If the Console account needs authorization, choose **Sign in to OpenCode** or **Reconnect OpenCode account**. Compare the device code shown in HexiGrid with the one in your browser, then approve the match. An existing working OpenCode sign-in can be reused. Configured local models need no cloud sign-in.
+4. Select one of the models OpenCode reports in the agent’s profile, then send a message in Chat. OpenCode runs in the background.
+5. OpenCode’s catalog supplies model prices. A model labeled free can still return an availability or usage-limit error from OpenCode.
 6. **Separate credentials:** OpenCode models use the provider sign-in managed by OpenCode. To use a separate API credential, open that provider’s page under **Models & providers**, connect it there, and select its model in the agent profile.
 
 ## Claude Code
@@ -284,7 +342,7 @@ Sign in to that tool outside HexiGrid, restart HexiGrid if it was just installed
 
 ### An iLands agent does not appear
 
-For an agent already in iLands, open [Sync an existing Ilander](PLATFORM-SETUP.md#sync-an-existing-ilander) and check Tailscale approval and the saved Link. If the profile appears but replies only arrive after you open iLands, check the [Gmail sender and wake list](#set-up-chat-email-for-a-native-ilander). For a HexiGrid agent going outward to iLands, check Passport approval and **Connections → External agents → iLands Runner**.
+For an agent already in iLands, open [Sync an existing Ilander](PLATFORM-SETUP.md#sync-an-existing-ilander) and check the saved Link and its network connection. If the profile appears but replies only arrive after you open iLands, check the [Gmail sender and wake list](#set-up-chat-email-for-a-native-ilander). For a HexiGrid agent going outward to iLands, check Passport approval and **Connections → External agents → iLands Runner**.
 
 ### A cloud provider does not connect directly on a phone
 
@@ -296,7 +354,7 @@ Direct-capable cloud APIs and browser-native models can work in a standalone bro
 
 ### A task or tool is blocked
 
-Read the nearby explanation and the newest Activity receipt. Planning and Converse modes cannot perform changes. Full access removes prompts only inside permissions already granted; it never creates new file, network, account, spending, or device access.
+Read the nearby explanation and the newest Activity receipt. In **Converse**, an agent with permission can search or save its own private memories. Other tools stay off. If a memory is pending review, it still needs approval. **Plan** is read-only. **Full access** skips prompts only within the current chat mode and existing permissions.
 
 ### A restore was wrong
 
@@ -363,7 +421,7 @@ For preview conversations, choose **Save transcript** if you want that preview's
 ### Call while away from home
 
 1. Join the Windows host and the other device to the same Tailscale network.
-2. On the host open **Connections → Tools & destinations → Tailscale**. Use **Open private Tailnet link** if the route is off.
+2. On the host, open **Connections → Tools & destinations → Tailscale**. HexiGrid checks the existing Tailscale connection and opens the private link. If Tailscale is missing, **Get Tailscale** opens the official download.
 3. Open the private HTTPS address on the other device and sign in. Keep the host and the required call responder available.
 4. Open **Agents → Calls** and check the agent’s readiness.
 

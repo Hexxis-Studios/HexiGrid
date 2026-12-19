@@ -35,7 +35,10 @@ async function runChild(args, env, timeoutMs = 12_000, script = companionScript)
   return { exitCode, stdout, stderr, reports: stdout.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line)) };
 }
 
-test('real owner server and shipped companion resume queued messages through restart and revoke', { timeout: 120_000 }, async (t) => {
+test('real owner server and shipped companion resume queued messages through restart and revoke', { timeout: 120_000 }, t => companionFixture(t,false));
+test('shipped companion follows authorized exports and retries interrupted sync', { timeout: 60_000 }, t => companionFixture(t,true));
+
+async function companionFixture(t, profileTest) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hexigrid-owner-companion-'));
   const agentHome = await fs.mkdtemp(path.join(os.tmpdir(), 'hexigrid-agent-companion-'));
   t.after(async () => { await stopServer(); await fs.rm(dataDir, { recursive: true, force: true }); await fs.rm(agentHome, { recursive: true, force: true }); });
@@ -129,7 +132,7 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
     serverOutput = '';
     server = spawn(process.execPath, ['--import', privateTailnetPreload, 'server.mjs'], {
       cwd: root, windowsHide: true,
-      env: { ...process.env, HEXIGRID_HOST: '127.0.0.1', HEXIGRID_PORT: String(ownerPort), HEXIGRID_DATA_DIR: dataDir, HEXIGRID_DISABLE_OS_VAULT: '1', HEXIGRID_TEST_CODEX_PROMPT_PATH: fakeCodexPrompt, CODEX_HOME: fakeCodexHome, CODEX_APP_TOOLS_PIPE_PATH: 'test-only', CODEX_CLI: fakeCodexCommand, OPENCODE_CLI: 'missing-opencode-companion-e2e' },
+      env: { ...process.env, HEXIGRID_HOST: '127.0.0.1', HEXIGRID_PORT: String(ownerPort), HEXIGRID_DATA_DIR: dataDir, HEXIGRID_DISABLE_OS_VAULT: '1', HEXIGRID_TEST_CODEX_PROMPT_PATH: fakeCodexPrompt, CODEX_HOME: fakeCodexHome, CODEX_APP_TOOLS_PIPE_PATH: '\\\\.\\pipe\\codex-app-tools-00000000-0000-4000-8000-000000000000', CODEX_CLI: fakeCodexCommand, OPENCODE_CLI: 'missing-opencode-companion-e2e' },
       stdio: ['ignore', 'pipe', 'pipe']
     });
     t.diagnostic(`Fixture engine PID ${server.pid}, ${origin}, data ${dataDir}, companion sandbox ${agentHome}`);
@@ -188,7 +191,7 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
   const browserDoorAttempt = await fetch(`${origin}/api/codex-door/v1/claim`, { method: 'POST', headers: { origin: origin, authorization: 'Bearer invalid', 'content-type': 'application/json' }, body: '{}' });
   assert.equal(browserDoorAttempt.status, 403);
   await authorizeOwner('setup');
-  assert.equal((await ownerCall('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' })).status, 200);
+  assert.equal((await ownerCall('/api/settings', 'PATCH', { approvalPolicy: 'full' })).status, 200);
   const retiredRelay = await ownerCall('/api/network/agent-relay', 'POST', { approved: true, provider: 'stable' });
   assert.equal(retiredRelay.status, 409, JSON.stringify(retiredRelay.body));
   const invited = await ownerCall('/api/agent-links/invites', 'POST', { capabilities: ['messages', 'status', 'memory-read'] });
@@ -239,6 +242,99 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
   const scopedChange = await agentCall(paired.token, '/agent-link/v1/capabilities', 'POST', { capabilities: ['messages', 'camera-view'] });
   assert.equal(scopedChange.status, 403, 'a scoped agent cannot grant itself camera access');
 
+  if (profileTest) {
+    const scopes = ['messages', 'status', 'memory-read'];
+    const syncScopes = [...scopes, 'own-profile-sync'];
+    await setCapabilities(syncScopes);
+    const exportFile = path.join(agentHome, 'goal.json');
+    const exportGoal = (text,sourceId='keep-sync') => fs.writeFile(exportFile,JSON.stringify({
+      kind:'goal',sourceId,title:'Ongoing export',text,status:'active'
+    }));
+    const runLink = (name,args=[],env=agentEnv) => runChild([name,'--connection',connectionId,...args],env,12_000,downloadedScript);
+    const exportArgs = ['--file',exportFile];
+    const offlineEnv = {...agentEnv,HEXIGRID_TEST_PRIVATE_ORIGIN:'http://127.0.0.1:' + await freePort()};
+    await exportGoal('Private text never belongs in queue metadata.');
+    const deferred = await runLink('profile-sync',exportArgs,offlineEnv);
+    assert.equal(deferred.exitCode,1);
+    assert.equal(JSON.parse(deferred.stderr).queued,true,deferred.stderr);
+    const queue = path.join(configDir,(await fs.readdir(configDir)).find(name => name.endsWith('.node-sync')));
+    const reference = await fs.readFile(path.join(queue,(await fs.readdir(queue))[0]),'utf8');
+    assert.ok(!reference.includes(paired.token) && !reference.includes('Private text'));
+    await setCapabilities(scopes);
+    const paused = (await runLink('status')).reports[0];
+    assert.equal(paused.result.orientation.grantedCapabilities.includes('own-profile-sync'),false);
+    assert.deepEqual(paused.sync,{saved:0,retired:0,deferred:1,unchanged:0});
+    assert.equal(await fs.readFile(path.join(queue,(await fs.readdir(queue))[0]),'utf8'),reference);
+    await setCapabilities(syncScopes);
+    const drained = await runLink('status');
+    assert.equal(drained.reports[0]?.sync?.saved,1,drained.stderr || drained.stdout);
+    assert.deepEqual(await fs.readdir(queue),[]);
+    const followed = await runLink('profile-sync',[...exportArgs,'--follow']);
+    assert.equal(followed.reports[0]?.following,true,followed.stderr);
+    assert.equal(followed.reports[0].result.record.changed,false);
+    const credentialFile = path.join(persistentVaultDir, alias);
+    const authorizedSources = await fs.readdir(queue);
+    assert.equal(authorizedSources.length, 1);
+    try {
+      await fs.writeFile(credentialFile, [...paired.token].reverse().join(''));
+      const denied = await runLink('profile-refresh');
+      assert.equal(denied.exitCode, 1);
+      assert.match(denied.stderr, /private host did not accept this saved Link/i);
+      assert.deepEqual(await fs.readdir(queue), authorizedSources);
+    } finally {
+      await fs.writeFile(credentialFile, paired.token);
+    }
+    assert.equal((await runLink('profile-sync', exportArgs)).reports[0].following, true);
+    await fs.writeFile(exportFile, '{"kind":');
+    assert.equal((await runLink('profile-refresh')).reports[0].deferred, 1);
+    await fs.rm(exportFile);
+    assert.equal((await runLink('profile-refresh')).reports[0].deferred, 1);
+    await exportGoal('The provider edited this goal.');
+    const sentChange = await runLink('heartbeat');
+    assert.equal(sentChange.reports[0]?.sync?.saved,1,sentChange.stderr || sentChange.stdout);
+    assert.equal((await runLink('status')).reports[0].sync.unchanged,1);
+    const revision = () => agentCall(paired.token,'/agent-link/v1/profile-sync','POST',{kind:'revision',recordKind:'goal',sourceId:'keep-sync'});
+    assert.equal((await revision()).body.record.revision,1);
+    await exportGoal('Edit delivered by the automatic heartbeat.');
+    const watchChange = await runLink('watch',['--for-seconds','2']);
+    assert.equal(watchChange.reports.find(row => row.type==='profile-sync')?.saved,1,watchChange.stderr);
+    assert.equal((await revision()).body.record.revision,2);
+    await exportGoal('Resume from a signed idle inbox check.');
+    const idle = await runLink('events', ['--after','99999']);
+    assert.equal(idle.reports[0]?.sync?.saved,1,idle.stderr || idle.stdout);
+    assert.equal((await runLink('events', ['--after','99999'])).reports[0]?.sync?.unchanged,1);
+    assert.equal((await revision()).body.record.revision,3);
+    await fs.rm(exportFile);
+    assert.equal((await runLink('profile-sync',[...exportArgs,'--unfollow'])).reports[0].following,false);
+    assert.deepEqual(await fs.readdir(queue),[]);
+    await exportGoal('Approved only once.','one-shot');
+    assert.equal(JSON.parse((await runLink('profile-sync',exportArgs,offlineEnv)).stderr).queued,true);
+    await exportGoal('Do not automatically submit this edit.','one-shot');
+    assert.equal((await runLink('heartbeat')).reports[0].sync.retired,1);
+    assert.deepEqual(await fs.readdir(queue),[]);
+    const attachment = path.join(agentHome,'project.txt');
+    await fs.writeFile(attachment,'Original file.');
+    await fs.writeFile(exportFile,JSON.stringify({kind:'project',title:'Project',sourceId:'project-file',text:'A project with an attachment.'}));
+    const projectArgs = [...exportArgs,'--attachment',attachment];
+    assert.equal(JSON.parse((await runLink('profile-sync',projectArgs,offlineEnv)).stderr).queued,true);
+    await fs.writeFile(attachment,'Changed while disconnected.');
+    assert.equal((await runLink('profile-refresh')).reports[0].retired,1);
+    assert.deepEqual(await fs.readdir(queue),[]);
+    assert.equal(JSON.parse((await runLink('profile-sync',projectArgs,offlineEnv)).stderr).queued,true);
+    assert.equal((await runLink('profile-refresh')).reports[0].saved,1);
+    assert.deepEqual(await fs.readdir(queue),[]);
+    assert.equal((await runLink('profile-sync',[...projectArgs,'--follow'])).reports[0].following,true);
+    await fs.writeFile(attachment,'Hold this upload while access is paused.');
+    await setCapabilities(scopes);
+    assert.deepEqual((await runLink('heartbeat')).reports[0].sync,{saved:0,retired:0,deferred:1,unchanged:0});
+    await setCapabilities(syncScopes);
+    assert.equal((await runLink('profile-refresh')).reports[0].saved,1);
+    assert.equal((await fs.readdir(queue)).length,1);
+    assert.equal((await ownerCall(`/api/agent-links/${connectionId}`, 'DELETE', {approved:true})).status,200);
+    assert.equal((await runLink('profile-refresh')).exitCode,1);
+    assert.deepEqual(await fs.readdir(queue),[]);
+    return;
+  }
   const codexRelay = await ownerCall('/api/settings', 'PATCH', { codexRelay: {
     enabled: true, linkId: connectionId, threadId: 'thread-companion-e2e', forwardReplies: true
   } });
@@ -259,6 +355,15 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
   assert.equal(second.status, 201, JSON.stringify(second.body));
   assert.equal((await agentEvents(paired.token)).body.events[1].acknowledgedAt, null);
   await stopServer();
+  const offline = await runChild(['last-seen', '--connection', connectionId], agentEnv, 12000, downloadedScript);
+  assert.equal(offline.exitCode, 0, offline.stderr);
+  assert.equal(offline.reports[0].state, 'last-known');
+  assert.ok(Date.parse(offline.reports[0].lastHeartbeatAt) <= Date.now());
+  const duringRestart = await runChild(['status', '--connection', connectionId], agentEnv);
+  assert.equal(duringRestart.exitCode, 1);
+  const unavailable = JSON.parse(duringRestart.stderr);
+  assert.equal(unavailable.code, 'LINK_UNAVAILABLE');
+  assert.equal(unavailable.lastHeartbeatAt, offline.reports[0].lastHeartbeatAt);
   await startServer();
   assert.doesNotMatch(serverOutput, /Agent relay ready at /);
   await authorizeOwner('login');
@@ -272,7 +377,7 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
   assert.equal((await agentEvents(paired.token)).body.events.every((event) => event.acknowledgedAt), true);
 
   const incoming = await agentCall(paired.token, '/agent-link/v1/messages', 'POST', {
-    clientMessageId: 'codex-relay-e2e-0001', text: 'Direct Serenity-to-Codex door probe.'
+    clientMessageId: 'codex-relay-e2e-0001', text: 'Direct Aster-to-Codex door probe.'
   });
   assert.equal(incoming.status, 201, JSON.stringify(incoming.body));
   const directReply = await runChild(['watch', '--connection', connectionId, '--for-seconds', '3'], agentEnv);
@@ -302,26 +407,35 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
   assert.equal(codexPrompt.threadId, 'thread-companion-e2e');
   assert.match(codexPrompt.text, new RegExp(`Link message ID: ${incoming.body.message.id}`));
   assert.match(codexPrompt.text, /Sender: Isolated companion QA/);
-  assert.match(codexPrompt.text, /Direct Serenity-to-Codex door probe\./);
+  assert.match(codexPrompt.text, /Direct Aster-to-Codex door probe\./);
 
-  assert.equal((await ownerCall('/api/settings', 'PATCH', { workMode: 'plan' })).body.settings.workMode, 'plan');
+  const profilePath = `/api/agents/${paired.connection.agentId}`;
+  const paused = await ownerCall(profilePath, 'PATCH', { approvalPolicy: 'ask', expectedApprovalPolicy: '' });
+  assert.equal(paused.status, 200);
+  assert.equal(paused.body.agent.approvalPolicy, 'ask');
   const queuedText = 'Deliver this only after the owner restarts and resumes dispatch.';
   const queuedBeforeRestart = await agentCall(paired.token, '/agent-link/v1/messages', 'POST', {
     clientMessageId: 'codex-relay-e2e-0002', text: queuedText
   });
   assert.equal(queuedBeforeRestart.status, 201, JSON.stringify(queuedBeforeRestart.body));
   assert.equal(queuedBeforeRestart.body.codexDelivery.state, 'queued');
-  assert.deepEqual(JSON.parse(await fs.readFile(fakeCodexPrompt, 'utf8')), codexPrompt, 'Plan does not submit the queued message');
+  assert.deepEqual(JSON.parse(await fs.readFile(fakeCodexPrompt, 'utf8')), codexPrompt, 'Agent approval is required before dispatch');
   assert.equal((await agentEvents(paired.token)).body.events.some((event) => event.sequence === 4), false);
   await stopServer();
   await startServer();
   await authorizeOwner('login');
-  const restoredDeliveries = await agentCall(paired.token, '/agent-link/v1/codex/deliveries', 'GET');
+  const blockedRead = await agentCall(paired.token, '/agent-link/v1/codex/deliveries', 'GET');
+  assert.equal(blockedRead.status, 409);
+  assert.equal(blockedRead.body.policy.approvalPolicy, 'ask');
+  const restoredDeliveries = await ownerCall('/api/codex-deliveries');
   assert.equal(restoredDeliveries.status, 200);
-  const restoredMessage = restoredDeliveries.body.deliveries.find(delivery => delivery.messageId === queuedBeforeRestart.body.message.id);
-  assert.equal(restoredMessage?.state, 'queued');
+  const restoredMessage = restoredDeliveries.body.deliveries.find(delivery => delivery.id === queuedBeforeRestart.body.message.id);
+  assert.equal(restoredMessage?.agentId, paired.connection.agentId);
+  assert.equal(restoredMessage.delivery, 'queued');
   assert.deepEqual(JSON.parse(await fs.readFile(fakeCodexPrompt, 'utf8')), codexPrompt, 'Restart preserves the queued state');
-  assert.equal((await ownerCall('/api/settings', 'PATCH', { workMode: 'build' })).body.settings.workMode, 'build');
+  const restoredAccess = await ownerCall(profilePath, 'PATCH', { approvalPolicy: '', expectedApprovalPolicy: 'ask' });
+  assert.equal(restoredAccess.status, 200);
+  assert.equal(restoredAccess.body.agent.approvalPolicy, undefined);
   const recovered = await runChild(['watch', '--connection', connectionId, '--for-seconds', '3'], agentEnv);
   assert.equal(recovered.exitCode, 0, recovered.stderr);
   const recoveredEvents = recovered.reports.filter(report => report.type === 'event');
@@ -329,7 +443,10 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
   const recoveredEvent = recoveredEvents[0].event;
   assert.equal(recoveredEvent?.sequence, 4);
   assert.equal(recoveredEvent?.metadata?.channel, 'codex-thread');
-  assert.equal(recoveredEvent?.metadata?.sourceMessageId, restoredMessage.messageId);
+  assert.equal(recoveredEvent?.metadata?.sourceMessageId, restoredMessage.id);
+  const delivered = await agentCall(paired.token, '/agent-link/v1/codex/deliveries', 'GET');
+  assert.equal(delivered.status, 200);
+  assert.equal(delivered.body.deliveries.filter(delivery => delivery.messageId === restoredMessage.id).length, 1);
   assert.ok(JSON.parse(await fs.readFile(fakeCodexPrompt, 'utf8')).text.includes(queuedText));
 
   const ownerFile = path.join(dataDir, 'owner-agent-qa.bin');
@@ -546,4 +663,4 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
   assert.equal(restoredShares.status, 200, JSON.stringify(restoredShares.body));
   assert.equal(restoredShares.body.shares.find((share) => share.id === shareId)?.status, 'revoked');
   assert.equal((await agentCall(targetToken, '/agent-link/v1/shared-memory', 'POST', { operation: 'recall', shareId })).status, 401);
-});
+}

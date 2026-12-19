@@ -110,7 +110,7 @@ test('evidence-backed cross-agent correction shares only its exact project and c
   assert.equal(recalled.status, 200, JSON.stringify(recalled));
   assert.deepEqual(recalled.body.context.memories.map(memory => memory.text), [correctedText]);
   assert.deepEqual(mistakeQueries, [{ lineageId: sourceLineageId, agentId: source.id,
-    contextScope: grantedScope, limit: 50, depth: 2 }]);
+    contextScope: grantedScope, limit: 50, depth: 2, currentOnly: true, includeProjectWide: true }]);
   assert.ok(recalled.body.context.mistakeWarnings.warnings.some(warning => warning.whatWentWrong.includes('STALE_SHARED_FACT')),
     'the correction warning remains available inside the exact owner-granted scope');
   assert.doesNotMatch(JSON.stringify(recalled.body), /PRIVATE_OTHER_PROJECT_FACT|PRIVATE_CORRECTION_EVIDENCE|TARGET_OWNED_FACT/);

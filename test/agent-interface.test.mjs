@@ -50,6 +50,8 @@ test('UIA catalog documents the existing signed desktop methods without owner-se
   assert.deepEqual(actions.signedLinkUiaInspect.capabilities, ['desktop-view']);
   assert.deepEqual(actions.signedLinkUiaAct.capabilities, ['desktop-view', 'desktop-control']);
   assert.equal(actions.signedLinkUiaAct.operations['set-value'].extraCapability, 'desktop-type');
+  assert.deepEqual(actions.signedLinkUiaAct.operations.invoke.oneOf, ['name', 'targetKey']);
+  assert.equal(actions.signedLinkDesktopInput.body.input.coordinateSpace, 'frame');
   assert.match(actions.signedLinkUiaAct.note, /mayHaveApplied/);
   assert.match(actions.signedLinkUiaInspect.note, /Signed Link/);
 });
@@ -106,6 +108,10 @@ test('agent interface manifest is versioned, predictable, and has no permission 
   assert.ok(manifest.actions.runHarnessJob.optional.includes('clientJobId'));
   assert.match(manifest.actions.runHarnessJob.note, /encrypted locally/);
   assert.match(manifest.actions.getHarnessJob.description, /interrupted without automatic replay/);
+  assert.equal(manifest.actions.reviewHarnessJob.ownerOnly, true);
+  assert.equal(manifest.actions.reviewHarnessJob.hostOnly, true);
+  assert.equal(manifest.actions.reviewHarnessJob.path, '/api/harness-jobs/{jobId}/review');
+  assert.deepEqual(manifest.actions.signedHarnessJobs.start.optional, ['clientJobId']);
   assert.equal(manifest.actions.cancelHarnessJob.path, '/api/harness-jobs/{jobId}/cancel');
   assert.equal(manifest.actions.previewLink.path, '/api/link-preview');
   assert.equal(manifest.actions.saveContinuityDraft.pathTemplate, '/api/agents/{agentId}/continuity-draft');
@@ -396,7 +402,7 @@ test('owner turn-context read and profile response-memory preference match local
   assert.ok(update.optional.includes('transport'));
   assert.ok(update.optional.includes('memoryLearningModel'));
   assert.ok(update.optional.includes('learnFromConversations'));
-  assert.match(update.note, /connected Agent Link profile can retain ilands-link but cannot switch to another source/);
+  assert.match(update.note, /connected Agent Link profile can retain agent-link or legacy ilands-link but cannot switch to another source/);
   assert.match(update.note, /false suppresses owner-note and dated-memory context/);
   assert.match(update.note, /learnFromConversations is an independent boolean/);
   assert.match(update.note, /false stops new local extraction and preserves saved memories/);

@@ -175,13 +175,39 @@ const UI = (() => {
   }
 
   function searchNodes(query, type = '') {
-    const q = String(query || '').trim().toLocaleLowerCase();
-    if ((!q && !type) || !_ns) return [];
-    return _ns.displayNodes().filter(node => (!type || node.type === type) && (
-      !q || node.label.toLocaleLowerCase().includes(q) ||
-      (node.summary || '').toLocaleLowerCase().includes(q) ||
-      node.type.toLocaleLowerCase().includes(q)
-    ));
+    return _ns && (query || type) ? _ns.searchNodes(query, type) : [];
+  }
+
+  function navigateToNode(node) {
+    openPanel(node);
+    _cam.focusNode(node);
+    const panel = document.getElementById('npanel');
+    panel.scrollTop = 0;
+    panel.focus({ preventScroll: true });
+  }
+
+  function appendBatches(list, items, size, noun, renderItem, status) {
+    let shown = 0;
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'map-show-more';
+    list.appendChild(more);
+    function appendNext(moveFocus) {
+      const end = Math.min(shown + size, items.length);
+      let first;
+      while (shown < end) {
+        const button = renderItem(items[shown++]);
+        first ??= button;
+        list.insertBefore(button, more);
+      }
+      if (status && items.length > size) status.textContent = `Showing ${shown} of ${items.length} ${noun}`;
+      if (moveFocus) first.focus();
+      if (shown < items.length) more.textContent = `Show more ${noun} (${items.length - shown} left)`;
+      else more.remove();
+    }
+    more.onclick = () => appendNext(true);
+    appendNext(false);
+    list.scrollTop = 0;
   }
 
   function showMapActionFeedback(message, duration = 2600) {
@@ -290,7 +316,7 @@ const UI = (() => {
   }
 
   // ── Node panel ────────────────────────────────────────────
-  function refreshNodeMeta(n, connectionIds = _ns.connectionIds(n)) {
+  function refreshNodeMeta(n, connections = _ns.connectionsFor(n)) {
     const d         = new Date(n.created);
     const firedStr  = n.lastFired ? new Date(n.lastFired).toLocaleTimeString() : 'NEVER';
     const scopeStr  = n.scope?.includes('ALL') ? 'ALL BUDDIES' :
@@ -324,7 +350,7 @@ const UI = (() => {
     addLine('CREATED', `${d.toLocaleDateString()} ${d.toLocaleTimeString()}`);
     addLine('LAST FIRED', firedStr);
     addLine('ACTIVATIONS', n.acts);
-    addLine('CONNECTIONS', connectionIds.length);
+    addLine('CONNECTIONS', connections.length);
     if (n.hexigridSource) addLine('SOURCE', 'LIVE HEXIGRID DATA · EDIT IN ITS ORIGINAL VIEW');
     if (n.triggers?.length) addLine('TRIGGERS', n.triggers.join(', '));
     if (n.contradictions?.length) addLine('⚠ CONFLICTS', n.contradictions.join(', '));
@@ -349,7 +375,7 @@ const UI = (() => {
     document.getElementById('np-memory-project').value = n.hexigridProjectId || '';
     document.getElementById('np-memory-topic').value = n.hexigridTopicId || '';
     document.getElementById('np-memory-scope-group').hidden = !memoryDraft;
-    const connectionIds = _ns.connectionIds(n);
+    const connections = _ns.connectionsFor(n);
     document.getElementById('np-label').readOnly = Boolean(linkedSource);
     document.getElementById('np-summary').readOnly = Boolean(linkedSource);
     document.getElementById('np-detail').readOnly = Boolean(linkedSource);
@@ -387,27 +413,18 @@ const UI = (() => {
     _renderScopeRow(n);
     document.getElementById('np-scope-group').hidden = Boolean(linkedSource) || memoryDraft;
 
-    refreshNodeMeta(n, connectionIds);
+    refreshNodeMeta(n, connections);
 
     // Connection list
     const list = document.getElementById('np-conns-list');
     list.replaceChildren();
-    if (!connectionIds.length) {
+    if (!connections.length) {
       const empty = document.createElement('div');
       empty.className = 'conn-empty';
       empty.textContent = 'NONE';
       list.appendChild(empty);
     } else {
-      const visibleConnections = connectionIds.slice(0, 32);
-      const displayEdges = _ns.displayEdges();
-      for (const cid of visibleConnections) {
-        const cn = _ns.getNode(cid);
-        if (!cn) continue;
-        const edge = displayEdges.find(item =>
-          (item.aId === n.id && item.bId === cid) || (item.bId === n.id && item.aId === cid)
-        );
-        const relationship = edge?.type === 'SUPERSEDES' && edge.aId !== n.id
-          ? 'superseded by' : EDGE_TYPES[edge?.type]?.label || 'related to';
+      appendBatches(list, connections, 32, 'connections', ({ node: cn, relationship }) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'conn-item';
@@ -423,15 +440,9 @@ const UI = (() => {
         type.className = 'conn-type';
         type.textContent = `${cn.ti.label} · ${relationship}`;
         button.append(dot, label, type);
-        button.onclick = () => openPanel(cn);
-        list.appendChild(button);
-      }
-      if (connectionIds.length > visibleConnections.length) {
-        const more = document.createElement('div');
-        more.className = 'conn-item-more';
-        more.textContent = `Showing ${visibleConnections.length} of ${connectionIds.length} connections`;
-        list.appendChild(more);
-      }
+        button.onclick = () => navigateToNode(cn);
+        return button;
+      });
     }
   }
 
@@ -810,7 +821,7 @@ const UI = (() => {
     }
 
     function renderResults() {
-      const q = input.value.trim().toLowerCase();
+      const q = input.value.trim();
       const type = typeFilter.value;
       results.replaceChildren();
       if (!q && !type) { results.style.display = 'none'; return; }
@@ -819,11 +830,10 @@ const UI = (() => {
       const status = document.createElement('div');
       status.className = 'node-search-status';
       status.setAttribute('role', 'status');
-      status.textContent = matches.length > 12 ? `Showing 12 of ${matches.length} matches`
-        : matches.length ? `${matches.length} ${matches.length === 1 ? 'match' : 'matches'}` : 'No matching nodes';
+      status.textContent = matches.length ? `${matches.length} ${matches.length === 1 ? 'match' : 'matches'}` : 'No matching nodes';
       results.appendChild(status);
 
-      matches.slice(0, 12).forEach(n => {
+      appendBatches(results, matches, 12, 'matches', n => {
         const div = document.createElement('button');
         div.type = 'button';
         div.className = 'sr-item';
@@ -841,18 +851,10 @@ const UI = (() => {
         type.textContent = n.ti.label;
         div.append(dot, label, type);
         div.onclick = () => {
-          openPanel(n);
           results.style.display = 'none';
-          input.value = '';
-          input.focus();
-          // Fly camera toward node
-          const angle = Math.atan2(n.x, n.z);
-          // Access cam target directly
-          _cam._tTheta  = angle + 0.3;
-          _cam._tPhi    = 1.2;
-          _cam._tRadius = Math.max(16, Math.sqrt(n.x*n.x+n.y*n.y+n.z*n.z)*2.4);
+          navigateToNode(n);
         };
-        results.appendChild(div);
+        return div;
       });
       results.style.display = 'block';
     }
@@ -866,10 +868,22 @@ const UI = (() => {
       if (!wrapper.contains(event.relatedTarget)) results.style.display = 'none';
     });
     wrapper.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape' || results.style.display !== 'block') return;
-      event.stopPropagation();
-      results.style.display = 'none';
-      input.focus();
+      if (event.isComposing || results.style.display !== 'block') return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        input.focus();
+        results.style.display = 'none';
+      } else if (event.target !== typeFilter && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        const buttons = [...results.querySelectorAll('button')];
+        const index = buttons.indexOf(event.target);
+        const next = event.key === 'ArrowDown' ? index + 1 : index - 1;
+        (next < 0 ? input : buttons[next])?.focus();
+      } else if (event.target === input && event.key === 'Enter') {
+        event.preventDefault();
+        results.querySelector('.sr-item')?.click();
+      }
     });
   }
 

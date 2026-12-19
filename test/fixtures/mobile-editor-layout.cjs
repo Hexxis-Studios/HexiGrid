@@ -47,7 +47,33 @@ app.whenReady().then(async () => {
     ${viewportHooks}
     document.body.classList.remove('booting');
     $('#bootLoader').classList.add('hidden');
-    $('.room-layout').classList.add('mobile-show-chat');
+    $('.room-layout').classList.add('mobile-show-list');
+  `);
+  const mobile = await run(`(() => {
+    const view = id => {
+      $('.view.active-view').classList.remove('active-view');
+      $('#view-' + id).classList.add('active-view');
+    };
+    const rooms = getComputedStyle($('#roomList')).flexDirection;
+    const listHeight = bounds('#roomList').height;
+    view('neural');
+    const map = bounds('#neuralMapFrame');
+    const header = bounds('.mobile-header');
+    const nav = bounds('.mobile-bottom-nav');
+    const info = bounds('.neural-map-info');
+    view('workspace');
+    const tabs = bounds('#workspaceMobileTabs');
+    const main = bounds('.main-content');
+    view('room');
+    return { rooms, listHeight, map, header, nav, info, tabs, main };
+  })()`);
+  assert.equal(mobile.rooms, 'column', 'Chats form a vertical list');
+  assert.ok(mobile.listHeight > 380, 'The chat list gets the remaining space');
+  assert.ok(mobile.map.height >= 500 && mobile.map.top >= mobile.header.bottom, 'Map fills the phone below the header');
+  assert.ok(mobile.info.bottom <= mobile.nav.top + 1, 'Map status stays above navigation');
+  assert.ok(mobile.tabs.top >= mobile.header.bottom && mobile.main.bottom <= mobile.nav.top + 1, 'Workspace stays within the app bars');
+  await run(`
+    $('.room-layout').classList.replace('mobile-show-list','mobile-show-chat');
     $('#chatInput').focus();
   `);
   await run('fixtureKeyboard(360, 24)');

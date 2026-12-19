@@ -21,6 +21,7 @@
   const fluid    = new SPHFluid();
   const slime    = new SlimeRenderer(slimeCanvas);
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const touchDisplay = window.matchMedia('(pointer: coarse)');
   slime.automatic = !motionPreference.matches;
   slime.reducedMotion = motionPreference.matches;
   const shapeSelect = document.getElementById('shape-select');
@@ -45,7 +46,7 @@
   const renderer = new Renderer(mainCanvas, cam);
 
   resize();
-  cam.bindCanvas(mainCanvas);
+  cam.bindCanvas(mainCanvas, inspectAtPointer);
 
   // Forward drag to slime slosh
   cam._onDragMove = (dx, dy) => fluid.slosh(dx*0.5, dy*0.4);
@@ -58,15 +59,15 @@
   };
 
   let mouseX=0, mouseY=0;
-  mainCanvas.addEventListener('mousemove', e => {
+  mainCanvas.addEventListener('pointermove', e => {
+    if (e.pointerType === 'touch') return;
     if (!cam.drag) { mouseX=e.clientX; mouseY=e.clientY; }
     mainCanvas.style.cursor = renderer.hoveredNode ? 'pointer' : 'default';
   });
 
-  mainCanvas.addEventListener('click', e => {
-    if (cam.didDrag) return;
+  function inspectAtPointer(e) {
     const t   = performance.now()*0.001;
-    const hit = renderer.hitTest(ns, t, e.clientX, e.clientY);
+    const hit = renderer.hitTest(ns, t, e.clientX, e.clientY, e.pointerType === 'touch');
     if (hit) {
       ns._selected = hit;
       UI.openPanel(hit);
@@ -74,7 +75,7 @@
       ns._selected = null;
       UI.closePanel();
     }
-  });
+  }
 
   ns.onRefreshHUD  = () => UI.refreshHUD(ns);
   ns.onBuddyChange = (buddy) => {
@@ -128,10 +129,14 @@
       animation = requestAnimationFrame(loop);
     }
   }
-  function loop() {
+  function loop(now) {
     animation = requestAnimationFrame(loop);
-    const now = performance.now();
-    const dt  = Math.min((now-prev)/1000, 0.05);
+    // Idle phone animation still draws the full scene at 30 fps. Sample input
+    // every frame so a drag, zoom, focus change or pulse responds immediately.
+    if (touchDisplay.matches && now - prev < 32 && !cam.drag && !ns.pulses.length &&
+        Math.abs(cam._tTheta - cam.theta) < 0.001 && Math.abs(cam._tPhi - cam.phi) < 0.001 &&
+        Math.abs(cam._tRadius - cam.radius) < 0.01) return;
+    const dt  = Math.max(0, Math.min((now-prev)/1000, 0.05));
     prev = now;
     const t = now*0.001;
 
@@ -255,7 +260,6 @@
       const relatedInput = Array.isArray(item.relatedTo) ? item.relatedTo : [item.relatedTo].filter(Boolean);
       const relatedTo = [...new Map(relatedInput
         .filter(ref => ref && typeof ref.kind === 'string' && typeof ref.id === 'string')
-        .slice(0, 32)
         .map(ref => [`${ref.kind.slice(0, 60)}\u0000${ref.id.slice(0, 180)}`, {
           kind: ref.kind.slice(0, 60), id: ref.id.slice(0, 180),
           type: Object.prototype.hasOwnProperty.call(EDGE_TYPES, ref.type) ? ref.type : 'RELATED'

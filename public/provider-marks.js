@@ -32,7 +32,6 @@
 
   function providerMark(provider) {
     if (provider?.apiStyle === 'chatgpt-plan') return 'chatgpt';
-    if ((provider?.modelMeta || []).some((model) => model.kind === 'android-app')) return 'meta';
     if (provider?.kind === 'browser-webllm') return '';
     let hostname = '';
     try { hostname = new URL(provider?.baseUrl).hostname.toLowerCase(); } catch { /* A custom connection may not have a URL. */ }

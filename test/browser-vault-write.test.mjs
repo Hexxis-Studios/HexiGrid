@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { webcrypto } from 'node:crypto';
 import vm from 'node:vm';
+import * as chatModes from '../public/chat-work-mode.mjs';
+import * as history from '../public/dated-memory-history.mjs';
 
 const source = await readFile(new URL('../public/browser-vault.js', import.meta.url), 'utf8');
 
-function fixture({ readDatedMemoryBackup } = {}) {
+function fixture({ readDatedMemoryBackup, verifiedDatedMemoryEvents } = {}) {
   const records = new Map();
+  const reads = [];
   let failNext = false;
   const commits = [];
   const indexedDB = { open() {
@@ -27,7 +30,7 @@ function fixture({ readDatedMemoryBackup } = {}) {
             return callback;
           };
           const transaction = { objectStore() { return {
-            get(name) { const result = {}; queueMicrotask(() => { result.result = structuredClone(records.get(name)); result.onsuccess(); }); return result; },
+            get(name) { reads.push(name); const result = {}; queueMicrotask(() => { result.result = structuredClone(records.get(name)); result.onsuccess(); }); return result; },
             put(value, name) { return enqueue(() => {
               records.set(name, structuredClone(value));
               if (name === 'encrypted-state') commits.push(structuredClone(value.state));
@@ -50,17 +53,197 @@ function fixture({ readDatedMemoryBackup } = {}) {
   async function appContext(extra = {}) {
     const context = { indexedDB, structuredClone, crypto: webcrypto, Uint8Array, TextEncoder, TextDecoder, atob, btoa, URL, location: { origin: 'http://localhost' }, ...extra };
     context.window = context;
+    context.HexiGridChatWorkMode = chatModes;
+    context.importPublic = name => import(new URL(`../public/${name}`, import.meta.url));
     for (const file of ['browser-crypto.js', 'browser-providers.js', 'browser-vault.js', 'standalone-runtime.js']) {
-      vm.runInNewContext(await readFile(new URL(`../public/${file}`, import.meta.url), 'utf8'), context);
+      const script = await readFile(new URL(`../public/${file}`, import.meta.url), 'utf8');
+      vm.runInNewContext(script.replace(/import\('\/(\w[\w-]*\.mjs)'\)/g, "importPublic('$1')"), context);
     }
     return context;
   }
   const app = async extra => (await appContext(extra)).HexiGridStandalone;
   const context = { window: { HexiGridBrowserCrypto: browserCrypto }, indexedDB, structuredClone, crypto: webcrypto, Uint8Array, URL, Blob };
-  if (readDatedMemoryBackup) context.memoryHistory = { readDatedMemoryBackup };
-  vm.runInNewContext(readDatedMemoryBackup ? source.replace("import('/dated-memory-history.mjs')", 'Promise.resolve(memoryHistory)') : source, context);
-  return { vault: context.window.HexiGridBrowserVault, commits, records, app, appContext, fail: () => { failNext = true; } };
+  context.memoryHistory = { ...history, ...(readDatedMemoryBackup && { readDatedMemoryBackup }),
+    ...(verifiedDatedMemoryEvents && { verifiedDatedMemoryEvents }) };
+  vm.runInNewContext(source.replace("import('/dated-memory-history.mjs')", 'Promise.resolve(memoryHistory)'), context);
+  return { vault: context.window.HexiGridBrowserVault, commits, records, reads, app, appContext, fail: () => { failNext = true; } };
 }
+
+test('phone polling is session-bound and profile reads omit media, conversations and provider details', async () => {
+  const { vault } = fixture();
+  const agent = { id:'alpha', name:'Name', personality:'Voice', avatarImage:'private', model:'device-only', specialties:['music'],
+    continuityLineage:{ id:'lineage', activityState:'active', activeAgentId:'alpha' } };
+  await vault.setup('fixture', { agents:[agent], localRestoreVersion:'rev', rooms:[{id:'private'}],
+    workspaceAgentProfileSync:{version:'v'}, privateFiles:{files:[]}, providers:[{id:'private'}] });
+  assert.deepEqual(Object.keys(vault.read('session')), ['localRestoreVersion']);
+  const profiles = vault.read('profiles');
+  assert.equal(profiles.agents[0].personality, 'Voice');
+  assert.equal(profiles.workspaceAgentProfileSync.version, 'v');
+  assert.doesNotMatch(JSON.stringify(profiles), /private|device-only|avatarImage|rooms|providers/);
+  profiles.agents[0].specialties.push('edited');
+  profiles.agents[0].continuityLineage.id = 'edited';
+  assert.deepEqual(vault.read().agents[0], agent);
+  vault.lock();
+  for (const scope of ['session','profiles']) assert.throws(() => vault.read(scope), /Unlock/);
+});
+
+test('phone views detach requested fields and retain hidden-record protection without cloning file contents into bootstrap', async () => {
+  const { vault } = fixture();
+  await vault.setup('fixture', { settings:{owner:{displayName:'QA'},tokenBudget7d:4}, localRestoreVersion:'rev',
+    agents:[{id:'alpha',name:'Name',avatarImage:'private'}], rooms:[{id:'chat'}], memoryFacts:[{id:'fact'}],
+    privateFiles:{files:[{area:'media',path:'a',data:'AQ=='},{area:'memory',path:'b',data:'Ag=='}]} });
+  const page = vault.readView('bootstrap');
+  assert.equal(page.hasOtherRecords,true);
+  assert.equal(page.privateFiles.files[0].path,'a');
+  assert.equal(page.privateFiles.files[0].data,undefined);
+  assert.equal(page.memoryFacts,undefined);
+  page.agents[0].name = 'other';
+  page.settings.owner.displayName = 'other';
+  const roster = vault.readView('agents');
+  assert.deepEqual(Object.keys(roster).sort(),['agents','localRestoreVersion']);
+  assert.equal(roster.agents[0].name,'Name');
+  assert.equal(vault.read().settings.owner.displayName,'QA');
+  const media = vault.readView('media');
+  assert.equal(media.privateFiles.files.length,1);
+  assert.equal(media.privateFiles.files[0].data,'AQ==');
+  assert.equal(media.rooms,undefined);
+  assert.equal(media.agents[0].avatarImage,undefined);
+  assert.throws(() => vault.readView('unexpected'), /Unknown/);
+  vault.lock();
+  assert.throws(() => vault.readView('bootstrap'), /Unlock/);
+});
+
+test('phone map revision follows vault writes, rollback, remote projections, lock and reopen', async () => {
+  const {vault,fail} = fixture();
+  const stamp = () => vault.viewRevision();
+  assert.equal(stamp(), null);
+  await vault.setup('fixture', {agents:[],rooms:[],settings:{}});
+  const opened = stamp();
+  vault.read();
+  assert.equal(stamp(), opened);
+  await vault.write({...vault.read(), test:1});
+  const changed = stamp();
+  assert.notEqual(changed, opened);
+  fail();
+  const failed = vault.write({...vault.read(), test:2});
+  const optimistic = stamp();
+  assert.notEqual(optimistic, changed);
+  await assert.rejects(failed);
+  assert.notEqual(stamp(), optimistic);
+  assert.equal(vault.read().test, 1);
+  const restored = stamp();
+  await vault.writeProjection(state => ({...state, test:3}));
+  const projected = stamp();
+  assert.notEqual(projected, restored);
+  vault.lock();
+  assert.equal(stamp(), null);
+  await vault.unlock('fixture');
+  assert.notEqual(stamp(), projected);
+});
+
+test('phone map pages retain lineage checks and detached records without copying unrelated private content', async () => {
+  const { vault } = fixture({ readDatedMemoryBackup: files => files.map(file => ({id:file.path})) });
+  const agents = ['alpha','beta'].map(id => ({ id, continuityLineage:{id:'same'}, instructions:'private' }));
+  const rows = agents.map(({ id }) => ({ agentId:id, label:'original' }));
+  await vault.setup('fixture', { agents, rooms:[{id:'private'}], settings:{ unrelated:1 },
+    memoryFacts:rows, agentSkills:rows, memories:rows, privateFiles:{files:[
+      {area:'dated-memory', path:'fact', sha256:'hash', data:'AA=='}, {area:'media', path:'portrait'}]} });
+  for (const [collection, key] of [['skills','agentSkills'],['memory-facts','memoryFacts'],['memories','memories']]) {
+    const page = vault.readAgentRecords('alpha', collection);
+    assert.equal(page.agents.length, 2);
+    assert.equal(page.agents[1].continuityLineage.id, 'same');
+    assert.equal(page.agents[0].instructions, undefined);
+    assert.equal(page.rooms, undefined);
+    assert.deepEqual(page[key].map(row => row.agentId), ['alpha']);
+    page[key][0].label = 'changed';
+    assert.equal(vault.read()[key][0].label, 'original');
+    if (collection === 'memory-facts') {
+      assert.equal(page.privateFiles.files.length, 1);
+      assert.equal(page.privateFiles.files[0].data, undefined);
+      assert.equal((await vault.readDesktopFacts(page))[0].id, 'fact');
+    } else assert.equal(page.privateFiles, undefined);
+  }
+  assert.throws(() => vault.readAgentRecords('alpha','rooms'), /Unknown/);
+  vault.lock();
+  assert.throws(() => vault.readAgentRecords('alpha','skills'), /Unlock/);
+});
+
+test('phone map pages and sync share only byte-identical verified histories in one unlocked session', async t => {
+  const reads = [];
+  const { vault } = fixture({ verifiedDatedMemoryEvents(files, id) {
+    reads.push(id);
+    return history.verifiedDatedMemoryEvents(files, id);
+  } });
+  const agents = Array.from({ length: 22 }, (_, i) => ({ id: 'agent-' + i, continuityLineage: { id: 'lineage-' + crypto.randomUUID() } }));
+  const date = '2026-11-01';
+  const makeLog = async ({ id: agentId, continuityLineage: { id: lineageId } }, text = agentId) => {
+    const event = history.normalizeEntry({ agentId, text }, { lineageId, date, now: date + 'T00:00:00.000Z' });
+    return history.datedMemoryBackupFile({ format: history.DATED_MEMORY_FORMAT, version: 1, lineageId, date,
+      entries: [await history.linkBackupEvent(event, 1, history.AUDIT_GENESIS)] });
+  };
+  const files = await Promise.all(agents.map(agent => makeLog(agent)));
+  const snapshot = { agents, privateFiles: { files } };
+  await vault.setup('fixture', snapshot);
+  const page = () => vault.readAgentRecords('agent-0', 'memory-facts');
+  const map = () => vault.readDesktopFacts(page(), 'agent-0');
+  const [first, second] = await Promise.all([map(), map()]);
+  first[0].text = 'edited';
+  assert.equal(second[0].text, 'agent-0');
+  assert.equal(second.length, 1);
+  assert.deepEqual(reads, [agents[0].continuityLineage.id]);
+  const sync = () => history.datedMemoryBackupHistories(snapshot, vault.readDatedEvents);
+  const histories = await sync();
+  assert.equal(histories.size, 22);
+  histories.get(reads[0])[0].text = 'changed';
+  assert.equal((await sync()).get(reads[0])[0].text, 'agent-0');
+  const stale = page();
+  await vault.replaceFromBackup(snapshot);
+  await assert.rejects(vault.readDesktopFacts(stale, 'agent-0'), /workspace changed/);
+  assert.equal((await map())[0].text, 'agent-0');
+  assert.equal(reads.length, 22);
+  t.diagnostic('22 lineages, 1 cold map verification, 0 repeated verifications across two sync reads, restore and paging.');
+  const state = vault.read();
+  const file = state.privateFiles.files[1];
+  file.data = 'AAAA' + file.data.slice(4);
+  await vault.write(state);
+  assert.equal((await map())[0].text, 'agent-0');
+  await assert.rejects(vault.readDesktopFacts(vault.read(), 'agent-1'), /integrity/);
+  await assert.rejects(vault.readDesktopFacts(vault.read()), /integrity/);
+  state.privateFiles.files[0] = await makeLog(agents[0], 'replacement');
+  await vault.write(state);
+  assert.equal((await map())[0].text, 'replacement');
+  const pending = map();
+  vault.lock();
+  await assert.rejects(pending, /workspace changed/);
+  assert.throws(map, /Unlock/);
+  const before = reads.length;
+  await vault.unlock('fixture');
+  assert.equal((await map())[0].text, 'replacement');
+  assert.equal(reads.length, before + 1);
+});
+
+test('batched verification checks the legacy prefix and predecessor across every hash batch', async () => {
+  const date = '2026-12-01', lineageId = 'lineage-' + crypto.randomUUID();
+  const fact = i => history.normalizeEntry({ agentId: 'alpha', text: 'Observation ' + i },
+    { date, lineageId, now: date + 'T00:00:00.000Z' });
+  const entries = [fact(0)];
+  const log = { format: history.DATED_MEMORY_FORMAT, version: 1, lineageId, date, entries };
+  let { tip } = await history.verifyBackupEvents([log], lineageId);
+  for (let i = 1; i <= 70; i++) {
+    const linked = await history.linkBackupEvent(fact(i), i + 1, tip);
+    entries.push(linked);
+    tip = linked.audit.hash;
+  }
+  assert.equal((await history.verifyBackupEvents([log], lineageId)).tip, tip);
+  for (const index of [0, 1, 32, 33, 64, 70]) {
+    const changed = structuredClone(log);
+    changed.entries[index].text = 'Edited observation';
+    await assert.rejects(history.verifyBackupEvents([changed], lineageId), /audit chain/);
+  }
+  const split = structuredClone(log);
+  split.entries.splice(33, Infinity, await history.linkBackupEvent(fact(33), 34, history.AUDIT_GENESIS));
+  await assert.rejects(history.verifyBackupEvents([split], lineageId), /audit chain/);
+});
 
 test('backup facts are read once in the unlocked workspace and a pending read cannot cross lock', async () => {
   let reads = 0;
@@ -103,6 +286,110 @@ test('restored media resolves only inside the unlocked vault and releases its UR
   vault.lock();
   assert.equal(vault.mediaUrl(reference), '');
   await assert.rejects(fetch(url));
+});
+
+test('PIN saves detach one snapshot and avoid reading back the encrypted archive until restore', async () => {
+  const { appContext, reads, records, fail } = fixture();
+  const passcode = 'public-disposable-QA-fixture-only';
+  let copies = 0;
+  const { HexiGridBrowserVault: vault } = await appContext({
+    structuredClone(value) { copies++; return structuredClone(value); }
+  });
+  const files = Array.from({ length: 200 }, (_, index) => ({
+    area: 'workspace', path: String(index), data: 'YQ==', metadata: { index }
+  }));
+  files.push({ area: 'workspace', path: 'bytes', data: new Uint8Array([3]) });
+  await vault.setup(passcode, { rooms: [{ name: 'private chat' }], privateFiles: { files } }, { pinProtected: true });
+  const before = records.get('encrypted-state');
+  files[0].metadata.index = -1;
+  const state = vault.read();
+  assert.equal(state.privateFiles.files[0].metadata.index, 0);
+  reads.length = copies = 0;
+  const first = vault.write(state);
+  state.rooms[0].name = 'uncommitted';
+  state.privateFiles.files[0].metadata.index = -2;
+  state.privateFiles.files.at(-1).data[0] = 7;
+  await first;
+  assert.equal(copies, 1, 'one structured clone covers all mutable file metadata and state');
+  assert.equal(vault.read().privateFiles.files.at(-1).data[0], 3);
+  let retainedDraft;
+  await vault.writeProjection(current => {
+    retainedDraft = current;
+    return { ...current, ownerMemoryVersion: 'revision' };
+  });
+  retainedDraft.rooms[0].name = 'edited after commit';
+  await assert.rejects(vault.writeProjection(current => current, previous => {
+    previous.rooms[0].name = 'rejected callback';
+    throw new Error('authorization changed');
+  }), /authorization changed/);
+  fail();
+  await assert.rejects(vault.write({ ...vault.read(), rooms: [] }), /could not save/);
+  retainedDraft.rooms[0].name = 'edited after rollback';
+  assert.equal(vault.read().rooms[0].name, 'private chat');
+  assert.equal(reads.length, 0);
+  const committed = records.get('encrypted-state');
+  assert.equal(committed.salt, before.salt);
+  assert.equal(committed.pinProtected, true);
+  assert.notEqual(committed.iv, before.iv);
+  assert.doesNotMatch(JSON.stringify(committed), /private chat/);
+
+  await vault.replaceFromBackup({ rooms: [{ name: 'restored' }] });
+  assert.deepEqual(reads, ['encrypted-state']);
+  assert.deepEqual(records.get('encrypted-before-restore'), committed);
+  await vault.write({ ...vault.read(), rooms: [{ name: 'saved after restore' }] });
+  assert.equal(reads.length, 1);
+  vault.lock();
+  copies = 0;
+  await vault.unlock(passcode, { snapshot: false });
+  assert.equal(copies, 0, 'unlock exposes no mutable copy unless requested');
+  assert.equal(vault.hasRestorePoint(), true);
+  assert.equal(vault.read().rooms[0].name, 'saved after restore');
+  await vault.undoBackupRestore();
+  assert.equal(vault.read().rooms[0].name, 'private chat');
+  assert.equal(vault.read().privateFiles.files[0].metadata.index, 0);
+  assert.equal(vault.hasRestorePoint(), false);
+});
+
+test('Google sync and restore preflight omit chat contents while enforcing local revisions and replace approval', async () => {
+  const { appContext, reads } = fixture();
+  const preferences = new Map();
+  const uid = 'fixture-workspace-owner';
+  const context = await appContext({
+    HexiGridPreferences: { getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value) },
+    HexiGridGoogle: { native: true, current: () => ({ uid }), workspaceKey: async () => 'public-disposable-QA-fixture-only' }
+  });
+  const { HexiGridBrowserVault: vault, HexiGridStandalone: runtime } = context;
+  const send = (url, body, method = 'POST') => runtime.request(url, { method, body: JSON.stringify(body) });
+  await send('/api/auth/workspace', {});
+  await send('/api/auth/pin', { pin: '703421' }, 'PUT');
+  assert.equal(vault.readView('restore').hasOtherRecords, false);
+  const base = vault.read();
+  base.rooms.push({ id: 'room-private', name: 'private chat', messages: [] });
+  base.privateFiles = { files: [{ area: 'media', path: 'private photo', data: 'YQ==' }] };
+  await vault.write(base);
+  assert.equal(vault.readView('restore').hasOtherRecords, true);
+  for (const view of ['syncWrite', 'restore']) assert.doesNotMatch(JSON.stringify(vault.readView(view)), /private chat|private photo/);
+  let fullReads = 0;
+  context.HexiGridBrowserVault = { ...vault, read(scope) {
+    if (scope === undefined) fullReads++;
+    return vault.read(scope);
+  } };
+  reads.length = 0;
+  const publish = () => send('/api/workspace-sync/records', { changes: [], expectedFileId: null, fileId: 'fixture-revision' }, 'PUT');
+  assert.equal((await publish()).fileId, 'fixture-revision');
+  const snapshot = await send('/api/workspace-sync/records', undefined, 'GET');
+  assert.equal(snapshot.fileId, 'fixture-revision');
+  assert.equal(snapshot.records['chat:room-private'].name, 'private chat');
+  assert.equal(vault.readView('syncRead').activity, undefined);
+  await assert.rejects(publish(), { status: 409 });
+  const checkpoint = () => send('/api/workspace-sync', { fileId: 'fixture-file', expectedFileId: null, fingerprint: 'd'.repeat(64) }, 'PUT');
+  assert.equal((await checkpoint()).checkpoint.fileId, 'fixture-file');
+  await assert.rejects(checkpoint(), { status: 409 });
+  await assert.rejects(send('/api/backup/import', { googleWorkspace: true }), /Confirm restoring/);
+  assert.equal(fullReads, 0);
+  assert.equal(reads.length, 0);
+  assert.equal(vault.read().rooms[0].name, 'private chat');
+  assert.equal(vault.read().googleWorkspaceRecords.fileId, 'fixture-revision');
 });
 
 test('queued writes persist their own snapshots in order', async () => {
@@ -284,6 +571,52 @@ test('the desktop guest activates an isolated temporary workspace without host a
   await assert.rejects(runtime.request('/api/bootstrap'), { status: 401 });
 });
 
+test('standalone memory checks follow this chat and agent during a pending read', async () => {
+  const { appContext } = fixture();
+  const context = await appContext({
+    document: new EventTarget(),
+    HexiGridLocalMemoryFacts: await import('../public/local-memory-facts.mjs'),
+    HexiGridSkillSchema: await import('../public/agent-skills.mjs'),
+    HexiGridAgentSkillContext: await import('../public/agent-skill-context.mjs')
+  });
+  vm.runInNewContext(await readFile(new URL('../mobile-android/android-owner-memory.js', import.meta.url), 'utf8'), context);
+  const send = (route, body, method = 'POST') => context.HexiGridStandalone.request(route, { method, body: JSON.stringify(body) });
+  await send('/api/auth/setup', { password: 'public-disposable-QA-fixture-only' });
+  await assert.rejects(send('/api/agents', { name: 'QA invalid policy', approvalPolicy: 'unrecognized' }), { status: 400 });
+  const { agent } = await send('/api/agents', { name: 'QA responder by Codex' });
+  const { room } = await send('/api/rooms', { name: 'QA memory by Codex', agentIds: [agent.id] });
+  const { room: other } = await send('/api/rooms', { name: 'QA independent by Codex', agentIds: [agent.id] });
+  const mode = (id, mode, expectedMode = 'converse') => send(`/api/rooms/${id}/work-mode`, { mode, expectedMode }, 'PATCH');
+  await mode(room.id, 'plan');
+  const { ownerMessageId } = await send(`/api/rooms/${room.id}/messages/user`, { content: 'Check this project.' });
+  const read = () => send(`/api/agents/${agent.id}/memory-turn-context`, { roomId: room.id, parentMessageId: ownerMessageId });
+  const vault = context.HexiGridBrowserVault;
+  let duringRead = () => mode(other.id, 'build');
+  context.HexiGridBrowserVault = { ...vault, async readDesktopFacts(state) {
+    await duringRead();
+    return vault.readDesktopFacts(state);
+  } };
+  assert.equal((await read()).memoryContext.status, 'disabled', 'a different chat changing mode leaves this read intact');
+  assert.equal(vault.read().rooms.find(item => item.id === other.id).workMode, 'build');
+  duringRead = () => send(`/api/agents/${agent.id}`, { name: 'QA renamed by Codex', useMemories: true }, 'PATCH');
+  assert.equal((await read()).memoryContext.status, 'disabled', 'saving an unchanged memory preference leaves this read intact');
+  const stale = error => error.status === 409 && error.body?.code === 'BROWSER_TURN_CHANGED';
+  duringRead = () => mode(room.id, 'build', 'plan');
+  await assert.rejects(read(), stale);
+  duringRead = () => send(`/api/agents/${agent.id}`, { approvalPolicy: 'ask', expectedApprovalPolicy: '' }, 'PATCH');
+  await assert.rejects(read(), stale);
+  assert.equal((await read()).memoryContext.status, 'denied');
+  const chatAccess = (approvalPolicy, expectedOverride) => send(`/api/rooms/${room.id}/approval-policy`, {
+    approvalPolicy, expectedApprovalPolicy: 'review', expectedOverride
+  }, 'PATCH');
+  await chatAccess('review', '');
+  await assert.rejects(chatAccess('full', ''), { status: 409 });
+  duringRead = () => send('/api/settings', { approvalPolicy: 'ask' }, 'PATCH');
+  assert.equal((await read()).memoryContext.status, 'disabled', 'an explicit chat override still governs the read when the workspace changes');
+  await chatAccess('', 'review');
+  assert.equal((await read()).memoryContext.status, 'denied', 'clearing the override restores the profile access choice');
+});
+
 test('Android backup restore atomically keeps an encrypted undo point across app restarts', async () => {
   const { app, records, fail } = fixture();
   let runtime = await app();
@@ -292,13 +625,15 @@ test('Android backup restore atomically keeps an encrypted undo point across app
   const send = (route, body, method = 'POST') => runtime.request(route, { method, body: JSON.stringify(body) });
   const snapshot = () => runtime.request('/api/bootstrap');
   await send('/api/auth/setup', { password: passcode });
-  const { agent } = await send('/api/agents', { name: 'QA Android backup fixture by Codex' });
+  const { agent } = await send('/api/agents', { name: 'QA Android backup fixture by Codex', approvalPolicy: 'full' });
+  const { room } = await send('/api/rooms', { name: 'QA planning chat by Codex', agentIds: [agent.id] });
+  const { room: other } = await send('/api/rooms', { name: 'QA other chat by Codex', agentIds: [agent.id] });
+  await send(`/api/rooms/${room.id}/work-mode`, { mode: 'plan', expectedMode: 'converse' }, 'PATCH');
+  await send(`/api/rooms/${room.id}/approval-policy`, { approvalPolicy: 'full', expectedApprovalPolicy: 'review', expectedOverride: '' }, 'PATCH');
   const { envelope } = await send('/api/backup/export', { passphrase });
   await send(`/api/agents/${agent.id}`, { name: 'QA local change before restore by Codex' }, 'PATCH');
   const confirmed = { envelope, passphrase, confirmReplace: true, approved: true };
-  await send('/api/settings', { workMode: 'plan' }, 'PATCH');
-  await assert.rejects(send('/api/backup/import', confirmed), { status: 403 });
-  await send('/api/settings', { workMode: 'converse' }, 'PATCH');
+  await send('/api/settings', { approvalPolicy: 'ask' }, 'PATCH');
   await assert.rejects(send('/api/backup/import', { ...confirmed, confirmReplace: false }), { status: 409 });
   await assert.rejects(send('/api/backup/import', { ...confirmed, approved: false }), { status: 409 });
   await assert.rejects(send('/api/backup/import', { ...confirmed, passphrase: 'wrong fixture password' }), /not correct/);
@@ -308,8 +643,15 @@ test('Android backup restore atomically keeps an encrypted undo point across app
   assert.equal(records.size, 1);
 
   await send('/api/backup/import', confirmed);
-  assert.equal((await snapshot()).agents[0].name, 'QA Android backup fixture by Codex');
-  assert.equal((await snapshot()).backupRecovery.localRollbackAvailable, true);
+  const restored = await snapshot();
+  assert.equal(restored.agents[0].name, 'QA Android backup fixture by Codex');
+  assert.equal(restored.backupRecovery.localRollbackAvailable, true);
+  const planning = restored.rooms.find(item => item.id === room.id);
+  assert.equal(planning.workMode, 'plan', 'a planning chat does not block a confirmed owner restore');
+  assert.equal(restored.rooms.find(item => item.id === other.id).workMode, 'converse');
+  assert.equal(restored.settings.approvalPolicy, 'ask');
+  assert.equal(chatModes.agentApprovalPolicy(restored.agents[0], restored.settings.approvalPolicy), 'ask');
+  assert.equal(chatModes.chatApprovalPolicy(planning, restored.settings.approvalPolicy), 'ask', 'backup restore cannot grant full access');
   assert.equal(records.size, 2);
   const recovery = records.get('encrypted-before-restore');
   assert.ok(recovery.ciphertext);

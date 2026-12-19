@@ -197,6 +197,16 @@ test('rejected records are retained for audit without warnings and async reads r
     assert.equal(rejected.status, 'rejected');
     assert.equal(Object.hasOwn(rejected, 'warning'), false);
 
+    const retired = await ledger.record(proposal('superseded'), authority(agentId, lineageId, { projectId }));
+    await store.appendRevision({ lineageId, id: retired.id.replace('mistake-', 'memory-'), expectedRevision: 0,
+      by: 'owner:owner-local', why: 'Replacement is recorded.', createdAt: clock(), changes: { status: 'superseded' } });
+    const history = await reader.list({ projectId, topicId });
+    assert.deepEqual(history.mistakes.map(row => row.status), ['superseded', 'rejected']);
+    const detail = await reader.get({ id: retired.id, projectId, topicId, depth: 1 });
+    assert.equal(detail.status, 'superseded');
+    assert.equal(detail.mistake.revisions.at(-1).status, 'superseded');
+    assert.deepEqual(await store.listMemoryMistakes({ lineageId, agentId, contextScope: { projectId }, currentOnly: true }), []);
+
     let authorized = true;
     const revocableStore = {
       getById: async (options) => {

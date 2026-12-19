@@ -80,6 +80,10 @@ public final class AgentLinkRelayPlugin extends Plugin {
     }
 
     @PluginMethod public synchronized void startLocal(PluginCall call) {
+        if (!TailnetTunnel.isAvailable(getContext())) {
+            call.reject("The built-in phone tunnel requires a 64-bit ARM Android device with the tunnel libraries installed.");
+            return;
+        }
         if (AgentLinkRelayService.isLocalMode()) { call.reject("Phone Link is already running."); return; }
         if (AgentLinkRelayStore.enabled(getContext())) { call.reject("Stop the current phone relay before switching to the built-in tunnel."); return; }
         String deviceId = getContext().getSharedPreferences("hexigrid-link-local", Context.MODE_PRIVATE).getString("deviceId", "");

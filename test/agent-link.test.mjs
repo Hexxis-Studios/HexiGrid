@@ -5,10 +5,10 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import {
-  acceptAgentLinkInvite, acknowledgeAgentLinkEvents, authenticateAgentLink,
-  createAgentLinkInvite, normalizeAgentLinks, publicAgentLink, queueAgentLinkEvent,
+  acceptAgentLinkInvite, acknowledgeAgentLinkEvents, authenticateAgentLink, agentLinkHealth,
+  backfillIlandsBinding, createAgentLinkInvite, normalizeAgentLinks, publicAgentLink, queueAgentLinkEvent,
   readAgentLinkConversation, readAgentLinkEvents, readAgentLinkEventPage, receiveAgentLinkMessage, recordAgentLinkHeartbeat, recordAgentLinkTokenMeasurement,
-  revokeAgentLink, signatureFor, toggleOwnerAgentLinkCapabilities, updateAgentLinkCapabilities, waitForAgentLinkEvents
+  revokeAgentLink, signatureFor, toggleOwnerAgentLinkCapabilities, updateAgentLinkCapabilities, updateAgentLinkIdentity, waitForAgentLinkEvents
 } from '../lib/agent-link.mjs';
 import { AGENT_LINK_SKILL_VERSION, agentLinkSkillBundle } from '../lib/agent-link-skill-bundle.mjs';
 import { LocalTranscriber } from '../lib/local-transcription.mjs';
@@ -16,10 +16,64 @@ import { LocalTranscriber } from '../lib/local-transcription.mjs';
 const companionClientPath = fileURLToPath(new URL('../integrations/hexigrid-link/scripts/companion_client.mjs', import.meta.url));
 const directClientPath = fileURLToPath(new URL('../integrations/hexigrid-link/scripts/link_client.py', import.meta.url));
 
+test('Link health honors a minute hook, learns signed cadence and preserves fast-worker deadlines', () => {
+  const link = {id:'link-cadence', status:'connected', identity:{framework:'Muse'}, capabilities:['status'], events:[]};
+  assert.equal(agentLinkHealth(link).state,'offline');
+  recordAgentLinkHeartbeat(link);
+  const at = Date.parse(link.lastHeartbeatAt);
+  assert.equal(agentLinkHealth(link, at+60000).state, 'online');
+  assert.equal(agentLinkHealth(link, at+76000).state, 'degraded');
+  assert.equal(agentLinkHealth(link, at+136000).state, 'offline');
+  assert.equal(publicAgentLink(link).heartbeat.delayedAt, at+75000);
+  assert.equal(publicAgentLink(link).heartbeat.offlineAt, at+135000);
+  link.identity = {framework:'other'};
+  assert.equal(agentLinkHealth(link, at+46000).state, 'offline');
+  for (let i=0;i<2;i++) {
+    link.lastHeartbeatAt = new Date(Date.now()-60000).toISOString();
+    recordAgentLinkHeartbeat(link);
+  }
+  assert.equal(agentLinkHealth(link,Date.now()+61000).state,'online');
+  link.status = 'revoked';
+  assert.equal(agentLinkHealth(link).state,'revoked');
+  assert.throws(() => recordAgentLinkHeartbeat(link));
+});
+
+test('both desktop clients explain wheel direction before using a connection', () => {
+  for (const [exe,args] of [[process.execPath,[companionClientPath]],process.platform === 'win32' ?
+      ['py',['-3','-B',directClientPath]] : ['python3',['-B',directClientPath]]]) {
+    const help = spawnSync(exe,[...args,'desktop-input','--help'],{encoding:'utf8', windowsHide:true});
+    assert.equal(help.status,0,help.stderr);
+    assert.match(help.stdout.replace(/\s+/g,' '), /positive steps scroll up and negative steps scroll down/);
+  }
+});
+
 function signed(token, method, pathname, body = null, nonce = `nonce-${crypto.randomUUID()}`) {
   const timestamp = new Date().toISOString();
   return { method, pathname, body, timestamp, nonce, signature: signatureFor({ token, method, pathname, body, timestamp, nonce }) };
 }
+
+test('a signed event poll receives queued work while the heartbeat is idle and never refreshes it', async () => {
+  const state = {};
+  const invite = createAgentLinkInvite(state, { baseUrl: 'http://127.0.0.1:4318', requestedCapabilities: ['messages', 'status'] });
+  const { token } = acceptAgentLinkInvite(state, { inviteId: invite.invite.id,
+    secret: decodeURIComponent(new URL(invite.invitationUrl).hash.slice('#secret='.length)), capabilities: ['messages', 'status'] });
+  const [link] = state.agentLinks;
+  const lastAt = new Date(Date.now() - 180000).toISOString();
+  link.lastHeartbeatAt = link.lastSeenAt = lastAt;
+  const event = queueAgentLinkEvent(link, { type: 'room-message', text: 'Pending check-in' });
+  const body = { after: 0, waitMs: 0 };
+  const polling = authenticateAgentLink(state, `Bearer ${token}`, signed(token, 'POST', '/agent-link/v1/events/poll', body));
+  const page = await waitForAgentLinkEvents(polling, body);
+  assert.equal(page.events[0].id, event.id);
+  assert.equal(link.status, 'connected');
+  assert.notEqual(link.lastSeenAt, lastAt);
+  assert.equal(agentLinkHealth(link).state, 'offline');
+  assert.equal(link.lastHeartbeatAt, lastAt);
+  assert.equal(link.lastSignedReplyAt, undefined);
+  recordAgentLinkHeartbeat(link);
+  assert.equal(agentLinkHealth(link).state, 'online');
+  assert.equal(link.lastSignedReplyAt, undefined);
+});
 
 test('call transcripts reach a waiting agent across concurrent signed requests', async () => {
   const state = {};
@@ -195,6 +249,93 @@ test('agent link without platform metadata remains provider-neutral', () => {
   assert.equal(paired.connection.identity.framework, 'external');
 });
 
+test('repair invitations retain the selected profile and do not request a duplicate continuity import', () => {
+  const state = { agents: [{ id: 'agent-existing', name: 'QA Agent' }] };
+  const invite = createAgentLinkInvite(state, { agentId: 'agent-existing', baseUrl: 'http://127.0.0.1:4318',
+    requestedCapabilities: ['messages'], reconnectExistingProfile: true });
+  assert.match(invite.agentPrompt, /Reconnect to the existing profile only/);
+  assert.match(invite.agentPrompt, /Do not create a second profile/);
+  assert.doesNotMatch(invite.agentPrompt, /Fill in that same HexiGrid profile from your existing records/);
+});
+
+test('repair cannot create a second pairing after the original link returns by sync', () => {
+  const agentId = 'agent-existing';
+  const state = { agents: [{ id: agentId }] };
+  const options = { agentId, baseUrl: 'http://127.0.0.1:4318', requestedCapabilities: ['messages'] };
+  const redeem = invite => acceptAgentLinkInvite(state, { inviteId: invite.invite.id,
+    secret: new URLSearchParams(new URL(invite.invitationUrl).hash.slice(1)).get('secret'), capabilities: ['messages'] });
+  const paired = redeem(createAgentLinkInvite(state, options));
+  const original = state.agentLinks[0];
+  original.status = 'revoked';
+  const repair = createAgentLinkInvite(state, { ...options, reconnectExistingProfile: true, repairFromLinkId: paired.connection.id });
+  original.status = 'connected';
+  assert.throws(() => redeem(repair), /profile connection changed/);
+  assert.equal(state.agentLinks.length, 1);
+  original.status = 'revoked';
+  assert.equal(redeem(repair).connection.agentId, agentId);
+  assert.equal(state.agentLinks.filter(link => link.status === 'connected').length, 1);
+});
+
+function ilandsReconnect() {
+  const grantedCapabilities = ['messages', 'identity', 'own-profile-sync'];
+  const profile = { id: 'selected', name: 'Same name', model: 'gpt', transport: 'local-opencode', grantedCapabilities };
+  const peer = { id: 'other', name: profile.name, bindings: { identities: [{ framework: 'iLands', externalId: 'native-other' }] } };
+  const state = { agents: [peer, profile] };
+  const invite = options => {
+    const offer = createAgentLinkInvite(state, { baseUrl: 'https://link.example', agentId: profile.id,
+      framework: 'ilands', requestedCapabilities: grantedCapabilities, ...options });
+    const secret = new URLSearchParams(new URL(offer.invitationUrl).hash.slice(1)).get('secret');
+    return (externalId, framework = 'iLands') => acceptAgentLinkInvite(state, { inviteId: offer.invite.id, secret,
+      identity: { name: profile.name, framework, externalId }, capabilities: grantedCapabilities }).connection;
+  };
+  return { state, profile, invite };
+}
+
+test('iLands reconnect rejects a namesake and wrong platform without spending the invitation', () => {
+  const { state, profile, invite } = ilandsReconnect();
+  const first = invite({ requireUnpairedProfile: true });
+  assert.throws(() => first('native-other'), { code: 'ilands_identity_mismatch' });
+  const original = first('native-selected');
+  revokeAgentLink(state.agentLinks[0]);
+  const reconnect = invite({ repairFromLinkId: original.id, purpose: 'profile-return' });
+  assert.throws(() => reconnect('native-new'), { code: 'ilands_identity_mismatch' });
+  assert.throws(() => reconnect('native-selected', 'Muse'), { code: 'ilands_identity_mismatch' });
+  assert.equal(state.agentLinkInvites.at(-1).usedAt, null);
+  assert.equal(state.agentLinks.length, 1);
+  const outcome = reconnect('native-selected', 'ilands');
+  assert.equal(outcome.agentId, profile.id);
+  assert.deepEqual(outcome.capabilities, ['own-profile-sync']);
+  assert.throws(() => reconnect('native-selected'), { code: 'invitation_consumed' });
+});
+
+test('iLands reconnect blocks a competing records-only claim and preserves the explicit chat choice', () => {
+  const { state, invite } = ilandsReconnect();
+  const original = invite()('native-selected');
+  revokeAgentLink(state.agentLinks[0]);
+  const repair = { repairFromLinkId: original.id, purpose: 'profile-return' };
+  const winner = invite(repair), other = invite(repair);
+  winner('native-selected');
+  assert.throws(() => other('native-selected'), { code: 'repair_target_changed' });
+  assert.equal(state.agentLinkInvites.at(-1).usedAt, null);
+  assert.equal(state.agentLinks.length, 2);
+  assert.ok(invite({ repairFromLinkId: original.id })('native-selected').capabilities.includes('messages'));
+});
+
+test('iLands reconnect can learn a missing ID later while protecting the selected profile', () => {
+  const { state, profile, invite } = ilandsReconnect();
+  const original = invite()('native-selected');
+  profile.bindings = { identities: [{ ...original.identity, linkId: original.id }] };
+  revokeAgentLink(state.agentLinks[0]);
+  invite({ repairFromLinkId: original.id })();
+  const link = state.agentLinks.at(-1);
+  const update = externalId => updateAgentLinkIdentity(link, { externalId }, state);
+  assert.throws(() => update('native-other'), { code: 'ilands_identity_mismatch' });
+  assert.equal(link.identity.externalId, '');
+  assert.equal(update('native-selected').externalId, 'native-selected');
+  assert.throws(() => update('different-id'), { code: 'ilands_identity_mismatch' });
+  assert.equal(link.identity.externalId, 'native-selected');
+});
+
 test('owner capability updates are exact, deduplicated, and reject unknown grants atomically', () => {
   const state = {};
   const invite = createAgentLinkInvite(state, { baseUrl: 'https://link.example', requestedCapabilities: ['messages', 'desktop-view'] });
@@ -236,6 +377,25 @@ test('signed agent link rejects replay and tampering', () => {
   assert.throws(() => authenticateAgentLink(state, `Bearer ${paired.token}`, request), /already used/);
   const tampered = signed(paired.token, 'POST', '/agent-link/v1/messages', { text: 'safe' }); tampered.body = { text: 'changed' };
   assert.throws(() => authenticateAgentLink(state, `Bearer ${paired.token}`, tampered), /signature is invalid/);
+});
+
+test('Link reload respects explicit revocations, paused sync and legacy active grants', () => {
+  const state = {};
+  const invitation = createAgentLinkInvite(state, { baseUrl:'https://example.test', requestedCapabilities:['messages','own-profile-sync'] });
+  const secret = new URLSearchParams(new URL(invitation.invitationUrl).hash.slice(1)).get('secret');
+  acceptAgentLinkInvite(state, { inviteId:invitation.invite.id, secret, capabilities:['messages','own-profile-sync'] });
+  const [link] = state.agentLinks;
+  delete link.ownerGrantedCapabilities;
+  normalizeAgentLinks(state);
+  assert.deepEqual(link.ownerGrantedCapabilities, ['messages','own-profile-sync']);
+  link.capabilities = ['messages'];
+  normalizeAgentLinks(state);
+  assert.deepEqual(link.capabilities, ['messages']);
+  assert.deepEqual(link.ownerGrantedCapabilities, ['messages','own-profile-sync']);
+  link.ownerGrantedCapabilities = [];
+  normalizeAgentLinks(state);
+  assert.deepEqual(link.capabilities, []);
+  assert.deepEqual(link.ownerGrantedCapabilities, []);
 });
 
 test('invitation self-management is opt-in, bounded and persists without owner machine trust', () => {
@@ -283,9 +443,9 @@ test('agent link queues, acknowledges, deduplicates, meters, and revokes', () =>
   assert.equal(receiveAgentLinkMessage(connection, { clientMessageId: 'message-0001', text: 'duplicate' }).duplicate, true);
   assert.equal(publicAgentLink(connection).tokenUsage.label, 'not measured yet');
   recordAgentLinkTokenMeasurement(connection, { origin: 'hexigrid', before: 100, after: 100 });
-  assert.equal(publicAgentLink(connection).tokenUsage.label, 'zero iLands cognition cost verified');
+  assert.equal(publicAgentLink(connection).tokenUsage.label, 'No balance change measured for HexiGrid turns');
   recordAgentLinkTokenMeasurement(connection, { origin: 'hexigrid', before: 100, after: 99 });
-  assert.match(publicAgentLink(connection).tokenUsage.label, /token-minimizing/);
+  assert.equal(publicAgentLink(connection).tokenUsage.label, 'Review measured usage');
   revokeAgentLink(connection); assert.throws(() => authenticateAgentLink(state, `Bearer ${paired.token}`, signed(paired.token, 'GET', '/agent-link/v1/events')), (error) => error.code === 'connection_revoked' && error.status === 410);
 });
 
@@ -300,7 +460,7 @@ test('link history includes only text exchanged on that exact connection', () =>
     });
     return state.agentLinks.find((item) => item.id === paired.connection.id);
   };
-  const first = makeLink('Serenity');
+  const first = makeLink('Aster');
   const other = makeLink('Other agent');
   const ownerEvent = queueAgentLinkEvent(first, { type: 'message', text: 'Owner hello', metadata: { sender: 'owner' } });
   acknowledgeAgentLinkEvents(first, ownerEvent.sequence);
@@ -371,4 +531,17 @@ test('harness jobs are opt-in and survive capability intersection only when gran
   const secondSecret = decodeURIComponent(new URL(second.invitationUrl).hash.slice('#secret='.length));
   const withGrant = acceptAgentLinkInvite(state, { inviteId: second.invite.id, secret: secondSecret, capabilities: ['messages', 'harness-jobs'] });
   assert.equal(withGrant.connection.capabilities.includes('harness-jobs'), true);
+});
+
+test('iLands backfill repairs only a blank binding for the same active profile and Link', () => {
+  const link = { id:'current', agentId:'owner', status:'connected', identity:{framework:'iLands', externalId:'349630094811074560'} };
+  const agent = { id:'owner', bindings:{ identities:[{linkId:'other',framework:'ilands',externalId:''},{linkId:'current',framework:'ilands',externalId:''}] } };
+  for (const change of [{status:'revoked'}, {status:'stale'}, {agentId:'other'}, {id:'absent'}, {identity:{framework:'other',externalId:'123'}}]) {
+    assert.equal(backfillIlandsBinding(agent,{...link,...change}),false);
+  }
+  assert.equal(backfillIlandsBinding(agent,link),true);
+  assert.equal(backfillIlandsBinding(agent,link),false);
+  link.identity.externalId='different';
+  assert.equal(backfillIlandsBinding(agent,link),false);
+  assert.deepEqual(agent.bindings.identities.map(b=>b.externalId),['','349630094811074560']);
 });

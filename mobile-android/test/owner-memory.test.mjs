@@ -290,7 +290,7 @@ test('Android places an explicit owner quote into review when a local model only
   const room = { id: 'room-qa-quote', defaultWorkMode: 'research', agentIds: [agent.id], messages: [parent] };
   f.state.rooms = [room];
   const reply = { id: 'qa-quote-reply', role: 'agent', agentId: agent.id, parentMessageId: parent.id, content: 'I will remember that.' };
-  assert.equal(localFacts.localProposalInstruction(room, agent), '');
+  assert.match(localFacts.localProposalInstruction(room, agent), /No workbench call or mode change/);
   f.captureProposal(f.state, room, agent, reply, 'research');
   room.messages.push(reply);
   const retry = { ...reply, id: 'qa-quote-repeat', localMemoryProposalId: undefined };
@@ -302,6 +302,41 @@ test('Android places an explicit owner quote into review when a local model only
   assert.equal(proposals[0].payload.evidence_excerpt, proposals[0].payload.text);
   assert.match(reply.content, /ready for review/);
   assert.equal(f.state.memoryFacts.length, 0);
+});
+
+test('Android map reads all visible skills once while normal browsing keeps its cursor', async () => {
+  const f = fixture();
+  const {createAgentSkill} = await import('../../public/agent-skills.mjs');
+  const agentId = 'agent-a', lineageId = 'lineage-'+webcrypto.randomUUID();
+  f.state.agents[0].continuityLineage = {id:lineageId, activeAgentId:agentId, activityState:'active'};
+  const skill = createAgentSkill({name:'File review',whenToUse:'Before sending a report',procedure:'Verify each cited source.',successCheck:'All links resolve.'},
+    {agentId,lineageId,by:'owner',why:'Map coverage',at:new Date().toISOString()});
+  f.state.agentSkills = Array.from({length:86},()=>({...skill,id:'agent-skill-'+webcrypto.randomUUID()}));
+  const collection = '/api/agents/agent-a/skills?includeRetired=1&limit=20';
+  const page = await f.request(collection);
+  const map = await f.request(collection+'&view=map');
+  assert.equal(page.skills.length,20);
+  assert.equal(page.nextCursor,map.skills[19].id);
+  assert.equal(map.skills.length,86);
+  assert.equal(map.skills[0].procedure,skill.revisions[0].procedure);
+  assert.equal(map.skills[0].revisions,undefined);
+  assert.equal(f.writes(),0);
+  f.state.agents[0].continuityLineage.activityState = 'suspended';
+  await assert.rejects(f.request(collection+'&view=map'),{status:409});
+});
+
+test('local map includes every active conflict without duplicating evidence, revisions or other lineages', async () => {
+  const agentId='agent-a',lineageId='lineage-'+webcrypto.randomUUID();
+  const state={agents:[{id:agentId,continuityLineage:{id:lineageId,activityState:'active',activeAgentId:agentId}}],settings:{}};
+  const desktopFacts=Array.from({length:120},()=>({id:'memory-'+webcrypto.randomUUID(),lineageId,agentId,status:'active',
+    text:'Visible',evidence_excerpt:'Private',revisions:[],evaluations:[],conflicts:[]}));
+  desktopFacts[0].conflicts=desktopFacts.slice(1,7).map((fact,i)=>({otherId:fact.id,relation:'contradicts',role:'source',active:i!==4,evidence:{text:'Private'}}));
+  desktopFacts.push({...desktopFacts[1],id:'hidden',lineageId:'other'},{...desktopFacts[1],id:'media',metadata:{linkedProfile:{kind:'media'}}});
+  const url=new URL('https://localhost/api/agents/agent-a/memory-facts?view=map&limit=100&depth=0&standing=all');
+  const result=await localFacts.localFactRequest({url,method:'GET',state,desktopFacts});
+  assert.equal(result.facts.length,120);
+  assert.equal(result.facts.find(f=>f.id===desktopFacts[0].id).conflicts.length,5);
+  assert.doesNotMatch(JSON.stringify(result),/Private|conflictsTruncated|revisions|hidden/);
 });
 
 test('Android skill vault uses the shared versioned schema, continuity scope and owner-reviewed write policy', async () => {

@@ -22,6 +22,37 @@ test('map types retain removed entries, validate inputs, and reject stale update
   assert.throws(() => nextNeuralMapTypes(settings, 2, [custom, custom]), /unique/);
 });
 
+test('map search is bounded and cannot select another agent, lineage or revision depth', () => {
+  for (const tool of ['neural-map.search', 'memory.search']) {
+    const target = input => workbenchTarget({ tool, input });
+    const spec = target({ query:'garden', limit:25 });
+    assert.equal(spec.capability, 'read_local');
+    assert.equal(spec.grant, 'memory-read');
+    assert.equal(spec.risk, 'medium');
+    for (const query of [null, ' ', 7, 'a'.repeat(161)]) assert.throws(() => target({ query }), /query/);
+    for (const limit of [null, 0, 26, 2.5, '3']) assert.throws(() => target({ query:'garden', limit }), /limit/);
+    for (const key of ['agentId', 'lineageId', 'depth', 'cursor']) {
+      assert.throws(() => target({ query:'garden', [key]:'other' }), /Unexpected input field/);
+    }
+  }
+  assert.throws(() => workbenchTarget({ tool:'continuity.export', input:{} }), /continuity-export.*export-request.*Only the owner/);
+});
+
+test('workbench edits retain paused grants and records-only limits', () => {
+  const grants = ['messages', 'memory-read', 'own-profile-sync'];
+  const actor = { id:'a', grantedCapabilities: grants, activeCapabilities:['messages','own-profile-sync'] };
+  const link = { agentId:'a', status:'connected', ownerGrantedCapabilities:grants, capabilities:['messages'] };
+  const returned = { ...link, purpose:'profile-return', capabilities:['own-profile-sync'], ownerGrantedCapabilities:['own-profile-sync'] };
+  const state = { agents:[actor], agentLinks:[link, returned] };
+  const access = changes => runWorkbench(state, actor, {tool:'agents.access', input:{ agentId:'a', ...changes }}, 'room-agent:a');
+  access({revision:access().revision, changes:{ capabilities:[...grants,'memory-write'] }});
+  assert.deepEqual(actor.activeCapabilities, ['messages','own-profile-sync','memory-write']);
+  assert.deepEqual(link.capabilities, ['messages','memory-write']);
+  access({revision:access().revision, changes:{selfManagementEnabled:true}});
+  assert.equal(returned.selfManagementEnabled, false);
+  assert.deepEqual(returned.capabilities, ['own-profile-sync']);
+});
+
 test('agent tools use distinct settings and memory grants, and recheck writes', async () => {
   assert.equal(workbenchTarget({ tool:'neural-map.types.update', input:{ revision:0, types:[] } }).grant, 'workbench-settings');
   assert.equal(workbenchTarget({ tool:'neural-map.memory.create', input:{ type:'MEMORY', text:'A fact.' } }).grant, 'memory-write');

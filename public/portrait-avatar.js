@@ -10,6 +10,13 @@
     const started = performance.now();
     const tick = () => {
       if (stopped) return;
+      if (!canvas.isConnected) return stop();
+      timerHost = canvas.ownerDocument.defaultView || window;
+      if (canvas.ownerDocument.hidden) {
+        // A floating call can adopt the canvas while this document stays hidden.
+        timer = timerHost.setTimeout(tick, 1000);
+        return;
+      }
       const elapsed = performance.now() - started;
       const audio = preview ? Math.max(0, Math.sin(elapsed / 150)) * 0.75 : window.HexiGridDesktopMedia?.speakerAmplitude?.() || 0;
       level += (audio - level) * (audio > level ? 0.7 : 0.35);
@@ -23,7 +30,6 @@
       }
       // After adoption into the floating call window, schedule in its visible
       // document rather than in the background owner tab.
-      timerHost = canvas.ownerDocument.defaultView || window;
       timer = timerHost.setTimeout(tick, 40);
     };
     atlas.onload = () => {
@@ -33,7 +39,11 @@
     };
     atlas.onerror = () => stop();
     atlas.src = portrait.url;
-    function stop() { stopped = true; timerHost.clearTimeout(timer); atlas.onload = null; atlas.onerror = null; }
+    function stop() {
+      stopped = true;
+      timerHost.clearTimeout(timer);
+      atlas.onload = null; atlas.onerror = null;
+    }
     return { canvas, stop };
   }
   window.HexiGridPortraitAvatar = Object.freeze({ mount });

@@ -1,8 +1,67 @@
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, session } = require('electron');
+const { randomUUID } = require('node:crypto');
 const { createBrowserSurface } = require('./embedded-browser.cjs');
 const { isAbsolute } = require('node:path');
 const { createConnection } = require('node:net');
 const { createInterface } = require('node:readline');
+
+// Render only a host-issued, project-scoped Dimension ticket. Never attach the
+// browser chrome, owner session, device capture or a preload to authored scripts.
+async function captureDimension(origin, { url, width, height, waitMs }) {
+  if (!/^https?:\/\/127\.0\.0\.1:\d+$/.test(origin) || !/^\/dimensions-preview\/[\w-]{43}\/index\.html$/.test(url)) {
+    throw new Error('Invalid Dimension preview.');
+  }
+  const entry = origin + url;
+  const base = new URL('.', entry).href;
+  const isolated = session.fromPartition('dimension-' + randomUUID(), { cache: false });
+  isolated.setPermissionCheckHandler(() => false);
+  isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  isolated.on('will-download', event => event.preventDefault());
+  isolated.webRequest.onBeforeRequest((details, done) => {
+    const allowed = details.resourceType === 'mainFrame' ? details.url === entry :
+      details.url.startsWith(base) || /^(data|blob):/.test(details.url);
+    done({ cancel: details.method !== 'GET' || !allowed });
+  });
+  const win = new BrowserWindow({
+    show: false, width, height, useContentSize: true, frame: false,
+    webPreferences: { session: isolated, sandbox: true, nodeIntegration: false, contextIsolation: true,
+      webSecurity: true, webviewTag: false, disableDialogs: true, devTools: false, offscreen: true,
+      backgroundThrottling: false }
+  });
+  let timeout;
+  try {
+    const contents = win.webContents;
+    contents.setAudioMuted(true);
+    contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    for (const event of ['will-navigate', 'will-frame-navigate', 'will-redirect']) {
+      contents.on(event, navigation => navigation.preventDefault());
+    }
+    let status;
+    contents.on('did-navigate', (_event, target, code) => { if (target === entry) status = code; });
+    async function render() {
+      await contents.loadURL(entry);
+      if (status !== 200) throw new Error();
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+      const image = await contents.capturePage();
+      const size = image.getSize();
+      if (image.isEmpty() || size.width !== width || size.height !== height) throw new Error();
+      // Preserve the viewport and fit the signed approval result cache (256 KiB as JSON).
+      for (const quality of [88, 70, 50, 30, 15, 5]) {
+        const bytes = image.toJPEG(quality);
+        if (bytes.length && bytes.length <= 190 * 1024) return { data: bytes.toString('base64') };
+      }
+      throw new Error();
+    }
+    return await Promise.race([render(), new Promise((_, reject) => { timeout = setTimeout(reject, 4800); })]);
+  } catch {
+    throw new Error('The Dimension could not be captured. Check index.html and retry with a smaller viewport or shorter wait.');
+  } finally {
+    clearTimeout(timeout);
+    if (!win.isDestroyed()) win.destroy();
+    isolated.webRequest.onBeforeRequest(null);
+  }
+}
 
 function runBrowserWorker() {
   const { HEXIGRID_BROWSER_DATA, HEXIGRID_BROWSER_CHROME, HEXIGRID_BROWSER_ORIGIN, HEXIGRID_BROWSER_PIPE, HEXIGRID_BROWSER_TOKEN } = process.env;
@@ -93,6 +152,10 @@ function runBrowserWorker() {
         const { id: request, scope, sessionId, operation, input } = JSON.parse(line);
         id = request;
         if (operation === 'worker.stop') { stop(); return; }
+        if (operation === 'dimensions.screenshot') {
+          send({ id, result: await captureDimension(HEXIGRID_BROWSER_ORIGIN, input) });
+          return;
+        }
         if (operation === 'surface.close') {
           const previous = surfaces.get(scope);
           surfaces.delete(scope);
@@ -111,4 +174,4 @@ function runBrowserWorker() {
   }).catch(() => app.exit(1));
 }
 
-module.exports = { runBrowserWorker };
+module.exports = { runBrowserWorker, captureDimension };

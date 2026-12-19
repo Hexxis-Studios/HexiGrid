@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { serveStaticAsset } from '../lib/static-assets.mjs';
 import { connectionProviderGroups, navigationGroups } from '../public/workspace-navigation.mjs';
+import { APPROVAL_PROFILES } from '../public/policy.mjs';
 
 async function loadGuides() {
   const [prompts, source] = await Promise.all([
@@ -16,6 +17,68 @@ async function loadGuides() {
   vm.runInNewContext(source, context, { filename: 'guide-content.js' });
   return context.window.HEXIGRID_GUIDES;
 }
+
+test('Ctrl+K reuses Help ranking, exposes active settings and defers project reads', async () => {
+  const [guide, search, guideTopics] = await Promise.all([
+    readFile(new URL('../public/guide-ui.js',import.meta.url),'utf8'),
+    readFile(new URL('../public/workspace-search.js',import.meta.url),'utf8'), loadGuides()
+  ]);
+  const ctx = { guideTopics, isStandaloneBrowser:()=>false, window:{HexiGridDimensions:{searchLibrary:assert.fail}},
+    document:{querySelectorAll:()=>[{textContent:'Motion & sound',dataset:{settingsSection:'settingsFeel'}}]},
+    $:()=>true, searchWorkspace:assert.fail };
+  vm.runInNewContext(guide.slice(0,guide.indexOf('function renderGuide(')) + search,ctx);
+  const hits = ctx.workspaceDestinations('Motion');
+  assert.equal(hits[0].id,'settingsFeel');
+  assert.deepEqual(Array.from(hits.slice(-2),hit=>hit.kind), ['dimension','file']);
+  assert.equal(ctx.workspaceDestinations('What is HexiGrid?')[0].id,'overview');
+  ctx.isStandaloneBrowser = () => true;
+  assert.ok(ctx.workspaceDestinations('How do I connect an agent?').every(hit=>!['file','dimension'].includes(hit.kind)));
+});
+
+test('quick search applies early navigation only to the current query and drops stale selections', async () => {
+  const script = await readFile(new URL('../public/workspace-search.js', import.meta.url), 'utf8');
+  const input = { value:'Atlas' }, results = { replaceChildren() {}, querySelectorAll: () => [] };
+  const ctx = { clearTimeout, window: {setTimeout: () => 1}, document:{querySelectorAll:()=>[]},
+    $: name => name === '#globalSearchInput' ? input : name === '#globalSearchResults' ? results : {} };
+  vm.runInNewContext(script,ctx);
+  ctx.scheduleWorkspaceSearch(input.value);
+  const press = key => ctx.workspaceSearchKeys({key,target:input,preventDefault(){}});
+  press('ArrowUp'); press('ArrowUp'); press('Enter');
+  const read = () => JSON.parse(vm.runInNewContext('JSON.stringify(pendingSearchKeys)',ctx));
+  assert.deepEqual(read(), {offset:-2, open:true});
+  ctx.scheduleWorkspaceSearch('New query');
+  assert.deepEqual(read(), {offset:0, open:false});
+  ctx.resetWorkspaceSearch();
+  assert.equal(read(), null);
+});
+
+test('Help starts with the whole workspace and finds user questions in plain language', async () => {
+  const guides = await loadGuides();
+  const source = await readFile(new URL('../public/guide-ui.js',import.meta.url),'utf8');
+  const ctx = {};
+  vm.runInNewContext(source.slice(0,source.indexOf('function renderGuide(')),ctx);
+  const search = phrase => ctx.matchingGuides(guides,phrase).map(row=>row.key);
+  const overview = guides.overview;
+  assert.equal(search('')[0],'overview');
+  const content = overview.steps.flat().join(' ');
+  assert.match(content,/local or cloud model/);
+  assert.match(content,/own service/);
+  assert.match(content,/Dimensions/);
+  assert.match(content,/does not automatically copy/);
+  assert.match(content,/permissions/);
+  for (const [phrase,expected] of [
+    ['What is HexiGrid?', 'overview'],['what LLM model does it run on?', 'overview'],
+    ['How much does it cost?', 'overview'], ['what comes over', 'overview'],
+    ['How do I port my Ilander?', 'ilands'],['start a group chat', 'rooms'],
+    ['Connect a Muse agent','muse'],['agent already use', 'existingAgent']
+  ]) assert.equal(search(phrase)[0],expected,phrase);
+  for(const topic of Object.values(guides)) {
+    for(const key of topic.related || []) assert.ok(Object.hasOwn(guides,key),key);
+    assert.equal(search(topic.title)[0],Object.keys(guides).find(key=>guides[key]===topic),topic.title);
+  }
+  assert.equal(search('🪐').length,Object.keys(guides).length);
+  assert.equal(search('zzzz-no-match-zzzz').length,0);
+});
 
 test('plain-language guide covers every built-in connection path and recovery area', async () => {
   const guides = await loadGuides();
@@ -37,7 +100,7 @@ test('current guide destinations follow the workspace sidebar', async () => {
     rooms: 'room', modelPool: 'connect-openai', huggingface: 'connect-hugging-face', ilandsRunner: 'ilands-runner', phonebook: 'live', memory: 'memory', skills: 'skills',
     neuralMap: 'neural', workspace: 'workspace', dimensions: 'dimensions', browser: 'browser', hexos: 'virtual-computer',
     mediaLibrary: 'media', games: 'games', appearance: 'settings', permissions: 'access',
-    tasks: 'tasks', backup: 'settings'
+    tasks: 'tasks', backup: 'settings', agentModels: 'models'
   };
   for (const [key, view] of Object.entries(sections)) {
     const guide = guides[key];
@@ -51,13 +114,16 @@ test('current guide destinations follow the workspace sidebar', async () => {
 
 test('beginner platform guides separate pairing, models, optional imports and media prerequisites', async () => {
   const guides = await loadGuides();
-  for (const key of ['basics', 'existingAgent', 'muse', 'voices', 'speechSetup']) {
+  for (const key of ['basics', 'tailscale', 'existingAgent', 'muse', 'voices', 'speechSetup']) {
     assert.ok(guides[key].steps.length >= 4, key);
     assert.ok(guides[key].troubleshooting.length, key);
   }
   const nativeSteps = guides.ilands.steps.map(step => step.join(' ')).join('\n');
+  assert.match(guides.ilands.lead, /On Android.*Pair a native iLander.*Keep phone online.*Create invitation.*Signed Link.*Gmail notices only wake.*Replies return through Link/);
+  assert.match(guides.muse.steps[0][1], /Muse \/ Meta AI.*On Android.*Keep phone online.*Create invitation.*signed Link/);
   assert.doesNotMatch(nativeSteps, /Choose its thinking model|Upload it|Download the Markdown/);
-  assert.match(nativeSteps, /Sync my Ilander.*Pair an agent.*Connect Gmail.*wake list/s);
+  assert.match(nativeSteps, /Sync my Ilander.*Agent platform.*Pair Link.*Connect Gmail.*wake list/s);
+  assert.match(guides.tailscale.steps.flat().join(' '), /Get Tailscale.*Check Tailscale.*Private HTTPS/);
   assert.match(guides.ilands.troubleshooting.flat().join(' '), /Calls use separate setup/);
   const runnerSteps = guides.ilandsRunner.steps.flat().join(' ');
   assert.match(runnerSteps, /Connect to iLands.*Prepare instructions.*Approve the Passport.*status on iLands/);
@@ -97,18 +163,57 @@ test('every model connection has the same five-part zero-knowledge guide and cur
   for (const key of ['openai','anthropic','gemini','huggingface','onDevice','ollama','lmstudio','compatibleApi','openCodeZen','opencode','claudeCode','codex']) {
     assert.ok(guides[key].officialLinks?.length, `${key} needs official current documentation`);
   }
-  assert.match(guides.start.lead, /bridge/i);
+  assert.match(guides.start.lead, /workspace for your agents/i);
 });
 
 test('the first-run guide separates pairing an existing agent from connecting a model', async () => {
   const guide = (await loadGuides()).start;
-  const agentStep = guide.steps.find(([title]) => title === 'Add or pair an agent')?.[1] || '';
-  const modelStep = guide.steps.find(([title]) => title === 'Connect a model if needed')?.[1] || '';
+  const agentStep = guide.steps.find(([title]) => title === 'I already have an agent in another app')?.[1] || '';
+  const modelStep = guide.steps.find(([title]) => title === 'I want to create an agent')?.[1] || '';
   assert.match(guide.lead, /Pair an agent and it stays in its current app/i);
-  assert.match(agentStep, /Pair an existing compatible agent/);
-  assert.match(agentStep, /separate iLands connection is optional/);
-  assert.match(modelStep, /A paired agent keeps using its own app and model/);
-  assert.match(modelStep, /new local agent/);
+  assert.match(agentStep, /Pair an existing agent.*Sync my Ilander/);
+  assert.match(modelStep, /connect one account or model.*Create an agent profile.*Choose your connection and model/);
+  assert.match(modelStep, /without installing Codex CLI/);
+});
+
+test('Help distinguishes workspace, agent and chat approvals from chat modes', async () => {
+  const { permissions, tasks } = await loadGuides();
+  const steps = Object.fromEntries(permissions.steps);
+  assert.match(steps['Set the workspace default'], /Workspace default access.*[Ee]very agent/);
+  assert.match(steps['Change one agent'], /Agent access.*Workspace default/);
+  assert.match(steps['Change one chat'], /Chat override.*every agent in this chat only.*Follow defaults.*remove/i);
+  assert.match(steps[APPROVAL_PROFILES.ask.label], /each tool action/);
+  assert.match(steps[APPROVAL_PROFILES.review.label], /risky/);
+  assert.match(steps[APPROVAL_PROFILES.full.label], /existing permissions.*chat mode.*plugin.*connection.*device/i);
+  assert.match(steps['Choose a chat mode'], /Plan is read-only.*Build.*tools.*only to agent actions in this chat/);
+  assert.match(permissions.troubleshooting.flat().join(' '), /Per agent.*Plan prevents edits even with Full access/);
+  assert.match(tasks.steps.flat().join(' '), /chat mode and approval override do not control the background task/);
+});
+
+test('backup model help covers eligibility, privacy, cost, overrides and opt-out', async () => {
+  const { agentModels } = await loadGuides();
+  const help = [agentModels.lead, ...agentModels.steps.flat(), ...agentModels.troubleshooting.flat()].join(' ');
+  assert.match(help, /Assistant model.*response model.*quota or rate limit/);
+  assert.match(help, /backup provider receives the prompt and context and may charge/i);
+  assert.match(help, /Default backup model for agents.*Off.*Agents → Agent profiles.*Use workspace default.*Off for this agent/);
+  assert.match(help, /Paired agents.*Runner.*on-device/);
+  assert.match(help, /Models to allow.*different from the response model/);
+});
+
+test('Windows Help uses supported setup routes and end-user recovery steps', async () => {
+  const guides = await loadGuides();
+  assert.doesNotMatch(JSON.stringify(guides), /\bDots?\b|Approve for me|No prompts within grants|npm (?:test|run check)/i);
+  assert.match(guides.troubleshoot.troubleshooting.flat().join(' '), /system tray.*Windows Start menu.*Offline help/);
+  assert.match(guides.frameworkPrompts.lead, /Connections → External agents → iLands Runner/);
+  assert.match(guides.frameworkPrompts.steps.flat().join(' '), /Setup prompts.*Moltbook or Another framework.*Copy destination setup/);
+  assert.doesNotMatch(guides.frameworkPrompts.steps.flat().join(' '), /iLands connection/);
+  for (const [key, title] of [
+    ['start', 'I want to create an agent'], ['rooms', 'Create a chat'], ['navigation', 'Conversations and agents'],
+    ['computerAccess', 'Start or update device sharing'], ['memory', 'Save a fact']
+  ]) {
+    const guide = guides[key];
+    assert.equal(guide.steps[guide.stepImages[0].step][0], title);
+  }
 });
 
 test('AI self-integration prompt protects secrets and requires real verification', async () => {
@@ -174,7 +279,7 @@ test('everyday workflows have complete guides and only local optional illustrati
 });
 
 test('guide pictures follow their numbered step and reject external image paths', async () => {
-  const nodes = new Map(['guideDrawerTitle','guideDrawerBody','guideDrawer'].map(key => [key, { innerHTML:'', textContent:'', classList:{remove(){}} }]));
+  const nodes = new Map(['guideDrawerTitle','guideDrawerBody','guideDrawer'].map(key => [key, { innerHTML:'', textContent:'', classList:{contains:()=>true,remove(){},toggle(){}} }]));
   const context = {
     guideTopics:{ start:{ title:'Example', lead:'Example only', steps:[['First','Do this'],['Second','Then this']], note:'',
       stepImages:[{step:0,src:'/help/avatars.webp',alt:'Choose picture',caption:'Step one screenshot'}, {step:1,src:'https://example.com/private.png',alt:'Unsafe',caption:'Must not load'}] } },

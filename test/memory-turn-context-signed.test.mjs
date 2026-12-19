@@ -1,12 +1,19 @@
+import { createMemoryDispatch } from '../lib/memory-dispatch.mjs';
+import { nativeRoomIntent } from '../lib/room-turn-context.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { agentApprovalPolicy, chatApprovalPolicy, chatWorkMode } from '../public/chat-work-mode.mjs';
+import { evaluatePolicy } from '../public/policy.mjs';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import '../public/guide-content.js';
+import '../public/agent-runtime-context.js';
 import vm from 'node:vm';
 import { acceptAgentLinkInvite, createAgentLinkInvite, signatureFor } from '../lib/agent-link.mjs';
 import { handleAgentLinkRequest } from '../lib/agent-link-routes.mjs';
@@ -694,11 +701,13 @@ test('signed memory grant revocation during real local RAG and protected-key awa
   const builtContexts = [];
   const dispatched = [];
   const sandbox = {
+    HexiGridAgentRuntimeContext: globalThis.HexiGridAgentRuntimeContext,
     memoryLearningWorker: null, activeLocalAgentInference: 0,
     state,
     datedMemoryStore: store,
     localMemoryRag: rag,
-    boundedContextQuery,
+    boundedContextQuery, nativeRoomIntent,
+    withQuotaFallback: (await import('../lib/model-quota.mjs')).withQuotaFallback,
     normalizeAgentWorkspaceFiles,
     agentAppearancePrompt,
     WORKSPACE_DIR: dataDir,
@@ -712,8 +721,7 @@ test('signed memory grant revocation during real local RAG and protected-key awa
     findAgent: (id) => state.agents.find((item) => item.id === id),
     agentSpecialtiesPrompt: () => '',
     assertAgentActivity: () => {},
-    connectorPolicy: () => null,
-    effectiveWorkMode: () => state.settings.workMode,
+    AsyncLocalStorage, agentApprovalPolicy, chatApprovalPolicy, chatWorkMode, evaluatePolicy,
     providerReasoningFields,
     modelProviderSecret: () => { announceCredentialRead(); return credentialGate; },
     allowedModel: () => ({ providerId: 'provider-dispatch-test', remoteModel: 'model', browser: false }),
@@ -724,9 +732,12 @@ test('signed memory grant revocation during real local RAG and protected-key awa
     id: (prefix) => `${prefix}-${crypto.randomUUID()}`,
     now: () => new Date().toISOString()
   };
-  vm.runInNewContext(extractLocalProfileReply(await (await import('node:fs/promises')).readFile(path.join(root, 'server.mjs'), 'utf8')),
-    sandbox, { timeout: 1000 });
+  const host = await readFile(path.join(root, 'server.mjs'), 'utf8');
+  const policy = host.slice(host.indexOf('const activeChatPolicy ='), host.indexOf('async function portraitAvatarRequest('));
+  const backup = host.slice(host.indexOf('function agentBackup('), host.indexOf('async function askModel('));
+  vm.runInNewContext([policy, backup, extractLocalProfileReply(host)].join('\n'), sandbox, { timeout: 1000 });
 
+  Object.assign(sandbox, createMemoryDispatch({ ...sandbox, getState: () => sandbox.state }));
   const reply = sandbox.__localProfileReply(agent, 'Linked agent message: what is the authorized route?', {
     approved: false, source: 'agent-link', linkConnection: connection, memoryQuery: 'authorized route basil'
   });
@@ -750,10 +761,17 @@ test('signed memory identity survives normalization but not credential replaceme
   const context = { state, findAgent: id => state.agents.find(item => item.id === id), normalizeContextScope,
     connectorPolicy: () => null };
   vm.runInNewContext(extractLocalProfileReply(await readFile(path.join(root, 'server.mjs'), 'utf8')), context);
+  Object.assign(context, createMemoryDispatch({ ...context, getState: () => context.state }));
   const initial = context.signedLinkMemoryScope(agent, connection);
   assert.ok(initial);
   state.agentLinks = [{ ...connection, capabilities: [...connection.capabilities], memoryScope: { ...connection.memoryScope } }];
   assert.ok(context.signedLinkMemoryScope(agent, connection, initial), 'normalizing an unchanged signed Link preserves authority');
+  context.state = { ...state };
+  assert.equal(context.signedLinkMemoryScope(agent, connection, initial), null, 'a workspace replacement invalidates pending grants');
+  context.state = state;
+  state.agentLinks[0].memoryScope.topicId = 'different-topic';
+  assert.equal(context.signedLinkMemoryScope(agent, connection, initial), null, 'a new topic requires fresh retrieval');
+  delete state.agentLinks[0].memoryScope.topicId;
   state.agentLinks[0].tokenHash = 'b'.repeat(64);
   assert.equal(context.signedLinkMemoryScope(agent, connection, initial), null, 'the pinned credential identity cannot be replaced during async work');
 });

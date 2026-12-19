@@ -2,10 +2,12 @@
 
 ## Use Tailscale
 
-1. Sign in to Tailscale on the Windows host and join its tailnet from the device or agent runtime that will connect.
-2. Open **Connections → Tools & destinations → Tailscale** in HexiGrid.
-3. Choose **Open private Tailnet link**. Use the private HTTPS address shown in that section. A browser user still signs in to HexiGrid. An agent needs its own signed Link invitation.
-4. When you no longer need the route, use **Close private Tailnet link**. To revoke a particular agent, remove its Link under **Connections → External agents → Paired agents**.
+1. Open **Connections → Tools & destinations → Tailscale** in HexiGrid. If Tailscale is missing, **Get Tailscale** opens the [official download](https://tailscale.com/download). Install it and sign in on this PC.
+2. HexiGrid checks Tailscale and opens the private link when the PC is connected. Follow any approval shown by HexiGrid. Choose **Check Tailscale** if you just installed or signed in and the status hasn’t updated.
+3. The other device or agent runtime joins the same tailnet. A browser user signs in to HexiGrid at the private HTTPS address. To pair an agent, use **Continue to pairing** and share its invitation.
+4. **Close private link** keeps the link off until you choose **Open private link**. To revoke a particular agent, remove its Link under **Connections → External agents → Paired agents**.
+
+**Windows cannot find the private address.** Open the up arrow near the clock. Hold Shift and right-click the Tailscale icon. Make sure **Use Tailscale DNS** is checked. Return to HexiGrid and choose **Check Tailscale**. When **Private HTTPS** appears, keep using the existing pairing. If the lookup still fails, ask the network owner to check [MagicDNS](https://tailscale.com/docs/features/magicdns) in the Tailscale admin console under **DNS**.
 
 The host stays bound to loopback. Tailscale Serve makes that local service reachable to authorized devices on the tailnet. If Serve already points to a different service, HexiGrid reports the conflict. Public tunnels are disabled for this path.
 

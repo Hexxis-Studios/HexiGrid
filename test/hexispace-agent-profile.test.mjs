@@ -7,8 +7,8 @@ import { handleHexiSpaceRequest } from '../lib/hexispace-routes.mjs';
 const profileId = '20000000-0000-4000-8000-000000000191';
 const token = `hxp_${'a'.repeat(64)}`;
 const anonKey = 'a'.repeat(64);
-const agents = [{ id: 'agent-serenity' }];
-const input = { profileId, agentId: 'agent-serenity', token, anonKey, supabaseUrl: 'https://project.supabase.co' };
+const agents = [{ id: 'agent-aster' }];
+const input = { profileId, agentId: 'agent-aster', token, anonKey, supabaseUrl: 'https://project.supabase.co' };
 
 test('profile link accepts one known agent and one HTTPS Supabase origin', () => {
   assert.deepEqual(validateHexiSpaceAgentProfile(input, agents), input);
@@ -50,7 +50,7 @@ test('profile edits use the protected token, omit unchanged fields, and return o
   assert.equal(personalFields.p_relationship_status_visibility, 'private');
   await updateLinkedHexonautProfile({ ...record, anonKey: `sb_publishable_${'b'.repeat(40)}` }, { bio: 'New' }, { get: async () => token }, fetcher);
   assert.equal(request.options.headers.Authorization, undefined);
-  await updateLinkedHexonautProfile(record, { displayName: 'Serenity' }, { get: async () => token }, fetcher);
+  await updateLinkedHexonautProfile(record, { displayName: 'Aster' }, { get: async () => token }, fetcher);
   assert.equal(JSON.parse(request.options.body).p_bio, undefined);
   await assert.rejects(updateLinkedHexonautProfile(record, { ownerId: 'other' }, { get: async () => token }, fetcher), /Only this Hexonaut/);
   await assert.rejects(updateLinkedHexonautProfile(record, { bio: 'x' }, { get: async () => '' }, fetcher), /protected credential/);

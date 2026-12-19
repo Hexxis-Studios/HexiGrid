@@ -43,7 +43,7 @@ function agentRosterAccountLabel(item) {
 
 function agentRosterLink(item) {
   return (state.data.agentLinks || [])
-    .filter((link) => link.agentId === item.id && link.authorizationStatus === "connected" && link.purpose !== 'profile-return')
+    .filter((link) => link.agentId === item.id && (link.authorizationStatus || link.status) === "connected" && link.purpose !== 'profile-return')
     .sort((a, b) => Date.parse(b.connectedAt || 0) - Date.parse(a.connectedAt || 0))[0] || null;
 }
 
@@ -61,8 +61,8 @@ function agentRosterConnectionState(item) {
   const link = agentRosterLink(item);
   if (link) {
     const presence = window.HexiGridViewRenderers.linkPresence(link);
-    const health = presence.state === 'online' ? 'ready' : presence.label === 'Paired · heartbeat idle' ? 'waiting' : 'attention';
-    return { ...agentRosterPresence(link), health };
+    const health = presence.state === 'online' ? 'ready' : ['Paired · heartbeat idle', 'Paired · idle'].includes(presence.label) ? 'waiting' : 'attention';
+    return { label: presence.label, className: presence.state === 'online' ? 'linked' : '', health };
   }
   if (usesPairedAgentModel(item)) return { label: 'No active link', className: '', health: 'attention' };
   const savedModel = String(item.model || '');
@@ -70,6 +70,12 @@ function agentRosterConnectionState(item) {
     if (savedModel.startsWith('provider:')) {
       const provider = savedAgentProvider(savedModel);
       const model = modelInfo(savedModel);
+      if (provider && (provider.lastError || provider.requiresLocalApproval || provider.invalid || provider.enabled === false)) {
+        const issue = window.HexiGridConnections.provider(provider, {
+          account: providerUsesAccountSignIn(provider), models: model ? [model] : [], allowed: modelAllowedByPreference
+        });
+        return { label: issue.label, className: '', health: 'attention' };
+      }
       if (model && modelAllowedByPreference(model)) return { label: 'Connected', className: 'linked', health: 'ready' };
       const label = model ? 'Unavailable under model policy' : provider && !provider.hasKey && providerUsesAccountSignIn(provider)
         ? 'Sign-in needed' : 'Model unavailable';
@@ -78,9 +84,16 @@ function agentRosterConnectionState(item) {
     if (state.data.bridge?.standaloneBrowser && savedModel.startsWith('harness:')) {
       return { label: 'Needs desktop', className: '', health: 'attention' };
     }
-    if (savedModel.startsWith('harness:opencode:')) {
+    if (savedModel.startsWith('harness:')) {
       const model = modelInfo(savedModel);
-      if (!model) return { label: 'OpenCode model unavailable', className: '', health: 'attention' };
+      const toolId = savedModel.split(':')[1];
+      const tool = state.data.harnesses?.find(entry => entry.id === toolId);
+      if (tool && !item.codexPoolAccountId) {
+        const issue = window.HexiGridConnections.tool(tool, state.data.modelCatalog || [], modelAllowedByPreference);
+        if (issue.kind !== 'ready' && issue.kind !== 'restricted') return { label: issue.label, className: '', health: 'attention' };
+        if (!tool.connected) return { label: issue.label, className: '', health: 'attention' };
+      }
+      if (!model) return { label: toolId === 'opencode' ? 'OpenCode model unavailable' : 'Model unavailable', className: '', health: 'attention' };
       if (!modelAllowedByPreference(model)) return { label: 'Unavailable under model policy', className: '', health: 'attention' };
     }
     if (item.transport === 'browser' && !modelInfo(savedModel)) {
@@ -115,45 +128,140 @@ function agentLearningModelOptions(selected = '', paired = false) {
   return `<option value="" ${selected ? '' : 'selected'}>${paired ? 'Choose a local learning model' : 'Use conversation model when local'}</option>${options.join('')}`;
 }
 
+function rosterAutonomyButton(item, label) {
+  if (state.data.bridge?.standaloneBrowser || !isHostBrowser()) return '';
+  const active = item.autonomy?.enabled === true;
+  const action = active ? 'Pause' : item.autonomy ? 'Resume' : 'Enable';
+  return `<button type="button" class="ghost-button" data-action="set-agent-autonomy" data-agent-id="${escapeHtml(item.id)}" data-enabled="${!active}" aria-label="${action} autonomy for ${escapeHtml(label)}">${action} autonomy</button>`;
+}
+
+async function setRosterAutonomy(button) {
+  const { agentId, enabled } = button.dataset;
+  const item = agent(agentId);
+  const enable = enabled === 'true';
+  if (!item || button.disabled || enable === (item.autonomy?.enabled === true)) return;
+  const label = agentListLabel(item);
+  if (enable && !await userConfirm(`Allow autonomous activity for ${label}?`,
+    'This agent can work and start conversations within its saved permissions. Check-ins can use credits even without a reply.' +
+    (hasNativeIlandsLink(item) ? ' Autonomous wake emails stay off unless you enable them in Edit profile.' : ''),
+    'Allow autonomy')) return;
+  button.disabled = true;
+  try {
+    const response = await api(`/api/agents/${encodeURIComponent(agentId)}`, {
+      method: 'PATCH', body: JSON.stringify({ autonomyEnabled: enable })
+    });
+    if (response.agent?.autonomy?.enabled !== enable) throw new Error('Could not verify the autonomy setting. Refresh the agent list.');
+    const index = state.data.agents.findIndex(candidate => candidate.id === agentId);
+    if (index < 0) return;
+    state.data.agents[index] = response.agent;
+    renderAgents();
+    document.querySelector(`[data-action="set-agent-autonomy"][data-agent-id="${CSS.escape(agentId)}"]`)?.focus({ preventScroll: true });
+    notify(`${label} · Autonomous activity ${enable ? 'enabled' : 'paused'}.`);
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+const phoneRosterRender = new WeakMap();
 function renderAgents() {
   const query = $("#agentSearch").value.trim().toLowerCase();
+  const terms = query.split(/\s+/);
   const sourceFilter = $('#agentSourceFilter').value;
   const statusFilter = $('#agentStatusFilter').value;
   const sortBy = $('#agentSort').value;
   const allAgents = window.HexiGridViewRenderers.orderAgents(state.data.agents, state.data.agentLinks);
+  const nameCounts = typeof chatAgentNameCounts === 'function' ? chatAgentNameCounts(allAgents) : undefined;
+  const filters = document.querySelector('#view-agents .filter-row');
+  if (filters) filters.hidden = allAgents.length === 0;
   const standings = new Map(allAgents.map(item => [item.id, agentRosterConnectionState(item)]));
   const agents = allAgents.filter((item) => {
-    const searchable = `${item.name} ${agentRosterAccountLabel(item)} ${agentRosterLink(item)?.id || ""} ${Array.isArray(item.specialties) ? item.specialties.join(' ') : ''} ${modelInfo(item.model)?.label || item.model || ''}`.toLowerCase();
-    const health = standings.get(item.id).health;
-    return searchable.includes(query) && (sourceFilter === 'all' || agentRosterSource(item) === sourceFilter) && (statusFilter === 'all' || statusFilter === health);
+    const { health, label } = standings.get(item.id);
+    if (statusFilter !== 'all' && statusFilter !== health) return false;
+    if (sourceFilter !== 'all' && agentRosterSource(item) !== sourceFilter) return false;
+    if (!query) return true;
+    const paired = usesPairedAgentModel(item);
+    const model = paired ? null : modelInfo(item.model);
+    const provider = paired ? null : savedAgentProvider(item.model);
+    const searchable = [
+      item.name, agentListLabel(item, nameCounts), agentRosterAccountLabel(item), agentRosterLink(item)?.id,
+      agentRosterSource(item).replace('-', ' '), label, health,
+      Array.isArray(item.specialties) ? item.specialties.join(' ') : '',
+      model?.modelMeta?.label, model?.remoteModel, model?.label,
+      provider && providerConnectionLabel(provider), paired ? '' : item.model
+    ].join(' ').toLowerCase();
+    return terms.every(term => searchable.includes(term));
   });
-  if (sortBy === 'name') agents.sort((a, b) => agentListLabel(a).localeCompare(agentListLabel(b)));
-  else if (sortBy === 'source') agents.sort((a, b) => agentRosterSource(a).localeCompare(agentRosterSource(b)) || agentListLabel(a).localeCompare(agentListLabel(b)));
+  if (sortBy === 'name') agents.sort((a, b) => agentListLabel(a, nameCounts).localeCompare(agentListLabel(b, nameCounts)));
+  else if (sortBy === 'source') agents.sort((a, b) => agentRosterSource(a).localeCompare(agentRosterSource(b)) || agentListLabel(a, nameCounts).localeCompare(agentListLabel(b, nameCounts)));
   else if (sortBy === 'attention') {
     const rank = { attention: 0, waiting: 1, ready: 2 };
     agents.sort((a, b) => rank[standings.get(a.id).health] - rank[standings.get(b.id).health]);
   }
   const count = document.querySelector('#agentRosterCount');
   const filtered = Boolean(query || sourceFilter !== 'all' || statusFilter !== 'all');
+  const clear = document.querySelector('#agentClearFilters');
+  if (clear) {
+    clear.hidden = !filtered;
+    clear.onclick = () => {
+      $('#agentSearch').value = '';
+      $('#agentSourceFilter').value = 'all';
+      $('#agentStatusFilter').value = 'all';
+      renderAgents();
+      $('#agentSearch').focus();
+    };
+  }
   if (count) count.textContent = filtered ? `${agents.length} of ${state.data.agents.length} agents` : `${agents.length} agent${agents.length === 1 ? '' : 's'}`;
-  $("#agentsList").innerHTML = agents.length ? agents.map((item) => {
+  const list = $("#agentsList");
+  const phone = state.data.bridge?.standaloneBrowser && Boolean(window.HexiGridAgentProfileAvatar);
+  const markup = agents.length ? agents.map((item) => {
     const link = agentRosterLink(item);
     const pairedModel = usesPairedAgentModel(item);
     const provider = pairedModel ? undefined : savedAgentProvider(item.model);
     const connection = pairedModel ? link ? `Agent Link · ${link.id.slice(-8)}` : "No active link" : provider ? providerConnectionLabel(provider) : item.transport === 'browser' ? 'Local agent' : item.transport === "local-opencode" ? item.codexPoolAccountId ? `Codex LB · ${String(item.codexPoolAccountId).slice(-8)}` : modelInfo(item.model)?.label || "Choose a model" : `iLands · ${item.harness === "codex" ? "Codex" : "Claude Code"}`;
     const presence = standings.get(item.id);
     const selectedModel = pairedModel ? null : modelInfo(item.model);
-    const model = pairedModel ? "Managed in agent’s app" : selectedModel?.modelMeta?.label || selectedModel?.remoteModel || selectedModel?.label || agentSavedModelLabel(item.model, provider);
+    const model = pairedModel ? (link ? "Managed in agent’s app" : "Choose a model in Edit profile") : selectedModel?.modelMeta?.label || selectedModel?.remoteModel || selectedModel?.label || agentSavedModelLabel(item.model, provider);
     const focus = (Array.isArray(item.specialties) ? item.specialties : []).filter(value => typeof value === 'string' && value.trim()).slice(0, 3);
     const focusSummary = focus.length
       ? `<small class="agent-row-specialties">Focus · ${focus.map(escapeHtml).join(' · ')}</small>`
       : '<small class="agent-row-specialties is-empty">Specialties not set</small>';
     const hasPersonality = typeof item.personality === 'string' && Boolean(item.personality.trim());
     const usesMemory = item.useMemories !== false;
-    const profileSignals = `<div class="agent-row-profile-state" aria-label="Profile setup"><span class="${hasPersonality ? 'is-ready' : 'is-missing'}">${hasPersonality ? 'Personality ready' : 'Personality needs detail'}</span><span class="${usesMemory ? 'is-on' : 'is-off'}">Memory recall ${usesMemory ? 'on' : 'off'}</span></div>`;
-    const profileAvatar = window.HexiGridAgentProfileAvatar?.(item, 'agent-avatar') || avatarMarkup(item);
-    return `<article class="agent-row" data-agent-id="${escapeHtml(item.id)}"><div class="agent-row-main">${profileAvatar}<div><h4>${escapeHtml(agentListLabel(item))}</h4><p>${escapeHtml(agentRosterAccountLabel(item))}</p>${focusSummary}${profileSignals}<small class="agent-row-mobile-connection">${escapeHtml(connection)} · ${escapeHtml(presence.label)} · ${escapeHtml(model)}</small></div></div><div class="agent-row-detail agent-row-connection"><span>CONNECTION</span><strong>${escapeHtml(connection)}</strong><small class="agent-row-compact-status">${escapeHtml(presence.label)}</small></div><div class="agent-row-detail agent-row-model"><span>MODEL</span><strong>${escapeHtml(model)}</strong></div><div class="row-actions"><button class="secondary-button" aria-label="Edit ${escapeHtml(agentListLabel(item))}" data-action="edit-agent" data-agent-id="${item.id}">Edit profile</button><button class="ghost-button" aria-label="Duplicate ${escapeHtml(agentListLabel(item))}" data-action="duplicate-agent" data-agent-id="${item.id}">Duplicate</button><button class="ghost-button agent-remove" aria-label="Remove ${escapeHtml(agentListLabel(item))}" data-action="remove-agent" data-agent-id="${item.id}">Remove</button></div></article>`;
-  }).join("") : state.data.agents.length ? `<div class="panel empty-state">No matching agents.</div>` : `<div class="panel empty-agent-state"><div class="empty-core"><span>+</span></div><div><div class="eyebrow">YOUR TEAM STARTS HERE</div><h3>No agents connected yet</h3><p>Connect an account and its verified agent will appear here, or create an independent local agent.</p><button class="primary-button" data-action="open-connect-agent">Connect or create your first agent</button></div></div>`;
+    const access = item.approvalPolicy && state.data.policyCatalog?.approvalProfiles.find(profile => profile.id === item.approvalPolicy);
+    const profileSignals = `<div class="agent-row-profile-state" aria-label="Profile setup"><span class="${hasPersonality ? 'is-ready' : 'is-missing'}">${hasPersonality ? 'Personality ready' : 'Personality needs detail'}</span><span class="${usesMemory ? 'is-on' : 'is-off'}">Memory recall ${usesMemory ? 'on' : 'off'}</span>${access ? `<span>Agent access · ${escapeHtml(access.label)}</span>` : ''}</div>`;
+    const profileAvatar = window.HexiGridAgentProfileAvatar?.(item, 'agent-avatar', 'agent-profile-avatar', !phone, nameCounts) || avatarMarkup(item);
+    return `<article class="agent-row" data-health="${escapeHtml(presence.health)}" data-agent-id="${escapeHtml(item.id)}"><div class="agent-row-main">${profileAvatar}<div><h4>${escapeHtml(agentListLabel(item, nameCounts))}</h4><p>${escapeHtml(agentRosterAccountLabel(item))}</p>${focusSummary}${profileSignals}<small class="agent-row-mobile-connection">${escapeHtml(connection)} · ${escapeHtml(presence.label)} · ${escapeHtml(model)}</small></div></div><div class="agent-row-detail agent-row-connection"><span>CONNECTION</span><strong>${escapeHtml(connection)}</strong><small class="agent-row-compact-status">${escapeHtml(presence.label)}</small></div><div class="agent-row-detail agent-row-model"><span>MODEL</span><strong>${escapeHtml(model)}</strong></div><div class="row-actions"><button class="secondary-button" aria-label="Edit ${escapeHtml(agentListLabel(item, nameCounts))}" data-action="edit-agent" data-agent-id="${escapeHtml(item.id)}">Edit profile</button>${rosterAutonomyButton(item, agentListLabel(item, nameCounts))}<button class="ghost-button" aria-label="Duplicate ${escapeHtml(agentListLabel(item, nameCounts))}" data-action="duplicate-agent" data-agent-id="${escapeHtml(item.id)}">Duplicate</button><button class="ghost-button agent-remove" aria-label="Remove ${escapeHtml(agentListLabel(item, nameCounts))}" data-action="remove-agent" data-agent-id="${escapeHtml(item.id)}">Remove</button></div></article>`;
+  }).join("") : state.data.agents.length ? `<div class="panel empty-state">No matching agents. Try fewer words or clear filters.</div>` : `
+    <div class="panel empty-agent-state">
+      <div class="empty-core" aria-hidden="true">+</div>
+      <div>
+        <h3>Add your first agent</h3>
+        <p>Pair a compatible agent to keep using its own app and model. Or create a profile here and choose a local or cloud model.</p>
+        <div class="agent-start-actions">
+          <button type="button" class="primary-button" data-action="open-agent-link-invite">Pair an existing agent</button>
+          <button type="button" class="secondary-button" data-action="choose-agent-source" data-source="local">Create a profile</button>
+          <button type="button" class="text-button" data-view-target="providers">Set up a model in Connections</button>
+        </div>
+      </div>
+    </div>`;
+  if (!phone) { list.innerHTML = markup; return; }
+  // Large inline portraits should never be part of the HTML parser's input.
+  // Compare the small row markup, then change only the photos that changed.
+  if (phoneRosterRender.get(list.firstElementChild) !== markup) {
+    list.innerHTML = markup;
+    if (list.firstElementChild) phoneRosterRender.set(list.firstElementChild, markup);
+  }
+  const byId = new Map(agents.map(item => [item.id, item]));
+  for (const image of list.querySelectorAll('img.avatar-photo')) {
+    const item = byId.get(image.closest('.agent-row')?.dataset.agentId);
+    if (item?.avatarImage && image.getAttribute('src') !== item.avatarImage) {
+      image.hidden = false;
+      image.parentElement.classList.add('has-photo');
+      image.src = item.avatarImage;
+    }
+  }
 }
 
 const agentReasoningDrafts = new Map();
@@ -336,8 +444,9 @@ function updateAgentModelConnection() {
   const button = $('#agentModelConnection');
   const selected = $('#agentModel').value;
   const provider = savedAgentProvider(selected);
-  button.hidden = !provider || Boolean(modelInfo(selected));
+  button.hidden = !provider;
   button.dataset.providerId = button.hidden ? '' : provider.id;
+  button.textContent = provider && modelInfo(selected) && !provider.lastError ? providerConnectionLabel(provider) : 'Open account connection';
 }
 
 document.querySelector?.('#agentModelConnection')?.addEventListener('click', event => {
@@ -347,11 +456,75 @@ document.querySelector?.('#agentModelConnection')?.addEventListener('click', eve
   openSavedProviderConnection(provider);
 });
 
+function renderAgentModelPolicy(providerManaged) {
+  const hint = $('#agentModelPolicyHint');
+  if (!hint) return;
+  const blocked = providerManaged ? [] : availableModels().filter(model => !modelAllowedByPreference(model));
+  hint.hidden = !blocked.length;
+  const offerPlans = state.data.settings.modelPolicy === 'free-only' && blocked.some(model => model.planAccess);
+  $('#allowConnectedPlans').hidden = $('#connectedPlansNotice').hidden = !offerPlans;
+}
+
+function renderAgentFallbackModel(selected = $('#agentFallbackModel').value) {
+  const picker = $('#agentFallbackModel');
+  const primary = $('#agentModel');
+  const local = !primary.disabled && $('#transport').value === 'local-opencode' &&
+    state.data.bridge && !state.data.bridge.standaloneBrowser;
+  const model = local && modelInfo(primary.value);
+  $('#agentFallbackModelField').hidden = picker.disabled = !local || Boolean(model?.browser || model?.androidApp);
+  picker.innerHTML = local ? fallbackModelOptions(selected, { primary: primary.value }) : '';
+}
+
+document.querySelector?.('#allowConnectedPlans')?.addEventListener('click', async event => {
+  if (state.data.settings.modelPolicy !== 'free-only') return;
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    if (!await updateSettings({ modelPolicy: 'free-and-plans' }, 'Free models and connected plans allowed.', true)) return;
+    const picker = $('#agentModel');
+    if (picker.disabled) return;
+    const draft = picker.value;
+    picker.innerHTML = modelOptions(draft);
+    picker.value = draft;
+    renderAgentModelPolicy(false);
+    renderAgentFallbackModel();
+    picker.focus();
+  } finally { button.disabled = false; }
+});
+
 function updateAgentConnectionSummary({ draftModel = '' } = {}) {
-  $('#agentConnectionSummary').textContent = ({ 'ilands-link': 'Paired Agent Link', 'local-opencode': 'Agent created in HexiGrid', 'ilands-runner': 'iLands Runner' })[$('#transport').value] || 'Choose a profile source';
+  $('#agentConnectionSummary').textContent = ({ 'agent-link': 'Paired Agent Link', 'local-opencode': 'Agent created in HexiGrid', 'ilands-runner': 'iLands Runner' })[$('#transport').value] || 'Choose a profile source';
   const item = state.editingAgentId ? agent(state.editingAgentId) : null;
-  $('#agentAccessShortcut').hidden = !item || !agentRosterLink(item);
-  const providerManaged = ['ilands-link', 'agent-link'].includes($('#transport').value) || Boolean(item && agentRosterLink(item));
+  const link = item && agentRosterLink(item);
+  $('#agentAccessShortcut').hidden = !link;
+  const providerManaged = ['ilands-link', 'agent-link'].includes($('#transport').value) || Boolean(link);
+  if (!providerManaged && item?.transport === 'local-opencode' && isHostBrowser() &&
+      state.data.agentLinks?.some(entry => entry.agentId === item.id && entry.purpose !== 'profile-return' &&
+        !entry.pairingSyncPending && (entry.authorizationStatus || entry.status) === 'revoked' &&
+        entry.identity?.framework?.trim().toLowerCase() === 'ilands')) {
+    const connected = state.data.agentLinks.some(entry => entry.agentId === item.id && entry.purpose === 'profile-return' &&
+      (entry.authorizationStatus || entry.status) === 'connected' && entry.identity?.framework?.trim().toLowerCase() === 'ilands');
+    $('#agentConnectionSummary').textContent = connected ? 'HexiGrid model · iLands connected for records only' :
+      'Missing iLands memories? Go to Connections → External agents → Paired agents → Previous connections → Reconnect profile → Keep current model · sync records only.';
+  }
+  if (providerManaged && item) {
+    const standalone = Boolean(state.data.bridge?.standaloneBrowser);
+    const pending = (state.data.agentLinks || []).some(entry => entry.agentId === item.id &&
+      entry.purpose !== 'profile-return' && entry.pairingSyncPending);
+    const canSwitch = !pending && (link ? !link.thisPC && !standalone && isHostBrowser() : standalone || isHostBrowser());
+    if (!link) $('#agentConnectionSummary').textContent = pending ? 'Restoring Agent Link' : 'No active link';
+    $('#agentReplySource').textContent = pending ? 'Restoring this connection' :
+      link ? 'Model managed in the agent’s app' : 'Choose how this agent replies';
+    $('#agentReplySourceHelp').textContent = pending ? 'Finish restoring the Link before changing models.' :
+      !link ? (canSwitch ? 'There’s no active Link here. Choose a model to keep using this profile, its saved memories and chats.' :
+        'Open this profile on the workspace computer to choose a response model.') :
+      canSwitch ? 'Replies come through Agent Link. You can switch to a HexiGrid model and keep this profile and its saved chats.' :
+      'Replies come through Agent Link. Manage the model in the original app or review the pairing on the device that hosts it.';
+    $('#agentContinueHere').hidden = !canSwitch;
+    $('#agentContinueHere').dataset.linkId = link?.id || '';
+    $('#agentContinueHere').dataset.reviewedAt = item.updatedAt || item.createdAt || '';
+  }
+  if (!providerManaged) $('#agentContinueHere').hidden = true;
   const localCalling = !providerManaged && $('#transport').value === 'local-opencode';
   const projectFolder = $('#agentProjectReadFolder');
   const onHost = isHostBrowser();
@@ -370,6 +543,7 @@ function updateAgentConnectionSummary({ draftModel = '' } = {}) {
   const lowestCostCodex = state.data.modelCatalog?.find((model) => model.harnessId === 'codex' && model.lowestCost && modelAllowedByPreference(model))?.id || '';
   const selectedModel = draftModel || item?.model || (item ? state.data.settings.model : lowestCostCodex || state.data.settings.model);
   $('#agentModel').innerHTML = providerManaged ? '' : modelOptions(selectedModel);
+  renderAgentModelPolicy(providerManaged);
   if (!providerManaged && selectedModel && !modelInfo(selectedModel)) {
     const provider = savedAgentProvider(selectedModel);
     const label = provider ? modelLabelForSavedProvider(provider, selectedModel) : 'Saved model';
@@ -377,6 +551,7 @@ function updateAgentConnectionSummary({ draftModel = '' } = {}) {
   }
   $('#agentModel').disabled = providerManaged;
   $('#agentLocalModelField').hidden = providerManaged;
+  renderAgentFallbackModel(item?.fallbackModel || '');
   $('#agentProviderModelNote').hidden = !providerManaged;
   updateAgentModelConnection();
   updateAgentModelReasoning(item);
@@ -392,6 +567,22 @@ document.querySelector?.('#agentAccessShortcut')?.addEventListener('click', () =
   closeAgentModal();
   window.HexiGridManageAgentAccess?.(link.id);
 });
+
+function applyIndependentModel(item) {
+  // Update just the route and its dependent settings. Keep unsaved profile edits intact.
+  const source = $('#transport');
+  source.value = 'local-opencode';
+  source.disabled = false;
+  source.title = '';
+  $('#harness').value = item.harness || 'codex';
+  $('#ilandsChatEmailEnabled').checked = false;
+  openIlandsEmailSetup(item);
+  loadAgentAutonomy(item);
+  codexPoolDraft = { account: '', loaded: false, workspaces: new Map() };
+  updateAgentConnectionSummary({ draftModel: item.model });
+  $('#agentModel').focus({ preventScroll: true });
+  $('#agentModel').scrollIntoView({ block: 'center' });
+}
 
 function syncAgentLearningControl() {
   const control = $('#agentLearnFromConversations');
@@ -413,7 +604,7 @@ function syncAgentLearningControl() {
   help.textContent = pairedProfile
     ? 'Learns only from completed room conversations retained in HexiGrid, using your chosen local model and this Link’s current memory read/write permissions and selected memory scope. Private chats in provider apps are never imported. Turn this off to stop new learning; saved memories remain.'
     : localProfile
-    ? 'Learns from completed conversations retained in HexiGrid when a compatible local model is configured. Private chats in Muse or another provider app are never imported. Turn this off to stop new learning; saved memories remain. This is independent of using memories in replies.'
+    ? 'With both switches on, ask me to remember a detail in a private chat and ask about that topic in another private chat in the same project. Relevant text can go to the selected model. Explicit recall works while automatic learning is paused. Automatic fact extraction still requires a compatible local model. Private chats in Muse or another provider app are never imported. Turn this off to stop new learning; saved memories remain. This is independent of using memories in replies.'
     : 'Automatic learning is available for local profiles and paired Agent Links. Runner profiles and private chats in provider apps are not read automatically.';
 }
 
@@ -426,36 +617,109 @@ function updateIlandsEmailSetup(result, item) {
   const checkbox = $('#ilandsChatEmailEnabled');
   checkbox.disabled = !email;
   checkbox.checked = Boolean(email && item?.ilandsChatEmail && email === item.ilandsChatEmailSender);
+  checkbox.onchange?.();
   const connect = $('#ilandsConnectSender');
   connect.hidden = !ilandsEmailDraft.available;
-  if (ilandsEmailDraft.available) connect.href = `/oauth/google/chat-email?agent=${encodeURIComponent(ilandsEmailDraft.agentId)}`;
-  else connect.removeAttribute('href');
-  connect.textContent = email ? 'Change Gmail sender' : 'Connect Gmail';
+  $('#ilandsSenderEmailField').hidden = result.phone || !ilandsEmailDraft.available;
+  if (result.phone) {
+    const steps = document.querySelector('#ilandsChatEmailSetup li');
+    if (steps) steps.textContent = 'Connect Gmail to send wake notices. Messages and replies stay on your signed Link.';
+    const label = $('#ilandsChatEmailConfirmation');
+    if (label.lastChild?.nodeType === 3) label.lastChild.textContent = ' This sender is on my Ilander’s wake list. Send a wake notice for new chat messages.';
+  }
+  connect.textContent = email ? 'Change account' : 'Connect Gmail';
   $('#ilandsDisconnectSender').hidden = !email;
-  $('#ilandsEmailReplySetup').hidden = !email;
+  if (result.phone && email) connect.textContent = 'Reconnect Gmail';
+  $('#ilandsEmailReplySetup').hidden = result.phone || !email;
   const replies = $('#ilandsConnectReplies');
   replies.hidden = !email || result.repliesConnected === true;
-  if (email) replies.href = `/oauth/google/chat-email?agent=${encodeURIComponent(ilandsEmailDraft.agentId)}&replies=1`;
+  if (email && !result.phone) replies.href = `/oauth/google/chat-email?agent=${encodeURIComponent(ilandsEmailDraft.agentId)}&replies=1`;
   else replies.removeAttribute('href');
   $('#ilandsDisconnectReplies').hidden = !email || result.repliesConnected !== true;
-  $('#ilandsSenderStatus').textContent = email ? `Give this address to your Ilander: ${email}` :
-    ilandsEmailDraft.available ? 'No sending address connected.' : 'Gmail authorization is unavailable on this host.';
+  $('#ilandsSenderStatus').textContent = email ? `Current Gmail sender: ${email}` :
+    result.phone && !result.accountEmail ? 'Sign in with Google on this phone to connect Gmail.' :
+    ilandsEmailDraft.available ? 'No sending address connected.' : result.unavailableReason || 'Gmail authorization is unavailable on this host.';
+}
+
+function hasNativeIlandsLink(item) {
+  return Boolean(item && state.data.agentLinks?.some(link => link.agentId === item.id &&
+    link.authorizationStatus === 'connected' && link.purpose !== 'profile-return' &&
+    (/^ilands$/i.test(link.identity?.framework) || (window.HexiGridAndroidProviderHttp && /^ilands ai$/i.test(link.identity?.framework)))));
+}
+
+function loadAgentAutonomy(item) {
+  const activity = item?.autonomy;
+  const active = $("#agentAutonomy");
+  active.checked = active.defaultChecked = activity?.enabled === true;
+  const paidActivity = $("#agentAutonomyMetered");
+  const linkedActivity = usesPairedAgentModel(item);
+  paidActivity.checked = paidActivity.defaultChecked = activity?.allowMetered === true;
+  const wake = $('#agentAutonomyWakeEmail');
+  const nativeIlander = hasNativeIlandsLink(item);
+  const delivery = $('#ilandsChatEmailEnabled');
+  wake.checked = wake.defaultChecked = nativeIlander && active.checked && activity?.allowWakeEmail === true;
+  $('#agentAutonomyWakeRow').hidden = !nativeIlander;
+  const showActivityOptions = () => {
+    const enabled = active.checked;
+    wake.disabled = !nativeIlander || !enabled || (!delivery.checked && !wake.checked);
+    $("#agentAutonomyMeteredRow").hidden = linkedActivity || !enabled;
+    $("#agentAutonomyLinkHint").hidden = !linkedActivity || !enabled;
+  };
+  active.onchange = showActivityOptions;
+  delivery.onchange = () => {
+    if (!delivery.disabled && !delivery.checked) wake.checked = false;
+    showActivityOptions();
+  };
+  wake.onchange = showActivityOptions;
+  showActivityOptions();
+  const activityStatus = $("#agentAutonomyStatus");
+  activityStatus.hidden = !activity?.enabled;
+  activityStatus.textContent = [activity?.status, activity?.goal && 'Personal goal · ' + activity.goal].filter(Boolean).join(' · ');
+}
+
+function agentAutonomyPatch(item) {
+  const activity = $('#agentAutonomy');
+  const paid = $('#agentAutonomyMetered');
+  const wake = $('#agentAutonomyWakeEmail');
+  const patch = {};
+  // A profile left open while the owner pauses elsewhere must not silently resume.
+  if (activity.checked !== activity.defaultChecked) patch.autonomyEnabled = activity.checked;
+  if (activity.checked && !usesPairedAgentModel(item) && paid.checked !== paid.defaultChecked)
+    patch.autonomyMetered = paid.checked;
+  if (activity.checked && hasNativeIlandsLink(item) && wake.checked !== wake.defaultChecked &&
+      (!wake.checked || $('#ilandsChatEmailEnabled').checked))
+    patch.autonomyWakeEmail = wake.checked;
+  return patch;
 }
 
 function openIlandsEmailSetup(item, mailError) {
-  const nativeLink = item && state.data.agentLinks?.some(link => link.agentId === item.id &&
-    link.authorizationStatus === 'connected' && link.purpose !== 'profile-return' && link.identity?.framework?.toLowerCase() === 'ilands');
+  const nativeLink = hasNativeIlandsLink(item);
   $('#ilandsChatEmailSetup').hidden = !nativeLink;
   $('#ilandsChatEmailConfirmation').hidden = !nativeLink;
   $('#agentInboxLabel').textContent = nativeLink ? 'Ilander’s inbox address' : 'Agent email';
   Object.assign(ilandsEmailDraft, { agentId: nativeLink ? item.id : null, email: '', available: false, generation: ilandsEmailDraft.generation + 1 });
-  if (!nativeLink) return;
+  $('#ilandsSenderEmail').value = '';
+  $('#ilandsConnectSender').disabled = false;
+  showSenderAuthorizationStatus('');
+  if (!nativeLink) {
+    if (item && window.HexiGridAndroidProviderHttp && !state.data.agentLinks?.length) {
+      const generation = ilandsEmailDraft.generation;
+      const snapshot = state.data;
+      void api('/api/agent-links?messages=0').then(({connections}) => {
+        if (generation !== ilandsEmailDraft.generation || state.data !== snapshot || !connections?.length) return;
+        snapshot.agentLinks = connections;
+        if (hasNativeIlandsLink(item)) openIlandsEmailSetup(item, mailError);
+      }).catch(() => {});
+    }
+    return;
+  }
   const generation = ilandsEmailDraft.generation;
   updateIlandsEmailSetup({}, item);
+  $('#ilandsSenderStatus').textContent = 'Checking Gmail availability…';
   api('/api/chat-email').then(result => {
     if (generation === ilandsEmailDraft.generation) {
       updateIlandsEmailSetup(result, item);
-      if (mailError) $('#ilandsSenderStatus').textContent = mailError;
+      if (mailError) showSenderAuthorizationStatus(mailError);
     }
   }).catch(error => {
     if (generation === ilandsEmailDraft.generation) $('#ilandsSenderStatus').textContent = error.message;
@@ -464,7 +728,71 @@ function openIlandsEmailSetup(item, mailError) {
 
 const ilandsMailAction = (action, fields = {}) => api('/api/chat-email', { method: 'POST', body: JSON.stringify({ action, ...fields }) });
 
-window.addEventListener('hexigrid:rendered', () => {
+function showSenderAuthorizationStatus(message) {
+  const status = $('#ilandsSenderAuthorizationStatus');
+  status.textContent = message;
+  status.hidden = !message;
+}
+
+document.querySelector?.('#ilandsSenderEmail')?.addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  $('#ilandsConnectSender').click();
+});
+
+document.querySelector?.('#ilandsConnectSender')?.addEventListener('click', async event => {
+  const button = event.currentTarget;
+  const input = $('#ilandsSenderEmail');
+  if (!input.reportValidity()) return;
+  const { agentId } = ilandsEmailDraft;
+  const generation = ++ilandsEmailDraft.generation;
+  const openInBrowser = window.hexigridDesktop?.openGmailAuthorization;
+  const desktop = typeof openInBrowser === 'function';
+  button.disabled = true;
+  showSenderAuthorizationStatus('Opening Google…');
+  try {
+    const result = await ilandsMailAction('connect-sender', { agentId, email: input.value, desktop });
+    if (generation !== ilandsEmailDraft.generation) return;
+    if (result.phone) {
+      updateIlandsEmailSetup(result, agent(agentId));
+      showSenderAuthorizationStatus('Confirm the inbox and wake list below, then save this profile.');
+      return;
+    }
+    const { authorizationUrl, challenge } = result;
+    const target = new URL(authorizationUrl);
+    if (target.origin !== 'https://accounts.google.com' || target.pathname !== '/o/oauth2/v2/auth' || target.username || target.password) {
+      throw new Error('HexiGrid did not receive a valid Google sign-in link.');
+    }
+    if (!desktop) { location.assign(target.href); return; }
+    await openInBrowser(target.href);
+    if (generation !== ilandsEmailDraft.generation) return;
+    showSenderAuthorizationStatus(ilandsEmailDraft.email ?
+      'Finish in your browser. The current sender stays connected until Google approves the new account.' :
+      'Finish connecting Gmail in your browser.');
+    button.disabled = false;
+    const stillOpen = () => generation === ilandsEmailDraft.generation && !$('#agentModal').classList.contains('hidden');
+    while (stillOpen()) {
+      await new Promise(resolve => setTimeout(resolve, document.hasFocus() ? 1500 : 3000));
+      if (!stillOpen()) return;
+      const result = await api(`/api/chat-email?senderChallenge=${encodeURIComponent(challenge)}`);
+      if (!stillOpen()) return;
+      if (result.status === 'waiting' || result.status === 'connecting') continue;
+      if (result.status !== 'ready') throw new Error(result.error || 'Google sign-in expired. Try again.');
+      const current = await api('/api/chat-email');
+      if (!stillOpen()) return;
+      updateIlandsEmailSetup(current, agent(agentId));
+      input.value = '';
+      showSenderAuthorizationStatus('Gmail connected. Confirm the sender on the agent profile before sending.');
+      return;
+    }
+  } catch (error) {
+    if (generation === ilandsEmailDraft.generation) showSenderAuthorizationStatus(error.message);
+  } finally {
+    if (generation === ilandsEmailDraft.generation) button.disabled = false;
+  }
+});
+
+window.addEventListener?.('hexigrid:rendered', () => {
   const url = new URL(location.href);
   const agentId = url.searchParams.get('chatMailAgent');
   if (!agentId || !state.data?.agents?.some(item => item.id === agentId)) return;
@@ -477,8 +805,9 @@ window.addEventListener('hexigrid:rendered', () => {
   openAgentModal(agentId, { section: 'connection', mailError });
 });
 
-$('#ilandsDisconnectSender').addEventListener('click', async () => {
+document.querySelector?.('#ilandsDisconnectSender')?.addEventListener('click', async () => {
   const generation = ++ilandsEmailDraft.generation;
+  showSenderAuthorizationStatus('');
   try {
     const result = await ilandsMailAction('disconnect');
     if (generation === ilandsEmailDraft.generation) updateIlandsEmailSetup(result, agent(ilandsEmailDraft.agentId));
@@ -487,7 +816,7 @@ $('#ilandsDisconnectSender').addEventListener('click', async () => {
   }
 });
 
-$('#ilandsDisconnectReplies').addEventListener('click', async () => {
+document.querySelector?.('#ilandsDisconnectReplies')?.addEventListener('click', async () => {
   const generation = ++ilandsEmailDraft.generation;
   try {
     const result = await ilandsMailAction('disconnect-replies');
@@ -497,6 +826,25 @@ $('#ilandsDisconnectReplies').addEventListener('click', async () => {
   }
 });
 
+function loadAgentAccess(item) {
+  const select = $('#agentApprovalPolicy');
+  const profiles = state.data.policyCatalog?.approvalProfiles || [];
+  const workspace = profiles.find(profile => profile.id === state.data.settings.approvalPolicy);
+  select.disabled = !workspace;
+  select.innerHTML = `<option value="">Workspace default${workspace ? ` (${escapeHtml(workspace.label)})` : ''}</option>` +
+    profiles.map(profile => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.label)}</option>`).join('');
+  select.value = item?.approvalPolicy || '';
+  // Compare with the value shown on open. A background sync can update the agent while this form stays open.
+  select.dataset.savedPolicy = select.value;
+  select.onchange = () => {
+    const selected = profiles.find(profile => profile.id === select.value) || workspace;
+    $('#agentApprovalHelp').textContent = selected
+      ? `${selected.description} A chat override takes priority.`
+      : 'Workspace access settings are unavailable.';
+  };
+  select.onchange();
+}
+
 function openAgentModal(agentId = null, options = {}) {
   const modal = $('#agentModal');
   if (!modal.contains(document.activeElement)) state.agentProfileOpener = document.activeElement;
@@ -505,6 +853,7 @@ function openAgentModal(agentId = null, options = {}) {
   state.agentProfileOnSaved = options.onSaved ?? null;
   const item = agentId ? agent(agentId) : null;
   openIlandsEmailSetup(item, options.mailError);
+  window.hexigridDotMail?.open(item, options.mailError);
   const selectedPoolAccountId = options.codexPoolAccountId || item?.codexPoolAccountId || '';
   codexPoolAccountsRequest++;
   codexPoolWorkspaceRequest++;
@@ -518,6 +867,7 @@ function openAgentModal(agentId = null, options = {}) {
   $('#agentProfileSaveStatus').textContent = '';
   const paired = Boolean(item && agentRosterLink(item));
   state.editingAgentId = item?.id || null;
+  window.HexiGridCreations?.profile(item?.id);
   state.avatarDraft = item?.avatarImage || "";
   $('#agentModelReasoningEffort').dataset.selectedEffort = '';
   $('#agentAnimatePortrait').checked = Boolean(item?.portraitAvatar);
@@ -530,8 +880,10 @@ function openAgentModal(agentId = null, options = {}) {
   $("#modalTitle").textContent = item ? `Edit ${agentListLabel(item)}` : "Add an agent";
   $("#deleteAgentBtn").classList.toggle("hidden", !item);
   $("#agentId").value = item?.id || "";
+  loadAgentAccess(item);
+  loadAgentAutonomy(item);
   const fields = {
-    agentName: item?.name || "", accountLabel: item?.accountLabel || "", transport: usesPairedAgentModel(item) ? 'ilands-link' : item?.transport === 'browser' ? 'local-opencode' : item?.transport || "local-opencode",
+    agentName: item?.name || "", accountLabel: item?.accountLabel || "", transport: usesPairedAgentModel(item) ? 'agent-link' : item?.transport === 'browser' ? 'local-opencode' : item?.transport || "local-opencode",
     harness: item?.harness || "codex", ilandsAgentId: item?.ilandsAgentId || "", externalEmail: item?.externalEmail || "", runnerHome: item?.runnerHome || "",
     workspacePath: item?.workspacePath || "", agentWorkspaceFiles: Array.isArray(item?.workspaceFiles) ? item.workspaceFiles.join('\n') : "", personality: item?.personality || "", agentSpecialties: Array.isArray(item?.specialties) ? item.specialties.join('\n') : "", instructions: item?.instructions || "", rules: item?.rules || ""
   };
@@ -548,7 +900,7 @@ function openAgentModal(agentId = null, options = {}) {
   learningControl.dataset.localProfile = String(initiallyLocal);
   learningControl.dataset.localChoice = String(savedLearningPreference);
   $("#transport").disabled = paired;
-  $("#transport").title = paired ? 'This profile uses its existing paired Link. Manage pairing in Connections → Agent connections.' : '';
+  $("#transport").title = paired ? 'Manage pairing in Connections → External agents → Paired agents.' : '';
   updateAgentConnectionSummary({ draftModel: options.model });
   for (const id of ['agentInstructionsDisclosure', 'agentAppearanceDisclosure', 'agentConnectionDisclosure', 'agentToolsDisclosure']) $('#' + id).open = false;
   if (options.section === 'instructions') $('#agentInstructionsDisclosure').open = true;
@@ -568,7 +920,10 @@ function openAgentModal(agentId = null, options = {}) {
   modal.classList.remove("hidden");
   window.HexiGridInertScopes?.set('agent-profile', true, [modal, $('#hexigridModal'), $('#offlineState')]);
   document.body.classList.add("overlay-open");
-  if (options.section === 'calling') {
+  if (options.section === 'autonomy') {
+    $('#agentAutonomy').focus();
+    $('#agentAutonomy').scrollIntoView({block:'center'});
+  } else if (options.section === 'calling') {
     const summary = $('#agentCallingDisclosure summary');
     summary.focus();
     summary.scrollIntoView({ block: 'start' });
@@ -578,8 +933,10 @@ function openAgentModal(agentId = null, options = {}) {
     summary.focus();
     summary.scrollIntoView({ block: 'start' });
   } else if (item && options.section === 'model') {
-    $('#agentModel').focus({ preventScroll: true });
-    $('#agentModel').scrollIntoView({ block: 'center' });
+    const target = !$('#agentModel').disabled ? $('#agentModel') :
+      $('#agentContinueHere').hidden ? $('#agentProviderModelNote') : $('#agentContinueHere');
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'center' });
   } else if (item && options.section === 'specialties') {
     $('#agentSpecialties').focus({ preventScroll: true });
     $('#agentSpecialties').scrollIntoView({ block: 'center' });
@@ -602,6 +959,7 @@ document.addEventListener('change', (event) => {
   }
   if (event.target.id === 'agentModel') {
     updateAgentModelConnection();
+    renderAgentFallbackModel();
     updateAgentModelReasoning(state.editingAgentId ? agent(state.editingAgentId) : null, { preserveCurrent: true });
     syncCodexPoolField();
     return;
@@ -788,13 +1146,13 @@ async function resizeProfileImage(file, { forFraming = false } = {}) {
 
 async function saveAgent(event) {
   event.preventDefault();
-  if (state.savingAgentProfile || state.savingAgentPermissions) return;
+  if (state.savingAgentProfile || state.savingAgentPermissions || $('#agentProfileSave').disabled) return;
   const feedback = $('#agentProfileSaveStatus');
   feedback.textContent = '';
   const existingAgent = state.editingAgentId ? agent(state.editingAgentId) : null;
   const source = $('#transport').value;
   const transport = existingAgent?.transport === 'browser' && source === 'local-opencode' ? 'browser'
-    : existingAgent?.transport === 'agent-link' && source === 'ilands-link' ? 'agent-link' : source;
+    : source;
   const specialties = $('#agentSpecialties').value.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
   if (specialties.length > 8 || specialties.some(value => value.length > 80)) {
     feedback.textContent = specialties.length > 8 ? 'Add up to eight specialties.' : 'Keep each specialty within 80 characters.';
@@ -823,8 +1181,15 @@ async function saveAgent(event) {
     avatarImage: state.avatarDraft,
     appearanceDescription: $('#agentAppearanceDescription').value
   };
+  const access = $('#agentApprovalPolicy');
+  if (!access.disabled && access.value !== access.dataset.savedPolicy) {
+    payload.approvalPolicy = access.value;
+    payload.expectedApprovalPolicy = access.dataset.savedPolicy;
+  }
   if (transport !== existingAgent?.transport) payload.transport = transport;
   const mailEnabled = $('#ilandsChatEmailEnabled').checked;
+  try { window.hexigridDotMail?.save(existingAgent, payload); }
+  catch (error) { feedback.textContent = error.message; $('#agentConnectionDisclosure').open = true; return; }
   if (existingAgent && ilandsEmailDraft.agentId === existingAgent.id && !$('#ilandsChatEmailEnabled').disabled &&
       (mailEnabled !== Boolean(existingAgent.ilandsChatEmail) ||
         (mailEnabled && (ilandsEmailDraft.email !== existingAgent.ilandsChatEmailSender || payload.externalEmail !== existingAgent.externalEmail)))) {
@@ -838,6 +1203,7 @@ async function saveAgent(event) {
   if (!$('#agentWorkspaceFiles').disabled && (!existingAgent || JSON.stringify(workspaceFiles) !== JSON.stringify(existingAgent.workspaceFiles || []))) payload.workspaceFiles = workspaceFiles;
   const shareWorkspace = $('#agentShareWorkspaceWithModelProvider').checked;
   if (!$('#agentShareWorkspaceWithModelProvider').disabled && (!existingAgent || shareWorkspace !== (existingAgent.shareWorkspaceWithModelProvider === true))) payload.shareWorkspaceWithModelProvider = shareWorkspace;
+  Object.assign(payload, agentAutonomyPatch(existingAgent));
   Object.assign(payload, agentLearningPatch($("#transport").value, $("#agentLearnFromConversations").checked));
   const projectReadFolder = $('#agentProjectReadFolder').value.trim();
   if (!$('#agentProjectReadFolder').disabled && projectReadFolder !== (existingAgent?.projectReadFolder || '')) payload.projectReadFolder = projectReadFolder;
@@ -850,6 +1216,8 @@ async function saveAgent(event) {
   }
   if (!$('#agentModel').disabled) {
     if (!existingAgent || selectedModel !== existingAgent.model) payload.model = selectedModel;
+    const backup = $('#agentFallbackModel');
+    if (!backup.disabled && backup.value !== (existingAgent?.fallbackModel || '')) payload.fallbackModel = backup.value;
     const effort = $('#agentModelReasoningEffort').value;
     if (!$('#agentModelReasoningField').hidden &&
         (!existingAgent || selectedModel !== existingAgent.model || effort !== (existingAgent.modelReasoningEffort || ''))) {
@@ -867,6 +1235,7 @@ async function saveAgent(event) {
       ? await api(`/api/agents/${state.editingAgentId}`, { method: "PATCH", body: JSON.stringify(payload) })
       : await api("/api/agents", { method: "POST", body: JSON.stringify(payload) });
     let savedAgent = response.agent;
+    if (Object.hasOwn(payload, 'approvalPolicy')) access.dataset.savedPolicy = savedAgent.approvalPolicy || '';
     const updateViews = (profile) => {
       const index = state.data.agents.findIndex((item) => item.id === profile.id);
       if (index >= 0) state.data.agents[index] = profile;

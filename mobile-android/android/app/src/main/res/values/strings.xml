@@ -4,6 +4,4 @@
     <string name="title_activity_main">HexiGrid</string>
     <string name="package_name">app.hexigrid.mobile</string>
     <string name="custom_url_scheme">app.hexigrid.mobile</string>
-    <string name="phone_ai_bridge_name">HexiGrid app conversation bridge</string>
-    <string name="phone_ai_bridge_description">When a HexiGrid phone-app action is active, this service can see the visible Meta AI or iLands screen. It only acts on the selected app during that action and ignores both apps when idle.</string>
 </resources>

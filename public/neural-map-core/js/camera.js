@@ -13,8 +13,6 @@ class Camera {
     this._tRadius = this.defaultRadius;
 
     this.drag    = false;
-    this.didDrag = false;
-    this._lm     = {x:0, y:0};
     this.lastDx  = 0;
     this.lastDy  = 0;
 
@@ -33,67 +31,73 @@ class Camera {
     this.viewportScale = Math.max(0.68, Math.min(2.35, Math.min(w, h) / 405));
   }
 
-  bindCanvas(canvas) {
-    canvas.addEventListener('mousedown', e => {
-      this.drag = true; this.didDrag = false;
-      this._lm = {x: e.clientX, y: e.clientY};
-      this.lastDx = 0; this.lastDy = 0;
+  bindCanvas(canvas, onTap) {
+    const pointers = new Map();
+    const distance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    const withinTap = (a, b) => distance(a, b) <= (a.pointerType === 'touch' ? 8 : 3);
+    const zoom = radius => { this._tRadius = Math.max(4, Math.min(80, radius)); };
+    let moved = false;
+
+    canvas.addEventListener('pointerdown', e => {
+      canvas.setPointerCapture?.(e.pointerId);
+      pointers.set(e.pointerId, e);
+      this.drag = true;
+      moved = pointers.size > 1;
+      this.lastDx = this.lastDy = 0;
     });
-    window.addEventListener('mouseup', () => {
-      if (this.drag && this._onDragEnd) {
-        this._onDragEnd(this.lastDx, this.lastDy);
+    canvas.addEventListener('pointermove', e => {
+      const previous = pointers.get(e.pointerId);
+      if (!previous || (!moved && withinTap(e, previous))) return;
+      moved = true;
+      pointers.set(e.pointerId, e);
+      if (pointers.size === 2) {
+        const [a, b] = pointers.values();
+        const other = a === e ? b : a;
+        const before = distance(previous, other), after = distance(e, other);
+        if (before && after) zoom(this._tRadius * before / after);
+        return;
       }
-      this.drag = false;
-    });
-    window.addEventListener('mousemove', e => {
-      if (!this.drag) return;
-      const dx = e.clientX - this._lm.x;
-      const dy = e.clientY - this._lm.y;
-      if (Math.abs(dx) + Math.abs(dy) > 2) this.didDrag = true;
+      if (pointers.size > 2) return;
+      const dx = e.clientX - previous.clientX;
+      const dy = e.clientY - previous.clientY;
       this.lastDx = dx; this.lastDy = dy;
       this._tTheta -= dx * 0.007;
       this._tPhi = Math.max(0.08, Math.min(Math.PI - 0.08, this._tPhi + dy * 0.006));
-      this._lm = {x: e.clientX, y: e.clientY};
       if (this._onDragMove) this._onDragMove(dx, dy);
     });
+    const finish = e => {
+      const previous = pointers.get(e.pointerId);
+      if (!pointers.delete(e.pointerId)) return;
+      this.drag = pointers.size > 0;
+      if (this.drag || e.type !== 'pointerup') return;
+      if (!moved && e.button === 0 && withinTap(e, previous)) onTap?.(e);
+      if (this.lastDx || this.lastDy) this._onDragEnd?.(this.lastDx, this.lastDy);
+    };
+    canvas.addEventListener('pointerup', finish);
+    canvas.addEventListener('pointercancel', finish);
+    canvas.addEventListener('lostpointercapture', finish);
     canvas.addEventListener('wheel', e => {
       e.preventDefault();
-      this._tRadius = Math.max(4, Math.min(80, this._tRadius + e.deltaY * 0.04));
-    }, {passive: false});
-
-    // Touch support
-    let lastTouches = null;
-    canvas.addEventListener('touchstart', e => {
-      e.preventDefault();
-      if (e.touches.length === 1) {
-        this.drag = true; this.didDrag = false;
-        this._lm = {x: e.touches[0].clientX, y: e.touches[0].clientY};
-        this.lastDx = 0; this.lastDy = 0;
-      }
-      lastTouches = e.touches;
-    }, {passive: false});
-    canvas.addEventListener('touchend', e => {
-      e.preventDefault();
-      if (this.drag && this._onDragEnd) this._onDragEnd(this.lastDx, this.lastDy);
-      this.drag = false;
-    }, {passive: false});
-    canvas.addEventListener('touchmove', e => {
-      e.preventDefault();
-      if (e.touches.length === 1 && this.drag) {
-        const dx = e.touches[0].clientX - this._lm.x;
-        const dy = e.touches[0].clientY - this._lm.y;
-        if (Math.abs(dx) + Math.abs(dy) > 2) this.didDrag = true;
-        this.lastDx = dx; this.lastDy = dy;
-        this._tTheta -= dx * 0.007;
-        this._tPhi = Math.max(0.08, Math.min(Math.PI - 0.08, this._tPhi + dy * 0.006));
-        this._lm = {x: e.touches[0].clientX, y: e.touches[0].clientY};
-        if (this._onDragMove) this._onDragMove(dx, dy);
-      }
+      zoom(this._tRadius + e.deltaY * 0.04);
     }, {passive: false});
   }
 
+  aimAt(angle) {
+    // Keep the shortest arc even after several turns of manual orbit.
+    const delta = angle - this.theta;
+    this._tTheta = this.theta + Math.atan2(Math.sin(delta), Math.cos(delta));
+  }
+
+  focusNode({x, y, z}) {
+    const horizontal = Math.hypot(x, z);
+    const distance = Math.hypot(horizontal, y);
+    this.aimAt(horizontal ? Math.atan2(x, z) : this.theta);
+    this._tPhi = distance ? Math.atan2(horizontal, y) : this.phi;
+    this._tRadius = Math.max(16, distance * 2.4);
+  }
+
   resetView() {
-    this._tTheta  = 0.5;
+    this.aimAt(0.5);
     this._tPhi    = 1.35;
     this.defaultRadius = Math.max(24, Math.min(34, 24 + (560 - this.H) * 0.0625));
     this._tRadius = this.defaultRadius;
@@ -110,9 +114,8 @@ class Camera {
     const sp = Math.sin(this.phi),   cp = Math.cos(this.phi);
     const pos = [this.radius*sp*st, this.radius*cp, this.radius*sp*ct];
     const fx = -sp*st, fy = -cp, fz = -sp*ct;
-    let rx = fz, rz = -fx;
-    const rl = Math.sqrt(rx*rx + rz*rz) || 1;
-    rx /= rl; rz /= rl;
+    // This horizontal basis stays defined even at either pole.
+    const rx = -ct, rz = st;
     const ux = -rz*fy, uy = rz*fx - rx*fz, uz = rx*fy;
     return {pos, fx, fy, fz, rx, rz, ux, uy, uz};
   }

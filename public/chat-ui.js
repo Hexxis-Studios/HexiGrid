@@ -1,7 +1,9 @@
 /* One-to-one and multi-agent local room conversations. */
 const roomComposerDrafts = new Map();
+const roomComposerFiles = new Map();
 const roomComposerProjects = new Map();
 const roomComposerRecoveryHints = new Map();
+const pendingRoomResponders = new Map();
 const unsavedLocalReplies = new Map();
 let roomComposerId = null;
 let unreadRoomId = null;
@@ -128,15 +130,38 @@ if (typeof document !== 'undefined') {
 function isLinkedRoomAgent(agentOrId) {
   const participant = typeof agentOrId === 'string' ? agent(agentOrId) : agentOrId;
   return Boolean(participant && (['agent-link', 'ilands-link'].includes(participant.transport)
-    || (state.data?.agentLinks || []).some(link => link.agentId === participant.id && (link.authorizationStatus || link.status) === 'connected' && (link.capabilities || []).includes('messages'))));
+    || (state.data?.agentLinks || []).some(link => link.agentId === participant.id && link.purpose !== 'profile-return' && (link.authorizationStatus || link.status) === 'connected' && (link.capabilities || []).includes('messages'))));
 }
-function messageAgent(message) {
+function deviceReplyHint(participants) {
+  if (!state.data.bridge?.standaloneBrowser) return '';
+  for (const person of participants) {
+    if (!person || isLinkedRoomAgent(person) || !['browser', 'local-opencode'].includes(person.transport)) continue;
+    const model = String(person.model || '');
+    if (model.startsWith('harness:')) return `${person.name} uses a computer app. For replies while the computer sleeps, connect a model here under Connections and choose it in Agents → Edit profile.`;
+    const provider = model.startsWith('provider:') && savedAgentProvider(model);
+    if (!model || (model.startsWith('provider:') && (!provider || provider.enabled === false ||
+        !providerCanAnswer(provider) || !provider.modelIds?.some(id => model === `provider:${provider.id}:${id}`)))) {
+      return `${person.name} needs a model on this device. Open Connections to connect one, then choose it in Agents → Edit profile. Your chat stays here.`;
+    }
+  }
+  return '';
+}
+function chatAgentNameCounts(profiles) {
+  const counts = new Map();
+  for (const profile of profiles) {
+    const key = profile.name.trim().toLowerCase();
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return counts;
+}
+
+function messageAgent(message, nameCounts) {
   if (message?.role === 'user') return null;
   if (message?.agentId) return agent(message.agentId) || null;
   const author = String(message?.author || '').trim().toLocaleLowerCase();
   if (!author) return null;
   const profiles = state.data?.agents || [];
-  const exact = profiles.filter((item) => [item.name, agentListLabel(item)]
+  const exact = profiles.filter((item) => [item.name, agentListLabel(item, nameCounts)]
     .some((label) => String(label || '').trim().toLocaleLowerCase() === author));
   if (exact.length === 1) return exact[0];
   if (exact.length > 1 || author.includes(' ')) return null;
@@ -146,6 +171,27 @@ function messageAgent(message) {
 
 function isChatReplyFailure(message) {
   return message.role === 'system' && message.delivery === 'failed';
+}
+
+const roomDateTime = new Intl.DateTimeFormat(undefined, {
+  year:'numeric', month:'short', day:'numeric', hour:'numeric', minute:'2-digit', second:'2-digit'
+});
+function chatTimestamp(value) {
+  const stamp = new Date(value || '');
+  return Number.isFinite(stamp.getTime()) ? roomDateTime.format(stamp) : '';
+}
+
+function replyEmoji(phase, turn, text = '') {
+  if (phase === 'queued') {
+    if (turn?.dotWakeStatus === 'unconfirmed') return '⚠️';
+    if (turn?.dotWakeStatus === 'sending') return '📨';
+    return turn?.dotWakeStatus === 'sent' ? '🔔' : '📬';
+  }
+  if (/\b(image|photo|draw|paint|artwork|illustration)\b/i.test(text)) return '🎨';
+  if (/\b(music|song|audio|voice)\b/i.test(text)) return '🎵';
+  if (/\b(code|debug|script|build|programming)\b/i.test(text)) return '💻';
+  if (/\b(why|how|think|analyze|explain)\b/i.test(text)) return '🤔';
+  return phase === 'offered' ? '👀' : '💭';
 }
 
 function linkedChatTurnPhase(turn, at = Date.now()) {
@@ -158,6 +204,25 @@ function linkedChatTurnPhase(turn, at = Date.now()) {
 function pendingLinkedChatTurn(turn, at) {
   const phase = linkedChatTurnPhase(turn, at);
   return ['queued', 'offered', 'acknowledged'].includes(phase);
+}
+
+function roomMessageSummary(messages, now = Date.now()) {
+  const roomMessages = [];
+  const savedConversationMessages = [];
+  const pendingLinks = new Map();
+  const pendingApprovals = new Set();
+  for (const message of messages) {
+    if (message.linkedTurn && pendingLinkedChatTurn(message.linkedTurn, now)) {
+      pendingLinks.set(message.agentId, linkedChatTurnPhase(message.linkedTurn, now));
+    }
+    if (message.chatApproval?.status === 'pending' && Date.parse(message.chatApproval.expiresAt) > now) {
+      pendingApprovals.add(message.agentId);
+    }
+    if (message.delivery === 'completed-link') continue;
+    roomMessages.push(message);
+    if ((message.role === 'user' || message.role === 'agent') && message.id) savedConversationMessages.push(message);
+  }
+  return { roomMessages, savedConversationMessages, pendingLinks, pendingApprovals };
 }
 
 function chatReplyFailureLabel(message, participant) {
@@ -178,9 +243,35 @@ function closeAgentMessageActions() {
   });
 }
 
+function agentMessageMenuMarkup(article, trigger) {
+  const speakerName = trigger.dataset.speakerName;
+  return `<div class="agent-message-actions" data-agent-message-actions hidden role="dialog" aria-label="Actions for ${escapeHtml(speakerName)}"><strong>${escapeHtml(speakerName)}</strong><fieldset><legend>Keep call transcript in</legend><label><input type="radio" name="call-transcript-${escapeHtml(article.dataset.messageId || trigger.dataset.agentId)}" value="this-chat" checked> This chat</label><label><input type="radio" name="call-transcript-${escapeHtml(article.dataset.messageId || trigger.dataset.agentId)}" value="new-chat"> A new call chat</label></fieldset><div class="agent-message-actions__buttons"><button type="button" class="primary-button" data-action="call-agent-from-message" data-agent-id="${escapeHtml(trigger.dataset.agentId)}" data-room-id="${escapeHtml(trigger.dataset.roomId)}">Call</button><button type="button" class="secondary-button" data-action="message-agent-individually" data-agent-id="${escapeHtml(trigger.dataset.agentId)}">Message</button><button type="button" class="ghost-button" data-action="profile-agent-from-message" data-agent-id="${escapeHtml(trigger.dataset.agentId)}">Profile</button><button type="button" class="ghost-button" data-action="profile-agent-from-message" data-agent-section="permissions" data-agent-id="${escapeHtml(trigger.dataset.agentId)}">Permissions</button><button type="button" class="ghost-button" data-action="profile-agent-from-message" data-agent-section="autonomy" data-agent-id="${escapeHtml(trigger.dataset.agentId)}">Autonomy</button><button type="button" class="ghost-button" data-action="profile-agent-from-message" data-agent-section="calling" data-agent-id="${escapeHtml(trigger.dataset.agentId)}">Voice</button></div></div>`;
+}
+
+function createAgentMessageMenu(article, trigger) {
+  const template = document.createElement('template');
+  template.innerHTML = agentMessageMenuMarkup(article, trigger);
+  const panel = template.content.firstElementChild;
+  if (window.openHexiGridReplyReport) {
+    const report = document.createElement('button');
+    report.type = 'button';
+    report.className = 'ghost-button';
+    report.textContent = 'Report reply';
+    report.addEventListener('click', () => {
+      closeAgentMessageActions();
+      window.openHexiGridReplyReport().catch(() => notify('Could not open the report form. Try again from Settings.'));
+    });
+    panel.append(report);
+  }
+  article.append(panel);
+  return panel;
+}
+
 function toggleAgentMessageActions(trigger) {
   const article = trigger?.closest('.message');
-  const menu = article?.querySelector('[data-agent-message-actions]');
+  if (!article) return;
+  if (trigger.getAttribute('aria-expanded') === 'true') return closeAgentMessageActions();
+  const menu = article.querySelector('[data-agent-message-actions]') || createAgentMessageMenu(article, trigger);
   if (!menu) return;
   const open = menu.hidden;
   closeAgentMessageActions();
@@ -208,8 +299,20 @@ async function openDirectChatWithAgent(agentId) {
   const target = (state.data?.agents || []).find((item) => item.id === agentId);
   if (!target) throw new Error('This agent profile is no longer available.');
   closeAgentMessageActions();
-  const direct = (state.data.rooms || [])
-    .filter((room) => !room.archived && !room.callId && Array.isArray(room.agentIds) && room.agentIds.length === 1 && room.agentIds[0] === agentId)
+  const workspace = state.data;
+  const dotHttps = workspace.agentLinks?.find(link => link.agentId === agentId && link.dotRelay && link.authorizationStatus === 'connected');
+  // A new Dot can appear in the roster just before its paired chat arrives.
+  // Read the saved rooms before deciding to create a second destination.
+  if (dotHttps) {
+    const latest = await api('/api/rooms');
+    if (state.data !== workspace || !Array.isArray(latest.rooms) ||
+        !workspace.agentLinks.some(link => link.id === dotHttps.id && link.agentId === agentId && link.authorizationStatus === 'connected')) {
+      throw new Error('The Dot connection changed. Refresh the Dot and open its chat again.');
+    }
+    workspace.rooms = latest.rooms;
+  }
+  const direct = (workspace.rooms || [])
+    .filter((room) => !room.archived && !room.callId && (!dotHttps || !room.memoryProjectId) && Array.isArray(room.agentIds) && room.agentIds.length === 1 && room.agentIds[0] === agentId)
     .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0];
   let room = direct;
   if (!room) {
@@ -255,6 +358,8 @@ document.addEventListener('click', (event) => {
     }
     return;
   }
+  const modeButton = event.target.closest('#messageList [data-request-mode]');
+  if (modeButton) return void window.HexiGridChatWork.accept(modeButton);
   const button = event.target.closest('#messageList [data-chat-approval-decision]');
   if (button) void handleChatApproval(button);
 });
@@ -279,12 +384,14 @@ function renderChatApproval(request) {
   const button = (decision, label, disabled = false) => `<button type="button" class="ghost-button" data-chat-approval-decision="${decision}" data-chat-approval-id="${escapeHtml(request.id)}"${disabled ? ' disabled' : ''}>${label}</button>`;
   const expired = request.status === 'pending' && Date.parse(request.expiresAt) <= Date.now();
   const status = expired ? 'Expired' : request.decisionRequested ? 'Decision queued for the host' :
-    ({ 'allowed-once': 'Approved once', 'allowed-in-chat': 'Allowed in this chat',
+    ({ 'allowed-once': 'Approved once', 'allowed-in-chat': 'Allowed in this chat', 'allowed-for-task': 'Allowed for this task',
+      cancelled: 'Cancelled', interrupted: 'Interrupted', expired: 'Expired',
       completed: 'Used once', failed: 'Operation failed', denied: 'Declined', revoked: 'Revoked', 'review-on-host': 'Review on the host' })[request.status];
   const pending = request.status === 'pending' && !expired && !request.decisionRequested;
   const canReviewRemotely = state.data?.settings?.sync?.workspaceAgentProfilesEnabled === true;
   const operation = ({ list: 'List folder', read: 'Read file', write: 'Write file', replace: 'Replace text' })[request.operation];
-  const duration = isTool ? 'Allow in this chat covers this action with the same arguments.' : isEdit
+  const duration = request.taskId ? 'This request is for a background task. Approval applies only to that task.' :
+    isTool ? 'Allow in this chat covers this action with the same arguments.' : isEdit
     ? 'Allow in this chat lets this agent read and edit eligible files in this folder.'
     : 'Allow in this chat lets this agent read eligible files in this folder.';
   let preview = '';
@@ -306,8 +413,8 @@ function renderChatApproval(request) {
       button('once', 'Approve once', isEdit && !details) + button('deny', 'Decline') : ''}
     ${pending && request.remote && !canReviewRemotely ? '<p>Enable workspace sync to review on this device.</p>' : ''}
     ${pending && !request.remote ? (isTool ? button('review', 'Review arguments') : button('choose', 'Choose folder') + (isEdit ? button('review', 'Review edit') : '')) +
-      button('once', 'Approve once', !ready) + button('chat', 'Allow in this chat', !ready) + button('deny', 'Decline') : ''}
-    ${!request.remote && ['allowed-once', 'allowed-in-chat'].includes(request.status) ? button('revoke', 'Revoke access') : ''}</div>`;
+      button('once', 'Allow once', !ready) + (request.taskId ? button('task', 'Allow for this task', !ready) : button('chat', 'Always allow in this chat', !ready)) + button('deny', 'Decline once') : ''}
+    ${!request.remote && (request.taskId ? request.status === 'allowed-for-task' : ['allowed-once', 'allowed-in-chat'].includes(request.status)) ? button('revoke', 'Revoke access') : ''}</div>`;
 }
 
 async function handleChatApproval(button) {
@@ -400,9 +507,26 @@ function remoteRoomReply(room) {
   return progress;
 }
 
-function chatOwnerAvatar(className, buttonClass) {
+// Keep portraits out of both the HTML parser and the message diff. A reused
+// message may still need a new photo following a profile sync.
+const chatPortraitSources = new WeakMap();
+function updateChatPortraits(images, profiles, owner) {
+  for (const image of images) {
+    const id = image.getAttribute('data-avatar-agent');
+    const source = (id ? profiles.get(id) : owner)?.avatarImage;
+    if (!source || chatPortraitSources.get(image) === source) continue;
+    chatPortraitSources.set(image, source);
+    if (image.hidden) {
+      image.hidden = false;
+      image.parentElement.classList.add('has-photo');
+    }
+    image.setAttribute('src', source);
+  }
+}
+
+function chatOwnerAvatar(className, buttonClass, attachPhoto = true) {
   const owner = state.data?.settings?.owner;
-  const avatar = avatarMarkup({ name: owner?.displayName || 'Owner', avatarImage: owner?.avatarImage }, `${className} owner-portrait`);
+  const avatar = avatarMarkup({ name: owner?.displayName || 'Owner', avatarImage: owner?.avatarImage }, `${className} owner-portrait`, attachPhoto);
   return `<button type="button" class="${buttonClass}" data-action="edit-owner" aria-haspopup="dialog" aria-label="Edit your profile" title="Edit your profile">${avatar}</button>`;
 }
 function startRoomEvents() {
@@ -448,9 +572,10 @@ function startRoomEvents() {
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && agentProfilesPending) void refreshAgentProfiles();
       if (!document.hidden && roomAssignmentsPending) void refreshRoomAssignments();
+      if (!document.hidden && roomRefreshPending) void applyRoomEvents();
     });
   }
-  window.addEventListener('pagehide', () => { roomEventStream?.close(); roomEventStream = null; clearTimeout(agentProfilesRetryTimer); agentProfilesRetryTimer = 0; clearTimeout(roomAssignmentsRetryTimer); roomAssignmentsRetryTimer = 0; }, {once:true});
+  window.addEventListener('pagehide', () => { roomEventStream?.close(); roomEventStream = null; clearTimeout(agentProfilesRetryTimer); agentProfilesRetryTimer = 0; clearTimeout(roomAssignmentsRetryTimer); roomAssignmentsRetryTimer = 0; clearTimeout(roomRefreshRetryTimer); roomRefreshRetryTimer = 0; }, {once:true});
 }
 let agentProfilesRefreshing = false;
 let agentProfilesPending = false;
@@ -468,18 +593,27 @@ async function refreshAgentProfiles() {
       agentProfilesPending = false;
       const snapshot = state.data;
       const settings = snapshot.settings;
-      const roster = await api('/api/agents?includeLinks=1');
+      // A signed reply can add a creation after bootstrap. Its message and
+      // index arrive independently, so render against the latest of both.
+      const includeMedia = Array.isArray(snapshot.media);
+      const roster = await api('/api/agents?includeLinks=1' + (includeMedia ? '&includeMedia=1' : ''));
       if (!state.data) return;
       if (agentProfilesPending || state.data !== snapshot || snapshot.settings !== settings) { agentProfilesPending = true; continue; }
       if (!Array.isArray(roster.agents) || !Array.isArray(roster.agentLinks)) { agentProfilesPending = true; return; }
       snapshot.agents = roster.agents;
       snapshot.agentLinks = roster.agentLinks;
+      const mediaChanged = includeMedia && Array.isArray(roster.media) &&
+        JSON.stringify(roster.media) !== JSON.stringify(snapshot.media);
+      if (mediaChanged) snapshot.media = roster.media;
       const guideChanged = roster.workspaceContext && roster.workspaceContext.communicationGuide?.updatedAt !== settings?.communicationGuide?.updatedAt;
       const preserveCommunication = !guideChanged || typeof updateCommunicationSaveState !== 'function' || updateCommunicationSaveState();
       if (roster.owner && typeof roster.owner === 'object' && settings) settings.owner = roster.owner;
       if (roster.workspaceContext && settings) Object.assign(settings, roster.workspaceContext);
       agentProfilesRetryDelay = 5000;
       renderAll({ preserveCommunication });
+      if (mediaChanged && state.activeView === 'media' && document.querySelector('#linkedAgentMediaLibrary')?.open) {
+        renderLinkedAgentMedia();
+      }
       if (guideChanged && preserveCommunication && typeof updateCommunicationSaveState === 'function') updateCommunicationSaveState();
     } while (agentProfilesPending);
   } catch { agentProfilesPending = true; }
@@ -510,6 +644,13 @@ async function refreshRoomAssignments() {
       if (state.data !== snapshot) { roomAssignmentsPending = true; continue; }
       if (!Array.isArray(latest.tasks)) { roomAssignmentsPending = true; return; }
       state.data.tasks = latest.tasks;
+      if (Array.isArray(latest.runs)) {
+        // /api/tasks returns the latest 200 runs. Preserve older history from
+        // the full workspace snapshot while replacing in-flight results.
+        const recent = new Set(latest.runs.map(run => run.id));
+        const older = (snapshot.taskRuns || []).filter(run => !recent.has(run.id) && run.status !== 'running');
+        snapshot.taskRuns = [...latest.runs, ...older].slice(0, 10000);
+      }
       roomAssignmentsRetryDelay = 5000;
       renderRooms();
       window.dispatchEvent(new CustomEvent('hexigrid:tasks-synced'));
@@ -533,8 +674,12 @@ function localModelStatusName(model) {
     .slice(0, 80);
   return name || 'local model';
 }
+let roomRefreshRetryTimer = 0;
+let roomRefreshRetryDelay = 5000;
 async function applyRoomEvents() {
-  if (roomRefreshRunning || state.chatTurn || !state.data || !roomRefreshPending) return;
+  if (roomRefreshRunning || state.chatTurn || pendingRoomResponders.size || !state.data || !roomRefreshPending) return;
+  if (roomRefreshRetryTimer) clearTimeout(roomRefreshRetryTimer);
+  roomRefreshRetryTimer = 0;
   roomRefreshRunning = true;
   let roomsSynced = false;
   try {
@@ -544,7 +689,7 @@ async function applyRoomEvents() {
       const expected = workspace === roomSnapshotToCheck ? workspace.roomSnapshot : null;
       roomSnapshotToCheck = null;
       const latest = await api('/api/rooms', expected ? { headers:{ 'x-hexigrid-room-snapshot':expected } } : undefined);
-      if (state.chatTurn) { roomRefreshPending = true; break; }
+      if (state.chatTurn || pendingRoomResponders.size) { roomRefreshPending = true; break; }
       if (state.data !== workspace) { roomRefreshPending = Boolean(state.data); continue; }
       if (expected && latest.unchanged === true) continue;
       if (!Array.isArray(latest.rooms)) throw new Error('Room refresh did not return the saved rooms.');
@@ -552,7 +697,19 @@ async function applyRoomEvents() {
       renderRooms();
       roomsSynced = true;
     } while (roomRefreshPending && !state.chatTurn);
-  } catch { roomRefreshPending = true; /* Manual refresh and stream reconnect remain available. */ }
+    roomRefreshRetryDelay = 5000;
+  } catch {
+    // A transient room read can fail while the event stream stays connected.
+    // Keep the invalidation until a successful read, even on a quiet channel.
+    roomRefreshPending = true;
+    if (roomEventStream && !document.hidden && !state.chatTurn) {
+      roomRefreshRetryTimer = setTimeout(() => {
+        roomRefreshRetryTimer = 0;
+        if (!document.hidden) void applyRoomEvents();
+      }, roomRefreshRetryDelay);
+      roomRefreshRetryDelay = Math.min(roomRefreshRetryDelay * 2, 60000);
+    }
+  }
   finally {
     roomRefreshRunning = false;
     if (roomsSynced) window.dispatchEvent(new CustomEvent('hexigrid:rooms-synced'));
@@ -562,17 +719,76 @@ function isCallTranscriptRoom(room) {
   return Boolean(room.callId) || /call transcript/i.test(`${room.name || ''} ${room.description || ''}`);
 }
 
-function renderRoomList() {
+function callRoomDisplayName(room) {
+  if (!room.name?.startsWith('Call · ') || !isCallTranscriptRoom(room)) return room.name;
+  const when = chatTimestamp(room.createdAt);
+  if (!when) return room.name;
+  // Older paired calls stored just a date. Direct calls stored only the agent.
+  const base = room.name.replace(/ · \d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}:\d{2} UTC)?$/, '');
+  return `${base} · ${when}`;
+}
+
+function findRoomMatches(rooms, query) {
+  if (!query) return rooms.map(item => ({ item }));
+  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
+  const byName = [];
+  const byMessage = [];
+  for (const item of rooms) {
+    const names = (Array.isArray(item.agentIds) ? item.agentIds : []).map(id => agent(id)?.name);
+    if (pattern.test([item.name, item.description, ...names].join(' ').replace(/\s+/g, ' '))) {
+      byName.push({ item });
+      continue;
+    }
+    // One destination per chat, even when the latest hit is outside the visible page.
+    const messages = item.messages || [];
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (!message.id || !['user', 'agent'].includes(message.role) || message.delivery === 'completed-link') continue;
+      const content = String(message.content || '');
+      const text = query.includes(' ') ? content.replace(/\s+/g, ' ') : content;
+      const index = text.search(pattern);
+      if (index < 0) continue;
+      const start = Math.max(0, index - 12);
+      const excerpt = (start ? '…' : '') + text.slice(start, start + 160).replace(/\s+/g, ' ');
+      byMessage.push({ item, hit: message, excerpt });
+      break;
+    }
+  }
+  return byName.concat(byMessage);
+}
+
+// The list displays at most 160 Unicode characters. A long paste should not
+// require normalizing and splitting the entire last message on every refresh.
+function roomListPreview(content, author, fallback) {
+  const source = String(content || '');
+  let text = '';
+  if (source.length <= 322) text = source.replace(/\s+/g, ' ').trim();
+  else {
+    for (const [word] of source.matchAll(/\S{1,322}/gu)) {
+      if (text) text += ' ';
+      text += word;
+      if (text.length >= 322) break;
+    }
+  }
+  const preview = text ? `${author}: ${text}` : fallback;
+  const characters = Array.from(String(preview).slice(0, 322));
+  return characters.length > 160 ? characters.slice(0, 157).join('') + '…' : preview;
+}
+
+function renderRoomList(nameCounts = chatAgentNameCounts(state.data.agents), profiles = new Map(state.data.agents.map(item => [item.id, item]))) {
   const room = activeRoom();
-  const query = document.querySelector('#roomSearch').value.trim().toLowerCase();
+  const query = document.querySelector('#roomSearch').value.trim().replace(/\s+/g, ' ');
   const typeFilter = document.querySelector('#roomTypeFilter')?.value || 'conversations';
   const activityTime = (item) => {
     const timestamp = Date.parse(item.updatedAt || item.createdAt || '');
     return Number.isFinite(timestamp) ? timestamp : 0;
   };
-  const rooms = state.data.rooms.filter(item => !item.archived).sort((left, right) => {
+  const activity = new Map();
+  const rooms = state.data.rooms.filter(item => !item.archived);
+  for (const item of rooms) activity.set(item, activityTime(item));
+  rooms.sort((left, right) => {
     const activeRoomOrder = Number(right.id === room?.id) - Number(left.id === room?.id);
-    return activeRoomOrder || activityTime(right) - activityTime(left);
+    return activeRoomOrder || activity.get(right) - activity.get(left);
   });
   const typedRooms = rooms.filter(item => {
     const call = isCallTranscriptRoom(item);
@@ -583,7 +799,7 @@ function renderRoomList() {
     if (typeFilter === 'direct') return (Array.isArray(item.agentIds) ? item.agentIds.length : 0) === 1;
     return true;
   });
-  const matches = typedRooms.filter(item => !query || [item.name, item.description, ...(Array.isArray(item.agentIds) ? item.agentIds : []).map(id => agent(id)?.name || '')].join(' ').toLowerCase().includes(query));
+  const matches = findRoomMatches(typedRooms, query);
   const typeNames = {
     all: ['chat', 'chats'], conversations: ['conversation', 'conversations'], direct: ['direct chat', 'direct chats'],
     groups: ['group chat', 'group chats'], calls: ['call transcript', 'call transcripts']
@@ -602,31 +818,35 @@ function renderRoomList() {
     groups: 'No group chats yet. Add multiple agents to a chat to make a project room.',
     calls: 'No call transcripts yet.'
   }[typeFilter] || 'No chats found.');
-  const roomListContent = matches.map((item) => {
+  const roomListRows = matches.map(({ item, hit, excerpt }) => {
     const members = Array.isArray(item.agentIds) ? item.agentIds : [];
-    const memberNames = members.map(id => agent(id)).filter(Boolean).map(agentListLabel);
+    const memberNames = members.map(id => profiles.get(id)).filter(Boolean).map(item => agentListLabel(item, nameCounts));
     const memberSummary = memberNames.length
       ? `${memberNames.slice(0, 2).join(', ')}${memberNames.length > 2 ? ` +${memberNames.length - 2}` : ''}`
       : members.length ? `${members.length} agents` : 'No agents selected';
-    const lastMessage = (item.messages || []).findLast(message => ['user', 'agent'].includes(message.role) && message.delivery !== 'completed-link');
+    const lastMessage = hit || (item.messages || []).findLast(message => ['user', 'agent'].includes(message.role) && message.delivery !== 'completed-link');
+    const authorProfile = lastMessage?.agentId && profiles.get(lastMessage.agentId);
     const author = lastMessage?.role === 'user' ? 'You'
-      : lastMessage?.agentId && agent(lastMessage.agentId) ? agentListLabel(agent(lastMessage.agentId))
+      : authorProfile ? agentListLabel(authorProfile, nameCounts)
         : lastMessage?.author || 'Agent';
-    const messageText = String(lastMessage?.content || '').replace(/\s+/g, ' ').trim();
     const waiting = (item.messages || []).findLast(message => message.chatApproval?.status === 'pending' &&
       Date.parse(message.chatApproval.expiresAt) > Date.now());
-    const previewText = waiting ? 'Approval requested' : messageText ? `${author}: ${messageText}` : item.description || 'No messages yet';
-    const previewCharacters = Array.from(String(previewText));
-    const preview = previewCharacters.length > 160 ? `${previewCharacters.slice(0, 157).join('')}…` : previewText;
-    const updatedAt = waiting?.createdAt || lastMessage?.createdAt || item.updatedAt || item.createdAt || '';
+    const preview = waiting && !hit ? 'Approval requested'
+      : roomListPreview(excerpt || lastMessage?.content, author, item.description || 'No messages yet');
+    const updatedAt = hit?.createdAt || waiting?.createdAt || lastMessage?.createdAt || item.updatedAt || item.createdAt || '';
     const updatedMs = Date.parse(updatedAt);
     const time = Number.isFinite(updatedMs)
-      ? `<time datetime="${escapeHtml(new Date(updatedMs).toISOString())}" title="${escapeHtml(new Date(updatedMs).toLocaleString())}">${escapeHtml(timeAgo(updatedAt))}</time>`
+      ? `<time datetime="${escapeHtml(new Date(updatedMs).toISOString())}" title="${escapeHtml(new Date(updatedMs).toLocaleString())}">${escapeHtml(chatTimestamp(updatedAt))}</time>`
       : '';
     const current = item.id === room?.id;
-    return `<button class="room-item ${current ? 'active' : ''}" data-action="select-room" data-room-id="${escapeHtml(item.id)}"${current ? ' aria-current="true"' : ''}><strong>${escapeHtml(item.name)}</strong><span class="room-item-preview">${escapeHtml(preview)}</span><span class="room-item-details"><span>${escapeHtml(memberSummary)}</span>${time}</span></button>`;
-  }).join("");
-  $("#roomList").innerHTML = roomListContent || `<p class="room-list-empty">${escapeHtml(roomListEmpty)}</p>`;
+    const destination = hit ? `data-action="open-agent-record-message" data-message-id="${escapeHtml(hit.id)}"` : 'data-action="select-room"';
+    const row = `<button class="room-item ${current ? 'active' : ''}" ${destination} data-room-id="${escapeHtml(item.id)}"${current ? ' aria-current="true"' : ''}><strong>${escapeHtml(callRoomDisplayName(item))}</strong><span class="room-item-preview">${escapeHtml(preview)}</span><span class="room-item-details"><span>${escapeHtml(memberSummary)}</span>${time}</span></button>`;
+    if (typeFilter !== 'calls' || current || !window.HexiGridCallHistory?.transcriptSnapshot(item)) return row;
+    return `<div class="call-history-row">${row}<button class="secondary-button" data-action="archive-transcript" data-room-id="${escapeHtml(item.id)}" aria-label="Archive ${escapeHtml(callRoomDisplayName(item))}">Archive</button></div>`;
+  });
+  if (!roomListRows.length) roomListRows.push(`<p class="room-list-empty">${escapeHtml(roomListEmpty)}</p>`);
+  if (state.data.bridge?.standaloneBrowser) updateMessageRows($("#roomList"), roomListRows, false);
+  else $("#roomList").innerHTML = roomListRows.join("");
   const summary = document.querySelector('#roomSearchResult');
   const searchSummary = document.querySelector('.room-search summary');
   if (searchSummary) searchSummary.textContent = typeFilter === 'all' ? 'Find a chat' : `Find a chat · ${{ conversations: 'Conversations', calls: 'Calls', groups: 'Groups', direct: 'Direct' }[typeFilter] || 'Conversations'}`;
@@ -646,8 +866,67 @@ if (typeof document !== 'undefined') {
     if (input?.value) { input.value = ''; if (state.data) renderRoomList(); }
   });
 }
+// A rolling history window changes both ends (the pager and the new reply).
+// Keep exact matches in order, including day dividers, without moving live media.
+const roomRowMarkup = new WeakMap();
+function messageRowEdits(previous, rows) {
+  let first = 0, oldEnd = previous.length, newEnd = rows.length;
+  while (first < oldEnd && first < newEnd && previous[first] === rows[first]) first++;
+  while (oldEnd > first && newEnd > first && previous[oldEnd - 1] === rows[newEnd - 1]) { oldEnd--; newEnd--; }
+  const edits = [];
+  let oldStart = first, newStart = first;
+  function keep(oldIndex, newIndex) {
+    if (oldStart !== oldIndex || newStart !== newIndex) {
+      edits.push({ start: oldStart, end: oldIndex, insert: rows.slice(newStart, newIndex) });
+    }
+    oldStart = oldIndex + 1;
+    newStart = newIndex + 1;
+  }
+  if (oldStart < oldEnd && newStart < newEnd) {
+    const positions = new Map();
+    for (let i = first; i < oldEnd; i++) {
+      // Repeated anonymous fragments are only safe to reuse in sequence.
+      positions.set(previous[i], positions.has(previous[i]) ? -1 : i);
+    }
+    for (let i = first; i < newEnd && oldStart < oldEnd; i++) {
+      const match = previous[oldStart] === rows[i] ? oldStart : positions.get(rows[i]);
+      if (match !== undefined && match >= oldStart) keep(match, i);
+    }
+  }
+  keep(oldEnd, newEnd);
+  return edits;
+}
+
+function sameMessageNodes(list, nodes) {
+  return list.childNodes.length === nodes.length && nodes.every((node, index) => list.childNodes[index] === node);
+}
+
+function updateMessageRows(list, rows, roomChanged) {
+  const previous = !roomChanged && roomRowMarkup.get(list);
+  roomRowMarkup.delete(list);
+  if (!previous || !sameMessageNodes(list, previous.nodes)) {
+    list.innerHTML = rows.join('');
+  } else {
+    let template;
+    for (const { start, end, insert } of messageRowEdits(previous.rows, rows)) {
+      for (let i = start; i < end; i++) previous.nodes[i].remove();
+      if (insert.length) {
+        template ||= document.createElement('template');
+        template.innerHTML = insert.join('');
+        list.insertBefore(template.content, previous.nodes[end] || null);
+      }
+    }
+  }
+  // Retain only the current one-element-per-row render. Multi-root controls or
+  // externally replaced children need a fresh render before they can be reused.
+  if (list.children?.length === rows.length && list.childNodes?.length === rows.length) {
+    roomRowMarkup.set(list, { rows, nodes: Array.from(list.children) });
+  }
+}
+
 function renderRooms() {
   const room = activeRoom();
+  const attachPhoto = !state.data.bridge?.standaloneBrowser;
   renderChatPolicyControls();
   if (!room) mobileRoomView = 'list';
   else if (mobileRoomView === null) mobileRoomView = 'chat';
@@ -659,16 +938,24 @@ function renderRooms() {
     const destinationSearch = document.querySelector('#messageMoveSearch');
     if (destinationSearch) destinationSearch.value = '';
   }
-  const availableMessageIds = new Set((room?.messages || []).filter(message => ['user', 'agent'].includes(message.role) && message.delivery !== 'completed-link').map(message => message.id).filter(Boolean));
-  for (const selectedId of selectedRoomMessageIds) if (!availableMessageIds.has(selectedId)) selectedRoomMessageIds.delete(selectedId);
-  renderRoomList();
+  const nameCounts = chatAgentNameCounts(state.data.agents);
+  const { roomMessages, savedConversationMessages, pendingLinks, pendingApprovals } = roomMessageSummary(room?.messages || []);
+  if (selectedRoomMessageIds.size) {
+    const availableMessageIds = new Set(savedConversationMessages.map(message => message.id));
+    for (const selectedId of selectedRoomMessageIds) if (!availableMessageIds.has(selectedId)) selectedRoomMessageIds.delete(selectedId);
+  }
+  const profiles = new Map(state.data.agents.map(item => [item.id, item]));
+  renderRoomList(nameCounts, profiles);
   const archived = state.data.rooms.filter((room) => room.archived);
   $("#archivedRoomCount").textContent = archived.length;
-  $("#archivedRoomList").innerHTML = archived.map((room) => `<button class="room-item" data-action="restore-room" data-room-id="${escapeHtml(room.id)}" aria-label="Restore ${escapeHtml(room.name)}"><strong>${escapeHtml(room.name)}</strong><small>Restore chat · history retained</small></button>`).join('') || '<p class="filter-note">No archived chats.</p>';
+  $("#archivedRoomList").innerHTML = archived.map((room) => {
+    const name = escapeHtml(callRoomDisplayName(room));
+    return `<button class="room-item" data-action="restore-room" data-room-id="${escapeHtml(room.id)}" aria-label="Restore ${name}"><strong>${name}</strong><small>Restore chat · history retained</small></button>`;
+  }).join('') || '<p class="filter-note">No archived chats.</p>';
   const roomAvatarStack = document.querySelector('#roomAvatarStack');
   if (roomAvatarStack) {
-    const roomAgents = (room?.agentIds || []).map(id => agent(id)).filter(Boolean);
-    roomAvatarStack.innerHTML = room ? `${chatOwnerAvatar("room-head-avatar agent-avatar human", "room-head-agent-profile")}${roomAgents.slice(0, 3).map(item => `<button type="button" class="room-head-agent-profile" data-action="edit-agent" data-agent-id="${escapeHtml(item.id)}" aria-label="Open ${escapeHtml(agentListLabel(item))} profile" title="Open ${escapeHtml(agentListLabel(item))} profile">${window.HexiGridAvatarMarkup?.(item, 'room-head-avatar agent-avatar') || `<span class="room-head-avatar">${escapeHtml(initials(agentListLabel(item)))}</span>`}</button>`).join('')}${roomAgents.length > 3 ? `<span class="room-head-overflow">+${roomAgents.length - 3}</span>` : ''}` : '';
+    const roomAgents = (room?.agentIds || []).map(id => profiles.get(id)).filter(Boolean);
+    roomAvatarStack.innerHTML = room ? `${chatOwnerAvatar("room-head-avatar agent-avatar human", "room-head-agent-profile", attachPhoto)}${roomAgents.slice(0, 3).map(item => `<button type="button" class="room-head-agent-profile" data-action="edit-agent" data-agent-id="${escapeHtml(item.id)}" aria-label="Open ${escapeHtml(agentListLabel(item, nameCounts))} profile" title="Open ${escapeHtml(agentListLabel(item, nameCounts))} profile">${window.HexiGridAvatarMarkup?.(item, 'room-head-avatar agent-avatar', attachPhoto) || `<span class="room-head-avatar">${escapeHtml(initials(agentListLabel(item, nameCounts)))}</span>`}</button>`).join('')}${roomAgents.length > 3 ? `<span class="room-head-overflow">+${roomAgents.length - 3}</span>` : ''}` : '';
   }
   const activity = document.querySelector('#roomActivity');
   const members = document.querySelector('#roomMembers');
@@ -681,10 +968,10 @@ function renderRooms() {
       memberCount.textContent = '0';
       return;
     }
-    const recent = (selectedRoom.messages || []).filter(message => message.delivery !== 'completed-link').slice(-4).reverse();
+    const recent = roomMessages.slice(-4).reverse();
     const taskActivityTime = task => Date.parse(task.updatedAt) || Date.parse(task.createdAt) || 0;
     const recentAssignments = (state.data.tasks || [])
-      .filter(task => task.originRoomId === selectedRoom.id)
+      .filter(task => task.originRoomId === selectedRoom.id || task.deliveryRoomId === selectedRoom.id)
       .sort((a, b) => taskActivityTime(b) - taskActivityTime(a))
       .slice(0, 4);
     const taskUpdates = recentAssignments.map(task => {
@@ -693,41 +980,37 @@ function renderRooms() {
       const action = task.status === 'waiting_approval'
         ? `<button type="button" class="text-button" data-task-run="${escapeHtml(task.id)}">Review &amp; run once</button>`
         : task.status === 'awaiting_review'
-          ? `<button type="button" class="text-button" data-task-review="${escapeHtml(task.id)}">Run independent review</button>`
+          ? `<button type="button" class="text-button" data-task-review="${escapeHtml(task.id)}" data-task-source-run-id="${escapeHtml(task.lastRunId || '')}" data-task-reviewer-id="${escapeHtml(task.reviewerAgentId || '')}">Run independent review</button>`
           : '';
       return `<div class="room-activity-item"><span class="activity-mark" aria-hidden="true"></span><span><strong>${escapeHtml(task.name)}</strong><small>${escapeHtml(status)}</small>${result ? `<small>${escapeHtml(result)}</small>` : ''}${action}<button type="button" class="text-button" data-action="open-room-assignment" data-assignment-id="${escapeHtml(task.id)}" aria-label="Open assignment ${escapeHtml(task.name)}">Open assignment</button></span></div>`;
     });
     activity.innerHTML = [...taskUpdates, ...recent.map(message => {
-      const participant = messageAgent(message);
+      const participant = messageAgent(message, nameCounts);
       const failed = isChatReplyFailure(message);
       const linkedPhase = linkedChatTurnPhase(message.linkedTurn);
-      const pairedName = participant ? agentListLabel(participant) : message.author || 'Paired agent';
-      const linkedActivity = ({ queued: `Message queued for ${pairedName}`, offered: `Sent to ${pairedName}’s Link`, acknowledged: `${pairedName}’s Link acknowledged`,
+      const pairedName = participant ? agentListLabel(participant, nameCounts) : message.author || 'Paired agent';
+      const waiting = message.linkedTurn?.dotWakeStatus === 'unconfirmed' ? `${pairedName} · Check automatic replies` : `Waiting for ${pairedName}`;
+      const linkedActivity = ({ queued: waiting, offered: waiting, acknowledged: waiting,
         expired: `Link request expired · ${pairedName}`, cancelled: `Link request cancelled · ${pairedName}`,
         abstained: `${pairedName} chose not to reply` })[linkedPhase];
       const name = message.role === 'user' ? 'You sent a message'
         : failed ? chatReplyFailureLabel(message, participant)
         : linkedActivity ? linkedActivity
-        : message.chatApproval ? (participant ? `${agentListLabel(participant)} requested approval` : 'Approval requested')
-        : message.role === 'agent' && participant ? `${agentListLabel(participant)} replied`
+        : message.chatApproval ? (participant ? `${pairedName} requested approval` : 'Approval requested')
+        : message.role === 'agent' && participant ? `${pairedName} replied`
         : message.role === 'agent' ? `${message.author || 'Agent'} replied` : 'Chat notice';
       const kind = failed ? 'failed' : message.role === 'user' ? 'human' : message.role === 'system' ? 'system' : 'agent';
-      return `<div class="room-activity-item"><span class="activity-mark ${kind}" aria-hidden="true"></span><span><strong>${escapeHtml(name)}</strong><small>${timeAgo(message.createdAt)}</small></span></div>`;
+      return `<div class="room-activity-item"><span class="activity-mark ${kind}" aria-hidden="true"></span><span><strong>${escapeHtml(name)}</strong><small>${chatTimestamp(message.createdAt)}</small></span></div>`;
     })].join('') || '<p class="room-context-empty">No activity yet. Start the conversation.</p>';
-    const participants = selectedRoom.agentIds.map(id => agent(id)).filter(Boolean);
+    const participants = selectedRoom.agentIds.map(id => profiles.get(id)).filter(Boolean);
     const replyStatus = selectedRoom.replyChain?.status;
     const currentAgentId = ['ready','waiting','running'].includes(replyStatus)
       ? selectedRoom.replyChain.agentIds?.[selectedRoom.replyChain.index] : null;
-    const pendingLinks = new Map();
-    for (const message of selectedRoom.messages) {
-      if (pendingLinkedChatTurn(message.linkedTurn)) pendingLinks.set(message.agentId, linkedChatTurnPhase(message.linkedTurn));
-    }
     memberCount.textContent = String(participants.length + 1);
-    members.innerHTML = `<div class="room-member">${chatOwnerAvatar("room-member-avatar agent-avatar human-avatar", "room-member-profile")}<span class="room-member-details"><span class="room-member-name">You</span></span><small class="room-member-status">Here</small></div>` + participants.map(item => {
+    members.innerHTML = `<div class="room-member">${chatOwnerAvatar("room-member-avatar agent-avatar human-avatar", "room-member-profile", attachPhoto)}<span class="room-member-details"><span class="room-member-name">You</span></span><small class="room-member-status">Here</small></div>` + participants.map(item => {
       const linked = isLinkedRoomAgent(item);
       const responderState = item.id === currentAgentId ? ({ running: 'Working', waiting: 'Waiting', ready: 'Queued' })[replyStatus] : '';
-      const waitingApproval = selectedRoom.messages.some(message => message.agentId === item.id &&
-        message.chatApproval?.status === 'pending' && Date.parse(message.chatApproval.expiresAt) > Date.now());
+      const waitingApproval = pendingApprovals.has(item.id);
       const outcome = ({ skipped: 'No reply', 'timed-out': 'Reply timed out', failed: 'Reply failed' })[selectedRoom.replyChain?.responseOutcomes?.[item.id]];
       const specialties = Array.isArray(item.specialties) ? item.specialties.filter(value => typeof value === 'string' && value.trim()) : [];
       const focus = `${specialties.slice(0, 2).join(' · ')}${specialties.length > 2 ? ` +${specialties.length - 2}` : ''}`;
@@ -737,16 +1020,16 @@ function renderRooms() {
       const waitingTurn = responderState === 'Waiting' && selectedRoom.replyChain.currentLinkedEventId
         ? selectedRoom.messages.find(message => message.linkedTurn?.eventId === selectedRoom.replyChain.currentLinkedEventId)?.linkedTurn : null;
       const linkPhase = responderState === 'Waiting' ? linkedChatTurnPhase(waitingTurn) : pendingLinks.get(item.id);
-      const linkStatus = linked && ({ queued: 'Waiting for Link', offered: 'Awaiting reply', acknowledged: 'Awaiting reply' })[linkPhase];
+      const linkStatus = linked && ({ queued: 'Awaiting reply', offered: 'Awaiting reply', acknowledged: 'Awaiting reply' })[linkPhase];
       const status = activityLabel || (responderState === 'Working' && responderState) || (waitingApproval && 'Needs approval')
         || linkStatus || responderState || outcome || standing.label;
       const statusClass = responderState ? ` is-${responderState.toLowerCase()}` : linkStatus ? ' is-waiting'
         : waitingApproval || outcome || standing.health !== 'ready' ? ' is-attention' : linked ? ' is-paired' : '';
-      const label = agentListLabel(item);
+      const label = agentListLabel(item, nameCounts);
       const focusContent = specialties.length
         ? `<small class="room-member-focus" title="${escapeHtml(specialties.join(', '))}">${escapeHtml(focus)}</small>`
         : `<button type="button" class="room-member-focus-edit" data-action="edit-agent" data-agent-id="${escapeHtml(item.id)}" aria-label="Set specialties for ${escapeHtml(label)}">Set specialties</button>`;
-      return `<div class="room-member"><button type="button" class="room-member-profile" data-action="edit-agent" data-agent-id="${escapeHtml(item.id)}" aria-label="Open ${escapeHtml(label)} profile" title="Open ${escapeHtml(label)} profile">${window.HexiGridAvatarMarkup?.(item, 'room-member-avatar agent-avatar') || `<span class="room-member-avatar">${escapeHtml(initials(label))}</span>`}</button><span class="room-member-details"><span class="room-member-name">${escapeHtml(label)}</span>${focusContent}</span><small class="room-member-status${statusClass}">${escapeHtml(status)}</small><button type="button" class="room-member-remove" data-action="remove-room-agent" data-agent-id="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(label)} from this chat" title="Remove ${escapeHtml(label)} from this chat"><span data-icon="remove" aria-hidden="true"></span></button></div>`;
+      return `<div class="room-member"><button type="button" class="room-member-profile" data-action="edit-agent" data-agent-id="${escapeHtml(item.id)}" aria-label="Open ${escapeHtml(label)} profile" title="Open ${escapeHtml(label)} profile">${window.HexiGridAvatarMarkup?.(item, 'room-member-avatar agent-avatar', attachPhoto) || `<span class="room-member-avatar">${escapeHtml(initials(label))}</span>`}</button><span class="room-member-details"><span class="room-member-name">${escapeHtml(label)}</span>${focusContent}</span><small class="room-member-status${statusClass}">${escapeHtml(status)}</small><button type="button" class="room-member-remove" data-action="remove-room-agent" data-agent-id="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(label)} from this chat" title="Remove ${escapeHtml(label)} from this chat"><span data-icon="remove" aria-hidden="true"></span></button></div>`;
     }).join('') || '<p class="room-context-empty">Choose responders for this room.</p>';
   };
   renderRoomContext(room);
@@ -756,6 +1039,7 @@ function renderRooms() {
     roomComposerId = room?.id || null;
     input.value = roomComposerDrafts.get(roomComposerId) || '';
   }
+  renderPendingChatFiles(room);
   const send = $("#chatForm button[type='submit']");
   const addResponders = $('#chatAddResponders');
   const composerFoot = $('#chatForm .composer-foot');
@@ -765,7 +1049,7 @@ function renderRooms() {
   const archive = document.querySelector(".chat-head [data-action='archive-room']");
   const selectionToggle = document.querySelector('#roomMessageSelectionToggle');
   rename.hidden = archive.hidden = !room;
-  selectionToggle.disabled = !room || !room.messages.some(message => ['user', 'agent'].includes(message.role) && message.id && message.delivery !== 'completed-link');
+  selectionToggle.disabled = !savedConversationMessages.length;
   const chainBusy = ['ready','waiting','running'].includes(room?.replyChain?.status);
   const busy = Boolean(state.chatTurn) || chainBusy;
   const replyingHere = state.chatTurn?.roomId === room?.id || chainBusy;
@@ -774,7 +1058,7 @@ function renderRooms() {
   const resumeControls = $('#roomResumeControls');
   const resumeChoice = $('#chatResumeChoice');
   const resumeButton = $('#chatResumeButton');
-  const pendingLinked = room?.messages?.some(message => pendingLinkedChatTurn(message.linkedTurn));
+  const pendingLinked = pendingLinks.size > 0;
   const stoppingHere = Boolean(room && state.chatTurn?.roomId === room.id && state.chatTurn.stopping);
   const syncedReply = remoteRoomReply(room);
   const remoteStop = !replyingHere && !pendingLinked && syncedReply?.controlId && state.data.settings?.sync?.workspaceAgentProfilesEnabled === true;
@@ -812,6 +1096,8 @@ function renderRooms() {
     $("#roomDescription").textContent = "Create a chat, then choose who joins.";
     $("#participantChips").innerHTML = '<div class="participant-empty"><span>Add an agent to start a conversation.</span><button type="button" class="text-button" data-action="open-add-agent">Add an agent</button></div>';
     $("#roomResponderSummary").textContent = 'No room selected';
+    closeAgentMessageActions();
+    roomRowMarkup.delete($("#messageList"));
     $("#messageList").innerHTML = '<div class="empty-state"><strong>Your chats will appear here</strong><p>Choose New chat to start a conversation.</p></div>';
     $("#composerHint").textContent = "Create a room first.";
     addResponders.hidden = true;
@@ -830,26 +1116,38 @@ function renderRooms() {
     updateMessageSelectionToolbar(null);
     return;
   }
-  input.disabled = replyingHere;
-  send.disabled = busy || !room.agentIds.length || Boolean(syncedReply) || Boolean(transferWaiting);
+  input.disabled = false;
+  const pendingResponders = pendingRoomResponders.get(room.id);
+  send.disabled = busy || Boolean(pendingResponders) || !room.agentIds.length || Boolean(syncedReply) || Boolean(transferWaiting);
   addResponders.hidden = room.agentIds.length > 0;
   composerFoot.classList.toggle('composer-needs-responders', room.agentIds.length === 0);
   rename.disabled = false;
-  $("#roomTitle").textContent = room.name;
+  $("#roomTitle").textContent = callRoomDisplayName(room);
   $("#roomDescription").textContent = room.memoryProjectId
     ? [room.description, `Memory project · ${room.memoryProjectId}`].filter(Boolean).join(' · ')
     : room.description || 'HexiGrid conversation';
-  $("#participantChips").innerHTML = state.data.agents.map((item) => {
-    const name = agentListLabel(item);
+  const participants = new Set(pendingResponders || room.agentIds);
+  const participantRows = state.data.agents.map((item) => {
+    const name = agentListLabel(item, nameCounts);
     const standing = agentRosterConnectionState(item);
     const specialties = Array.isArray(item.specialties) ? item.specialties.filter(value => typeof value === 'string' && value.trim()) : [];
     const specialtySummary = specialties.length
       ? `${specialties.slice(0, 2).join(' · ')}${specialties.length > 2 ? ` +${specialties.length - 2}` : ''}`
       : 'Specialties not set';
     const detail = standing.health === 'ready' ? specialtySummary : standing.label;
-    return `<label class="participant-chip ${room.agentIds.includes(item.id) ? "selected" : ""}" title="${escapeHtml(`${name} · ${specialtySummary} · ${standing.label}`)}"><input type="checkbox" data-agent-toggle="${escapeHtml(item.id)}" ${room.agentIds.includes(item.id) ? "checked" : ""} />${window.HexiGridAvatarMarkup?.(item, 'participant-chip-avatar agent-avatar') || colorTile(item.color, "agent-color-dot")}<span class="participant-chip-copy"><span class="participant-chip-name">${escapeHtml(name)}</span><small class="participant-chip-specialties">${escapeHtml(detail)}</small></span></label>`;
-  }).join("") || '<div class="participant-empty"><span>Add an agent to start a conversation.</span><button type="button" class="text-button" data-action="open-add-agent">Add an agent</button></div>';
-  const responderNames = room.agentIds.map((id) => agent(id)).filter(Boolean).map(agentListLabel);
+    return `<label class="participant-chip ${participants.has(item.id) ? "selected" : ""}" title="${escapeHtml(`${name} · ${specialtySummary} · ${standing.label}`)}"><input type="checkbox" data-agent-toggle="${escapeHtml(item.id)}" ${participants.has(item.id) ? "checked" : ""} />${window.HexiGridAvatarMarkup?.(item, 'participant-chip-avatar agent-avatar', attachPhoto) || colorTile(item.color, "agent-color-dot")}<span class="participant-chip-copy"><span class="participant-chip-name">${escapeHtml(name)}</span><small class="participant-chip-specialties">${escapeHtml(detail)}</small></span></label>`;
+  });
+  if (!participantRows.length) participantRows.push('<div class="participant-empty"><span>Add an agent to start a conversation.</span><button type="button" class="text-button" data-action="open-add-agent">Add an agent</button></div>');
+  const chips = $("#participantChips");
+  if (attachPhoto) chips.innerHTML = participantRows.join('');
+  else {
+    updateMessageRows(chips, participantRows, false);
+    // A failed membership save leaves the old markup and a changed checkbox.
+    for (const input of chips.querySelectorAll('[data-agent-toggle]')) {
+      if (input.checked !== input.defaultChecked) input.checked = input.defaultChecked;
+    }
+  }
+  const responderNames = [...participants].map(id => profiles.get(id)).filter(Boolean).map(item => agentListLabel(item, nameCounts));
   $("#chatInput").placeholder = responderNames.length ? "Message " + responderNames.slice(0, 2).join(" and ") + (responderNames.length > 2 ? " and " + (responderNames.length - 2) + " more" : "") + "…" : "Message the selected agents…";
   $("#roomResponderSummary").textContent = responderNames.length
     ? `${responderNames.length} ${responderNames.length === 1 ? 'agent' : 'agents'} · Manage`
@@ -857,11 +1155,10 @@ function renderRooms() {
   $("#composerHint").textContent = busy ? (replyingHere ? (state.chatTurn?.stopping ? 'Stopping the reply…' : state.chatTurn?.localProgress || (state.chatTurn?.waitingFor ? `Waiting for ${state.chatTurn.waitingFor} before the next responder…` : 'The selected agents are responding…')) : 'A reply is running in another room. Stop it or wait before sending.') : room.agentIds.length ? '' : "Choose one or more agents to start this chat.";
   if (chainBusy && !state.chatTurn) {
     const responder=agent(room.replyChain.agentIds[room.replyChain.index]);
-    const linkedTurn = room.replyChain.currentLinkedEventId && room.messages.find(message => message.linkedTurn?.eventId === room.replyChain.currentLinkedEventId)?.linkedTurn;
     const waitingName = responder?.name || 'the paired agent';
     $("#composerHint").textContent = room.replyChain.status==='waiting'
-      ? ['offered', 'acknowledged'].includes(linkedChatTurnPhase(linkedTurn)) ? `Waiting for a reply from ${waitingName}…` : `Waiting for ${waitingName}’s Link to check in…`
-      : 'HexiGrid is continuing the saved responder sequence.';
+      ? `Waiting for a reply from ${waitingName}…`
+      : 'Waiting for the next reply…';
   } else if (!busy && room.replyChain?.error) $("#composerHint").textContent=room.replyChain.error;
   else if (!busy && room.replyChain?.stopReason === 'responders-unavailable') {
     $("#composerHint").textContent = 'Discussion paused before all responders finished.';
@@ -869,6 +1166,7 @@ function renderRooms() {
     $("#composerHint").textContent = 'A peer question is still open.';
   }
   if (!busy && roomComposerRecoveryHints.has(room.id)) $("#composerHint").textContent = roomComposerRecoveryHints.get(room.id);
+  if (pendingResponders) $("#composerHint").textContent = 'Saving responders…';
   if (!busy && !roomComposerRecoveryHints.has(room.id) && syncedReply) {
     const responder = agent(syncedReply.currentAgentId);
     $("#composerHint").textContent = remoteStopPending ? 'Stop requested. Waiting for the other device to confirm.'
@@ -876,12 +1174,16 @@ function renderRooms() {
   }
   if (requestPending) $('#composerHint').textContent = 'The current reply can finish on the phone before the remaining agents move here.';
   if (transferWaiting) $('#composerHint').textContent = transfer ? 'Ready to continue on this device.' : 'Ready to continue on the requested device.';
+  if (!busy && !$('#composerHint').textContent && state.data.bridge?.standaloneBrowser) {
+    $('#composerHint').textContent = deviceReplyHint([...participants].map(id => profiles.get(id)));
+  }
   let previousDayKey = '';
   let previousConversationMessage = null;
   const messageMarkup = [];
-  const roomMessages = (room.messages || []).filter(message => message.delivery !== 'completed-link');
   const visibleCount = Math.min(roomMessages.length, roomMessageVisibleCounts.get(room.id) || ROOM_MESSAGE_PAGE_SIZE);
   const visibleMessages = roomMessages.slice(-visibleCount);
+  const visibleUsageIds = new Set(visibleMessages.map(message => message.usageId).filter(Boolean));
+  const replyUsage = new Map((state.data.usage || []).filter(row => visibleUsageIds.has(row.id) && !row.unconfirmed).map(row => [row.id, row]));
   for (const message of visibleMessages) {
     const timestamp = new Date(message.createdAt || '');
     const timestampValue = timestamp.getTime();
@@ -904,11 +1206,11 @@ function renderRooms() {
     }
     const systemNotice = message.role === 'system';
     const failed = isChatReplyFailure(message);
-    const subject = messageAgent(message);
+    const subject = messageAgent(message, nameCounts);
     const participant = systemNotice ? null : subject;
     const speakerName = message.role === 'user' ? (state.data?.settings?.owner?.displayName || 'You')
       : failed ? chatReplyFailureLabel(message, subject)
-      : systemNotice ? 'HexiGrid' : participant ? agentListLabel(participant) : message.author || 'Agent';
+      : systemNotice ? 'HexiGrid' : participant ? agentListLabel(participant, nameCounts) : message.author || 'Agent';
     const speakerKey = message.role === 'user' ? 'owner' : participant?.id ? `agent:${participant.id}` : `${message.role}:${speakerName}`;
     const isConversationMessage = ['user', 'agent'].includes(message.role);
     const messageContinuation = isConversationMessage && hasTimestamp && previousConversationMessage?.role === message.role
@@ -916,31 +1218,47 @@ function renderRooms() {
       && timestampValue >= previousConversationMessage.timestamp && timestampValue - previousConversationMessage.timestamp <= 5 * 60 * 1000;
     const speakerColor = participant ? safeAgentColor(participant.color) : '';
     const avatar = participant
-      ? `<button type="button" class="message-avatar-action" data-action="open-agent-message-actions" data-agent-id="${escapeHtml(participant.id)}" data-room-id="${escapeHtml(room.id)}" aria-haspopup="dialog" aria-expanded="false" aria-label="Actions for ${escapeHtml(agentListLabel(participant))}">${window.HexiGridAvatarMarkup?.(participant, 'message-avatar agent-avatar') || `<span class="message-avatar agent-avatar">${colorTile(participant.color)}<span class="avatar-initials">${escapeHtml(initials(agentListLabel(participant)))}</span></span>`}</button>`
+      ? `<button type="button" class="message-avatar-action" data-action="open-agent-message-actions" data-agent-id="${escapeHtml(participant.id)}" data-room-id="${escapeHtml(room.id)}" data-speaker-name="${escapeHtml(speakerName)}" aria-haspopup="dialog" aria-expanded="false" aria-label="Actions for ${escapeHtml(speakerName)}">${window.HexiGridAvatarMarkup?.(participant, 'message-avatar agent-avatar', attachPhoto) || `<span class="message-avatar agent-avatar">${colorTile(participant.color)}<span class="avatar-initials">${escapeHtml(initials(speakerName))}</span></span>`}</button>`
       : message.role === 'user'
-        ? chatOwnerAvatar('message-avatar agent-avatar', 'message-avatar-action')
+        ? chatOwnerAvatar('message-avatar agent-avatar', 'message-avatar-action', attachPhoto)
         : systemNotice ? '' : `<div class="message-avatar">${escapeHtml(initials(speakerName))}</div>`;
+    const usedModel = message.role === 'agent' ? replyUsage.get(message.usageId)?.model : '';
+    const recordedModel = usedModel ? modelInfo(usedModel) : null;
+    const modelRouteLabel = recordedModel?.modelName || recordedModel?.label || usedModel?.split(':').at(-1) || '';
+    const showsModel = modelRouteLabel && message.delivery === 'local-only' && message.handoffOrigin !== 'owner';
     const delivery = message.handoffOrigin === 'owner' ? ' · OWNER QUESTION · RELAYED BY HEXIGRID'
       : message.delivery === 'signed-link' ? ' · EXTERNAL AGENT · SIGNED LINK' : message.delivery === 'ilands-email' ? ' · EMAIL REPLY' : message.role === 'agent' && message.delivery === 'local-only' ?
-      (isLinkedRoomAgent(participant) ? ' · LOCAL PROFILE REPLY · NOT EXTERNAL AGENT' : '') : '';
+      (showsModel ? '' : isLinkedRoomAgent(participant) ? ' · HEXIGRID PROFILE REPLY' : '') : '';
     const linkedPhase = linkedChatTurnPhase(message.linkedTurn);
-    const pending = pendingLinkedChatTurn(message.linkedTurn) ? `<div class="room-delivery-actions"><button type="button" class="ghost-button" data-action="refresh-room">Check for reply</button><button type="button" class="ghost-button" data-action="cancel-linked-reply" data-request-id="${escapeHtml(message.linkedTurn.requestId)}">Cancel request</button></div>` : '';
+    const linkedFramework = (linkedPhase === 'queued' && message.linkedTurn.linkId)
+      ? (state.data?.agentLinks || []).find(link => link.id === message.linkedTurn.linkId)?.identity?.framework?.trim().toLowerCase()
+      : '';
+    const museWakeHelp = linkedFramework === 'muse' || linkedFramework === 'meta ai'
+      ? '<a class="ghost-button" href="https://muse.ai/" target="_blank" rel="noopener noreferrer">Open Muse</a>'
+      : '';
+    if (systemNotice && pendingLinkedChatTurn(message.linkedTurn)) {
+      const name = escapeHtml(subject ? agentListLabel(subject, nameCounts) : message.author || 'Agent');
+      const parent = message.linkedTurn.ownerMessageId && roomMessages.find(m => m.id === message.linkedTurn.ownerMessageId && m.role === 'user');
+      const waiting = replyEmoji(linkedPhase, message.linkedTurn, parent?.content);
+      const label = room.agentIds?.length > 1 ? '<span class="reply-wait-name">' + name + '</span>' : '';
+      messageMarkup.push(`<details class="reply-wait" data-message-id="${escapeHtml(message.id)}"><summary aria-label="Waiting for ${name}. Reply options" title="Reply options">${label}<span aria-hidden="true">${waiting}</span><i></i><i></i><i></i></summary><div class="room-delivery-actions">${museWakeHelp}<button type="button" class="ghost-button" data-action="refresh-room">Check for reply</button><button type="button" class="ghost-button" data-action="cancel-linked-reply" data-request-id="${escapeHtml(message.linkedTurn.requestId)}" data-linked-message-id="${escapeHtml(message.id)}">Cancel request</button></div></details>`);
+      previousConversationMessage = null;
+      continue;
+    }
     const selectable = ['user', 'agent'].includes(message.role) && Boolean(message.id) && message.linkedTurn?.status !== 'queued';
     const checked = selectable && selectedRoomMessageIds.has(message.id);
-    const exactTime = hasTimestamp ? timestamp.toLocaleString() : timeAgo(message.createdAt);
+    const exactTime = chatTimestamp(message.createdAt);
     const timeVerb = systemNotice ? 'Recorded' : 'Sent';
     const timeMarkup = hasTimestamp
-      ? `<time datetime="${timestamp.toISOString()}" title="${escapeHtml(exactTime)}" aria-label="${timeVerb} ${escapeHtml(exactTime)}">${escapeHtml(timeAgo(message.createdAt))}</time>`
-      : `<span>${escapeHtml(timeAgo(message.createdAt))}</span>`;
+      ? `<time datetime="${timestamp.toISOString()}" title="${escapeHtml(exactTime)}" aria-label="${timeVerb} ${escapeHtml(exactTime)}">${escapeHtml(exactTime)}</time>`
+      : '';
     const accessibleSpeaker = message.role === 'user' ? 'Your message' : systemNotice ? (failed ? speakerName : 'HexiGrid chat notice') : `${speakerName}'s message`;
     const continuationLabel = messageContinuation ? ', continued message from the same speaker' : '';
-    const agentActions = participant ? `<div class="agent-message-actions" data-agent-message-actions hidden role="dialog" aria-label="Actions for ${escapeHtml(speakerName)}"><strong>${escapeHtml(speakerName)}</strong><fieldset><legend>Keep call transcript in</legend><label><input type="radio" name="call-transcript-${escapeHtml(message.id || participant.id)}" value="this-chat" checked> This chat</label><label><input type="radio" name="call-transcript-${escapeHtml(message.id || participant.id)}" value="new-chat"> A new call chat</label></fieldset><div class="agent-message-actions__buttons"><button type="button" class="primary-button" data-action="call-agent-from-message" data-agent-id="${escapeHtml(participant.id)}" data-room-id="${escapeHtml(room.id)}">Call</button><button type="button" class="secondary-button" data-action="message-agent-individually" data-agent-id="${escapeHtml(participant.id)}">Message</button><button type="button" class="ghost-button" data-action="profile-agent-from-message" data-agent-id="${escapeHtml(participant.id)}">Profile</button></div></div>` : '';
-    const notice = linkedPhase === 'acknowledged' ? 'The Link acknowledged this request. Waiting for the agent’s reply.'
-      : linkedPhase === 'offered' ? 'Sent to the paired Link. Waiting for the agent’s reply.'
-      : linkedPhase === 'expired' && message.linkedTurn?.status === 'queued' ? 'This request expired. Send a new message to ask again.' : message.content;
+
+    const notice = linkedPhase === 'expired' && message.linkedTurn?.status === 'queued' ? 'This request expired. Send a new message to ask again.' : message.content;
     const profileAction = systemNotice ? { content: notice, button: '' } : chatProfileAction(message, participant, room);
     const memoryReview = message.localMemoryProposalId ? '<button type="button" class="text-button" data-view-target="memory">Review memory proposals</button>' : '';
-    messageMarkup.push(`<article class="message ${message.role}${failed ? ' reply-failed' : ''}${messageContinuation ? ' message-continuation' : ''}${message.linkedTurn ? ' link-status' : ''}${checked ? ' selected-for-organization' : ''}" aria-label="${escapeHtml(`${accessibleSpeaker}${continuationLabel}, ${timeVerb.toLowerCase()} ${exactTime}`)}"${message.id ? ` data-message-id="${escapeHtml(message.id)}"` : ''}>${selectable ? `<label class="message-select-control"${messageSelectionMode ? '' : ' hidden'}><input type="checkbox" data-message-select="${escapeHtml(message.id)}" aria-label="Select ${escapeHtml(message.role === 'user' ? 'your' : speakerName)} message" ${checked ? 'checked' : ''}><span aria-hidden="true"></span></label>` : ''}${avatar}${agentActions}<div class="message-body"><div class="message-meta"><span>${escapeHtml(speakerName)}</span>${timeMarkup}${delivery ? `<span class="room-delivery-badge${message.delivery === 'signed-link' ? ' verified' : ''}">${delivery.slice(3)}</span>` : ''}</div><div class="message-content">${window.HexiGridDimensions?.renderMessage(profileAction.content, message.role) ?? escapeHtml(profileAction.content)}</div>${profileAction.button}${memoryReview}${pending}${renderChatApproval(message.chatApproval)}</div></article>`);
+    messageMarkup.push(`<article class="message ${message.role}${failed ? ' reply-failed' : ''}${messageContinuation ? ' message-continuation' : ''}${message.linkedTurn ? ' link-status' : ''}${checked ? ' selected-for-organization' : ''}" aria-label="${escapeHtml(`${accessibleSpeaker}${continuationLabel}, ${timeVerb.toLowerCase()} ${exactTime}`)}"${message.id ? ` data-message-id="${escapeHtml(message.id)}"` : ''}>${selectable ? `<label class="message-select-control"${messageSelectionMode ? '' : ' hidden'}><input type="checkbox" data-message-select="${escapeHtml(message.id)}" aria-label="Select ${escapeHtml(message.role === 'user' ? 'your' : speakerName)} message" ${checked ? 'checked' : ''}><span aria-hidden="true"></span></label>` : ''}${avatar}<div class="message-body"><div class="message-meta"><span>${escapeHtml(speakerName)}</span>${timeMarkup}${showsModel ? `<span class="room-delivery-badge" title="${escapeHtml(recordedModel?.label || modelRouteLabel)}">${escapeHtml(modelRouteLabel)}</span>` : ''}${delivery ? `<span class="room-delivery-badge${message.delivery === 'signed-link' ? ' verified' : ''}">${delivery.slice(3)}</span>` : ''}</div><div class="message-content">${window.HexiGridDimensions?.renderMessage(profileAction.content, message.role) ?? escapeHtml(profileAction.content)}</div>${chatFileDownloads(room, message)}${window.HexiGridCreations?.attachment(message,room) || ''}${profileAction.button}${memoryReview}${renderChatApproval(message.chatApproval)}${window.HexiGridChatReactionUI?.markup(message, room) || ""}</div></article>`);
     previousConversationMessage = isConversationMessage && hasTimestamp ? { role: message.role, speakerKey, dayKey, timestamp: timestampValue } : null;
   }
   if (roomMessages.length > visibleMessages.length) {
@@ -948,7 +1266,13 @@ function renderRooms() {
     const batch = Math.min(ROOM_MESSAGE_PAGE_SIZE, remaining);
     messageMarkup.unshift(`<div class="message-history-pagination"><button type="button" class="ghost-button" data-action="load-older-messages" data-room-id="${escapeHtml(room.id)}">Load ${batch} older messages · ${remaining} earlier</button></div>`);
   }
-  const selectableMessages = messageMarkup.join('') || `<div class="empty-state">No messages yet. Start the room.</div>`;
+  if (replyingHere && !pendingLinked && !state.chatTurn?.stopping && (state.chatTurn?.saved || chainBusy)) {
+    const nextId = chainBusy ? room.replyChain.agentIds[room.replyChain.index] : state.chatTurn?.respondingId;
+    const nextName = nextId && agent(nextId)?.name;
+    const name = nextName && room.agentIds.length > 1 ? '<span class="reply-wait-name">' + escapeHtml(nextName) + '</span>' : '';
+    messageMarkup.push(`<div class="reply-wait" role="status" aria-label="Waiting for a reply"><span class="reply-progress" aria-hidden="true">${name}<span>${replyEmoji('local', null, roomMessages.findLast(m => m.role === 'user')?.content)}</span><i></i><i></i><i></i></span></div>`);
+  }
+  if (!messageMarkup.length) messageMarkup.push('<div class="empty-state">No messages yet. Start the room.</div>');
   const list = $("#messageList");
   const renderedRoomId = room?.id || '';
   const roomChanged = list.dataset.roomId !== renderedRoomId;
@@ -958,7 +1282,6 @@ function renderRooms() {
   }
   const wasNearBottom = roomChanged || list.scrollHeight === 0 || list.scrollHeight - list.scrollTop - list.clientHeight <= 64;
   const previousLastMessageId = list.dataset.lastMessageId || '';
-  const savedConversationMessages = (room?.messages || []).filter(message => ['user', 'agent'].includes(message.role) && message.delivery !== 'completed-link' && message.id);
   const latestConversationMessage = savedConversationMessages.at(-1);
   const previousMessageIndex = previousLastMessageId ? savedConversationMessages.findIndex(message => message.id === previousLastMessageId) : -1;
   const latestMessageIndex = latestConversationMessage ? savedConversationMessages.length - 1 : -1;
@@ -974,7 +1297,7 @@ function renderRooms() {
     if (newReplies.length) {
       const latest = newReplies.at(-1);
       const responder = agent(latest.agentId);
-      const name = responder ? agentListLabel(responder) : latest.author || 'an agent';
+      const name = responder ? agentListLabel(responder, nameCounts) : latest.author || 'an agent';
       const replyNumber = savedConversationMessages.filter(message => message.role === 'agent').length;
       announcementText = newReplies.length === 1
         ? `Reply ${replyNumber} is available from ${name}.`
@@ -992,10 +1315,20 @@ function renderRooms() {
   } else if (wasNearBottom) unreadRoomMessageCount = 0;
   list.classList.toggle('selection-mode', messageSelectionMode);
   closeAgentMessageActions();
-  list.innerHTML = selectableMessages;
+  const expanded = roomChanged ? [] : Array.from(list.querySelectorAll?.('details.reply-wait[open]') || [], el => el.dataset.messageId);
+  const controls = window.HexiGridChatWork?.controls(room, roomMessages) || '';
+  if (controls) messageMarkup.push(controls);
   for (const pending of unsavedLocalReplies.values()) {
     if (pending.roomId !== room.id) continue;
-    list.innerHTML += `<div class="message system"><div class="message-body"><div class="message-meta">Local reply · save not confirmed</div><div class="message-content">${escapeHtml(pending.body.content || pending.body.error)}</div><p>This reply is kept in this tab. Keep it open until saving succeeds.</p><button type="button" class="ghost-button" data-action="save-local-reply" data-reply-id="${escapeHtml(pending.body.replyId)}" ${pending.saving ? 'disabled' : ''}>${pending.saving ? 'Saving…' : 'Retry save'}</button></div></div>`;
+    messageMarkup.push(`<div class="message system"><div class="message-body"><div class="message-meta">Local reply · save not confirmed</div><div class="message-content">${escapeHtml(pending.body.content || pending.body.error)}</div><p>This reply is kept in this tab. Keep it open until saving succeeds.</p><button type="button" class="ghost-button" data-action="save-local-reply" data-reply-id="${escapeHtml(pending.body.replyId)}" ${pending.saving ? 'disabled' : ''}>${pending.saving ? 'Saving…' : 'Retry save'}</button></div></div>`);
+  }
+  updateMessageRows(list, messageMarkup, roomChanged);
+  if (!attachPhoto) {
+    const images = document.querySelectorAll('#view-room img.avatar-photo[data-avatar-agent]');
+    updateChatPortraits(images, profiles, state.data.settings?.owner);
+  }
+  if (expanded.length) for (const el of list.querySelectorAll('details.reply-wait')) {
+    if (expanded.includes(el.dataset.messageId)) el.open = true;
   }
   if (roomChanged || wasNearBottom) list.scrollTop = list.scrollHeight;
   list.dataset.roomId = renderedRoomId;
@@ -1041,11 +1374,11 @@ function updateMessageSelectionToolbar(room = activeRoom()) {
   });
   const destination = document.querySelector('#messageMoveDestination');
   const destinationSearch = document.querySelector('#messageMoveSearch');
-  if (destination && room) {
+  if (messageSelectionMode && destination && room) {
     const previous = destination.value;
     const destinationQuery = String(destinationSearch?.value || '').trim().toLocaleLowerCase();
     const roomActivityTime = (item) => {
-      const lastMessage = [...(item.messages || [])].reverse().find(message => ['user', 'agent'].includes(message.role) && message.delivery !== 'completed-link');
+      const lastMessage = (item.messages || []).findLast(message => ['user', 'agent'].includes(message.role) && message.delivery !== 'completed-link');
       for (const value of [lastMessage?.createdAt, item.updatedAt, item.createdAt]) {
         const timestamp = Date.parse(value || '');
         if (Number.isFinite(timestamp)) return timestamp;
@@ -1053,20 +1386,23 @@ function updateMessageSelectionToolbar(room = activeRoom()) {
       return 0;
     };
     const rooms = state.data.rooms.filter(item => !item.archived && item.id !== room.id)
-      .sort((left, right) => roomActivityTime(right) - roomActivityTime(left));
-    const destinationLabels = rooms.map(item => {
+      .map(item => ({ item, timestamp: roomActivityTime(item) }))
+      .sort((left, right) => right.timestamp - left.timestamp);
+    const nameCounts = chatAgentNameCounts(state.data.agents);
+    const activityDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const destinationLabels = rooms.map(({ item, timestamp }) => {
       const name = String(item.name || 'Untitled chat');
       const nameKey = name.toLocaleLowerCase();
-      const members = (Array.isArray(item.agentIds) ? item.agentIds : []).map(id => agent(id)).filter(Boolean).map(agentListLabel);
+      const members = (Array.isArray(item.agentIds) ? item.agentIds : []).map(id => agent(id)).filter(Boolean).map(item => agentListLabel(item, nameCounts));
       const distinctMembers = members.filter(member => !nameKey.includes(String(member).toLocaleLowerCase()));
       const memberSummary = distinctMembers.length
         ? `${distinctMembers.slice(0, 2).join(', ')}${distinctMembers.length > 2 ? ` +${distinctMembers.length - 2}` : ''}`
         : '';
-      const timestamp = roomActivityTime(item);
-      const activity = timestamp
-        ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(timestamp)
-        : 'No activity time';
-      const count = (item.messages || []).filter(message => ['user', 'agent'].includes(message.role) && message.delivery !== 'completed-link').length;
+      const activity = timestamp ? activityDate.format(timestamp) : 'No activity time';
+      let count = 0;
+      for (const message of item.messages || []) {
+        if (['user', 'agent'].includes(message.role) && message.delivery !== 'completed-link') count++;
+      }
       const details = [memberSummary, activity, `${count} ${count === 1 ? 'message' : 'messages'}`].filter(Boolean);
       return { id: item.id, name, search: [name, ...members, activity, `${count} messages`].join(' ').toLocaleLowerCase(), base: [name, ...details].join(' · ') };
     }).filter(item => !destinationQuery || item.search.includes(destinationQuery));
@@ -1080,7 +1416,7 @@ function updateMessageSelectionToolbar(room = activeRoom()) {
       return `<option value="${escapeHtml(item.id)}">${escapeHtml(item.base + suffix)}</option>`;
     });
     destination.innerHTML = `<option value="">Choose a conversation</option>${options.join('')}`;
-    if (rooms.some(item => item.id === previous)) destination.value = previous;
+    if (destinationLabels.some(item => item.id === previous)) destination.value = previous;
     destination.disabled = !rooms.length;
     if (!rooms.length) destination.options[0].textContent = 'No other chats yet';
     else if (!options.length) destination.options[0].textContent = 'No chats match that filter';
@@ -1180,8 +1516,9 @@ async function refreshRoomReplies() {
   try { const result = await api('/api/rooms'); state.data.rooms=result.rooms; renderRooms(); }
   catch(error) { notify(error.message,true); }
 }
-async function cancelLinkedRoomReply(requestId) {
-  try { await api(`/api/rooms/${encodeURIComponent(activeRoom().id)}/stop`,{method:'POST',body:JSON.stringify({requestId})}); await refreshRoomReplies(); }
+async function cancelLinkedRoomReply(requestId, linkedMessageId) {
+  if (!linkedMessageId) return notify('Refresh this chat to find the pending request.', true);
+  try { await api(`/api/rooms/${encodeURIComponent(activeRoom().id)}/stop`,{method:'POST',body:JSON.stringify({requestId,linkedMessageId})}); await refreshRoomReplies(); }
   catch(error) { notify(error.message,true); }
 }
 
@@ -1197,13 +1534,22 @@ async function resumeRoomReply() {
   } catch(error) { notify(error.message,true); }
 }
 
-async function setRoomArchived(roomId, archived) {
+async function setRoomArchived(roomId, archived, fromHistory = false) {
   const room = state.data.rooms.find((item) => item.id === roomId);
   if (!room) return;
-  if (archived && !await userConfirm('Archive this chat?', 'Its messages and agents stay on this device. You can restore it from Archived chats.', 'Archive chat')) return;
+  const archiveTranscript = fromHistory && window.HexiGridCallHistory?.transcriptSnapshot(room);
+  const busy = () => fromHistory && (!archiveTranscript || window.HexiGridLiveCall?.activeCall() || activeRoom()?.id === roomId);
+  if (busy()) return notify('Finish the call or reply and review the transcript before archiving.', true);
+  const title = fromHistory ? `Archive ${callRoomDisplayName(room)}?` : 'Archive this chat?';
+  if (archived && !await userConfirm(title, 'Its messages and agents stay on this device. You can restore it from Archived chats.', 'Archive chat')) return;
+  if (busy()) return notify('Call activity changed. Review the transcript before archiving.', true);
   try {
-    const response = await api(`/api/rooms/${encodeURIComponent(room.id)}`, { method: 'PATCH', body: JSON.stringify({ archived }) });
-    Object.assign(room, response.room);
+    const response = await api(`/api/rooms/${encodeURIComponent(room.id)}`, { method: 'PATCH', body: JSON.stringify({ archived, ...(archiveTranscript && { archiveTranscript }) }) });
+    Object.assign(state.data.rooms.find(item => item.id === roomId) || room, response.room);
+    if (fromHistory) {
+      renderRooms();
+      return notify('Transcript moved to Archived chats. You can restore it there.');
+    }
     state.activeRoomId = archived ? state.data.rooms.find((item) => !item.archived)?.id : room.id;
     setMobileRoomView('chat');
     renderAll();
@@ -1215,24 +1561,144 @@ async function updateRoomAgents() {
   const room = activeRoom();
   if (!room) return;
   const checked = $$("[data-agent-toggle]:checked").map((input) => input.dataset.agentToggle);
-  const selected = [...room.agentIds.filter(id => checked.includes(id)),...checked.filter(id => !room.agentIds.includes(id))];
+  const pending = pendingRoomResponders.get(room.id);
+  const prior = pending || room.agentIds;
+  const selected = [...prior.filter(id => checked.includes(id)), ...checked.filter(id => !prior.includes(id))];
+  pendingRoomResponders.set(room.id, selected);
+  // A single writer per room keeps rapid edits ordered, including across room refreshes.
+  if (pending) return;
   try {
-    const response = await api(`/api/rooms/${room.id}`, { method: "PATCH", body: JSON.stringify({ agentIds: selected }) });
-    Object.assign(room, response.room); renderRooms();
-  } catch (error) { notify(error.message, true); renderRooms(); }
+    renderRooms();
+    let submitted;
+    do {
+      submitted = pendingRoomResponders.get(room.id);
+      const response = await api(`/api/rooms/${room.id}`, { method: "PATCH", body: JSON.stringify({ agentIds: submitted }) });
+      const current = state.data?.rooms?.find(item => item.id === room.id);
+      if (!current || current.archived) return;
+      current.agentIds = response.room.agentIds;
+    } while (pendingRoomResponders.get(room.id) !== submitted);
+  } catch (error) { notify(error.message, true); }
+  finally {
+    pendingRoomResponders.delete(room.id);
+    if (state.data) renderRooms();
+    void applyRoomEvents();
+  }
+}
+
+function chatFileSize(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  return bytes < 1048576 ? (bytes / 1024).toFixed(1) + ' KiB' : (bytes / 1048576).toFixed(1) + ' MiB';
+}
+
+function chatFileDownloads(room, message) {
+  if (message.role !== 'user' || !Array.isArray(message.attachments) || !message.attachments.length) return '';
+  const standalone = window.HexiGridStandalone?.isActive?.();
+  const base = '/api/rooms/' + encodeURIComponent(room.id) + '/messages/' + encodeURIComponent(message.id) + '/attachments/';
+  const files = message.attachments.map(file => {
+    if (!file?.id || !file.name) return '';
+    const name = escapeHtml(file.name);
+    const source = standalone ? window.HexiGridStandalone.chatAttachmentUrl?.(room.id, message.id, file.id)
+      : base + encodeURIComponent(file.id);
+    if (!source) return `<div class="chat-attachment"><span>${name} · Original unavailable on this device</span></div>`;
+    const url = escapeHtml(source);
+    const image = ['image/png', 'image/jpeg', 'image/webp'].includes(file.mimeType)
+      ? `<img loading="lazy" src="${url}" alt="">` : '';
+    return `<div class="chat-attachment">${image}<span>${name}</span><small>${chatFileSize(file.bytes)}</small><a class="text-button" href="${url}" download="${name}" aria-label="Download ${name}">Download</a></div>`;
+  });
+  return `<div class="chat-attachments">${files.join('')}</div>`;
+}
+
+function renderPendingChatFiles(room) {
+  const list = document.querySelector('#chatPendingFiles');
+  if (!list) return;
+  const files = roomComposerFiles.get(room?.id) || [];
+  const sending = state.chatTurn?.roomId === room?.id && !!room;
+  document.querySelector('#chatAttachFiles').disabled = !room || sending;
+  list.hidden = !files.length;
+  const rows = files.map((file, index) => {
+    const name = escapeHtml(file.name);
+    return `<div class="chat-attachment"><span>${name}</span><small>${chatFileSize(file.size)}</small><button type="button" class="text-button" data-remove-chat-file="${index}" aria-label="Remove ${name}"${sending ? ' disabled' : ''}>Remove</button></div>`;
+  });
+  if (files.length) rows.push('<small>Sending shares these files with the selected agents. Up to 8 files, 6 MiB total.</small>');
+  const markup = rows.join('');
+  if (list.innerHTML !== markup) list.innerHTML = markup;
+}
+
+function validateChatFiles(files) {
+  if (files.length > 8) throw new Error('Choose up to 8 files per message.');
+  if (files.some(file => !file.size)) throw new Error('Choose a nonempty file.');
+  if (files.reduce((total, file) => total + file.size, 0) > 6 * 1024 * 1024) {
+    throw new Error('Choose files that total 6 MiB or less.');
+  }
+}
+
+async function encodeChatFiles(files) {
+  validateChatFiles(files);
+  return Promise.all(files.map(async file => ({
+    name: file.name, mimeType: file.type || 'application/octet-stream',
+    data: window.HexiGridBrowserCrypto.bytesToBase64(new Uint8Array(await file.arrayBuffer()))
+  })));
+}
+
+function initializeChatFiles() {
+  const picker = document.querySelector('#chatFilePicker');
+  let pickerRoomId;
+  document.querySelector('#chatAttachFiles').addEventListener('click', () => {
+    pickerRoomId = activeRoom()?.id;
+    if (!pickerRoomId) return notify('Create a chat first.', true);
+    picker.click();
+  });
+  picker.addEventListener('change', () => {
+    const selected = Array.from(picker.files);
+    picker.value = '';
+    if (!selected.length) return;
+    const room = activeRoom();
+    if (!room || room.id !== pickerRoomId || state.chatTurn?.roomId === room.id) {
+      return notify('The chat changed. Choose your files again.', true);
+    }
+    const files = [...(roomComposerFiles.get(room.id) || []), ...selected];
+    try { validateChatFiles(files); } catch (error) { return notify(error.message, true); }
+    roomComposerFiles.set(room.id, files);
+    rememberChatDraftProject();
+    renderPendingChatFiles(room);
+    document.querySelector('#chatInput').focus();
+  });
+  document.querySelector('#chatPendingFiles').addEventListener('click', event => {
+    const remove = event.target.closest('[data-remove-chat-file]');
+    const room = activeRoom();
+    if (!remove || !room || state.chatTurn?.roomId === room.id) return;
+    const files = roomComposerFiles.get(room.id).filter((_, i) => i !== Number(remove.dataset.removeChatFile));
+    if (files.length) roomComposerFiles.set(room.id, files);
+    else roomComposerFiles.delete(room.id);
+    rememberChatDraftProject();
+    renderPendingChatFiles(room);
+  });
 }
 
 function handleChatComposerKeydown(event) {
   if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey ||
       event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
   event.preventDefault();
-  if (!event.repeat && event.currentTarget.value.trim()) {
-    event.currentTarget.form?.querySelector('button[type="submit"]')?.click();
-  }
+  if (event.repeat || (!event.currentTarget.value.trim() && !roomComposerFiles.has(roomComposerId))) return;
+  const form = event.currentTarget.form;
+  const send = form?.querySelector('button[type="submit"]');
+  if (send && !send.disabled) form.requestSubmit(send);
 }
 
 function initializeChatControls() {
   setChatListCollapsed(window.HexiGridPreferences.getItem('hexigrid-chat-list-collapsed') === 'on');
+  initializeChatFiles();
+  const composer = document.querySelector('#chatForm');
+  for (const type of ['paste', 'dragover', 'drop']) {
+    composer.addEventListener(type, event => {
+      const data = event.clipboardData || event.dataTransfer;
+      if (!data?.types.includes('Files')) return;
+      if (type === 'dragover') return event.preventDefault();
+      const includesText = type === 'paste' && data.types.includes('text/plain');
+      if (!includesText) event.preventDefault();
+      notify('No file was attached. Choose + → Attach file or image.', true);
+    });
+  }
   for (const menu of document.querySelectorAll('#chatActions, #chatApprovals, #roomActions')) {
     document.addEventListener('click', event => {
       if (menu.open && (!menu.contains(event.target) || event.target.closest('button'))) menu.open = false;
@@ -1246,29 +1712,87 @@ function initializeChatControls() {
   }
 }
 
-async function sendChat(event) {
+async function sendChat(event, reactionInvite, textOnly = false) {
   event.preventDefault();
   if (state.chatTurn) return;
   const room = activeRoom();
   const input = $("#chatInput");
-  const content = input.value.trim();
-  if (!content) return;
+  const draftText = input.value;
+  const typed = draftText.trim();
+  const files = reactionInvite || textOnly ? undefined : roomComposerFiles.get(room?.id);
+  if (textOnly && roomComposerFiles.has(room?.id)) return notify('Review the attached files and use Send message.', true);
+  if (!reactionInvite && !typed && !files) return;
+  if (files && isStandaloneBrowser() && !window.HexiGridStandalone?.chatAttachmentUrl) {
+    return notify('This device cannot save chat attachments yet. Your files are still in the draft.', true);
+  }
+  const content = reactionInvite?.content ?? (typed || 'Shared a file');
   if (!room) return notify("Create a chat first.", true);
-  if (!room.agentIds.length) return notify("Select at least one agent first.", true);
+  if (pendingRoomResponders.has(room.id)) return notify('Wait for the responder changes to save before sending.');
+  const expectedResponders = JSON.stringify(room.agentIds);
+  const respondersChanged = () => pendingRoomResponders.has(room.id) || activeRoom()?.id !== room.id ||
+    JSON.stringify(activeRoom()?.agentIds) !== expectedResponders || (files && room.agentIds.some(id => !agent(id)));
+  const responderIds = reactionInvite ? room.agentIds.filter(id => id === reactionInvite.recipientId) : room.agentIds;
+  if (!responderIds.length) return notify("Select at least one agent first.", true);
   if (remoteRoomReply(room) || replyTransferTools?.transferredReplyIsWaiting(room)) return notify('Keep the draft until the other device releases this reply.', true);
   const expectedMemoryProjectId = room.memoryProjectId || null;
-  if (roomComposerProjects.has(room.id) && roomComposerProjects.get(room.id) !== expectedMemoryProjectId) {
+  if (!reactionInvite && roomComposerProjects.has(room.id) && roomComposerProjects.get(room.id) !== expectedMemoryProjectId) {
     const destination = expectedMemoryProjectId ? `“${expectedMemoryProjectId}”` : 'general memory';
     if (!await userConfirm('Send draft in this project?', `This chat’s Memory project changed while you were writing. Send the draft using ${destination}?`, 'Send draft')) return;
     const current = activeRoom();
     if (state.chatTurn || current?.id !== room.id || (current.memoryProjectId || null) !== expectedMemoryProjectId ||
-        input.value.trim() !== content) return;
+        input.value.trim() !== typed) return;
   }
-  roomComposerProjects.set(room.id, expectedMemoryProjectId);
-  roomComposerRecoveryHints.delete(room.id);
+  if (!reactionInvite && window.HexiGridChatWork) {
+    if (!await window.HexiGridChatWork.prepare(room, typed, input) || state.chatTurn ||
+        activeRoom()?.id !== room.id || input.value.trim() !== typed ||
+        (activeRoom()?.memoryProjectId || null) !== expectedMemoryProjectId) return;
+  }
+  if (respondersChanged()) return notify('The responders changed. Check them before sending again.');
+  if (!files && !textOnly && !reactionInvite && window.HexiGridCreations?.offer(room,content)) return;
+  const currentDots = () => (state.data?.agentLinks || []).filter(link => link.dotRelay && link.authorizationStatus === 'connected' &&
+    link.capabilities?.includes('messages') && responderIds.includes(link.agentId));
+  const httpsDots = currentDots();
+  if (httpsDots.length && isHostBrowser() && !isStandaloneBrowser()) {
+    const selectedLinks = () => JSON.stringify(currentDots().map(link => [link.id,link.agentId]));
+    const expectedLinks = selectedLinks();
+    const mode = window.HexiGridChatWorkMode?.chatWorkMode(room);
+    const unchanged = () => !state.chatTurn && activeRoom()?.id === room.id &&
+      !activeRoom().archived && !remoteRoomReply(activeRoom()) && !replyTransferTools?.transferredReplyIsWaiting(activeRoom()) &&
+      window.HexiGridChatWorkMode?.chatWorkMode(activeRoom()) === mode && input.value === draftText &&
+      (activeRoom()?.memoryProjectId || null) === expectedMemoryProjectId &&
+      (reactionInvite || roomComposerFiles.get(room.id) === files) &&
+      !respondersChanged() && selectedLinks() === expectedLinks;
+    try {
+      const checks = await Promise.all(httpsDots.map(link => api('/api/network/dot-relay?id=' + encodeURIComponent(link.id))));
+      if (!unchanged()) return;
+      if (checks.some(check => !check.running)) {
+        if (checks.some(check => !check.canResume)) {
+          return notify('Go to Connections → ChatGPT Dots and choose Copy reconnect instructions beside this Dot. Your draft is saved.', true);
+        }
+        const ok = await userConfirm('Resume the Dot relay?', 'Reopen the encrypted Dot relay through srv.us on this PC. The Gmail watch will receive its encrypted address with this message.', 'Start and send');
+        if (!ok || !unchanged()) return;
+        await window.hexigridDotRelayRequest(
+          () => api('/api/network/dot-relay/resume',{method:'POST',body:JSON.stringify({id:httpsDots[0].id,approved:true,forMessage:true,watchRevision:checks[0].watchRevision})}),
+          unchanged, input);
+        if (!unchanged()) return;
+        const resumed = await Promise.all(httpsDots.map(link => api('/api/network/dot-relay?id=' + encodeURIComponent(link.id))));
+        if (!unchanged()) return;
+        if (resumed.some((check,i) => !check.running || !check.canResume || check.watchRevision !== checks[i].watchRevision)) {
+          return notify('A Dot connection changed. Check its Gmail watch in Connections before sending. Your draft is saved.', true);
+        }
+      }
+    } catch (error) { return notify(error.message + ' Your draft is saved.', true); }
+  }
+  if (!reactionInvite) {
+    if (roomComposerFiles.get(room.id) !== files) return notify('The attachments changed. Review the draft before sending.', true);
+    roomComposerProjects.delete(room.id);
+    roomComposerDrafts.delete(room.id);
+    roomComposerRecoveryHints.delete(room.id);
+    input.value = '';
+  }
   const turn = { roomId: room.id, requestId: crypto.randomUUID(), controller: new AbortController(), saved: false, stopping: false };
   state.chatTurn = turn;
-  input.value = ""; renderRooms();
+  renderRooms();
   try {
     if (window.HexiGridAndroidProviderHttp) {
       const workspace = state.data;
@@ -1277,32 +1801,63 @@ async function sendChat(event) {
       const links = await api('/api/agent-links', { signal: turn.controller.signal, reportConnectivity: false }).catch(() => null);
       turn.controller.signal.throwIfAborted();
       if (state.data !== workspace || activeRoom()?.id !== room.id) throw new Error('The workspace changed. Send the saved draft again.');
+      if (respondersChanged()) throw new Error('The responders changed. Check them before sending again.');
       if (Array.isArray(links?.connections)) workspace.agentLinks = links.connections;
     }
-    const hostParticipants=room.agentIds.map(id=>agent(id)).filter(Boolean);
+    const hostParticipants=responderIds.map(id=>agent(id)).filter(Boolean);
     const linkedOnly = hostParticipants.length > 0 && hostParticipants.every(participant => isLinkedRoomAgent(participant));
+    const attachments = files ? await encodeChatFiles(files) : undefined;
+    if (files) {
+      for (const participant of hostParticipants) {
+        if (window.HexiGridAndroidProviderHttp && isLinkedRoomAgent(participant)) {
+          throw new Error('Phone Link supports text only. Remove the files or choose another responder.');
+        }
+        const model = modelInfo(participant.model);
+        if (model?.browser && !isLinkedRoomAgent(participant)) {
+          if (!window.HexiGridBrowserChat?.checkLocalAttachments) throw new Error('This on-device model cannot receive attachments yet. Your files are still in the draft.');
+          await window.HexiGridBrowserChat.checkLocalAttachments(model.remoteModel, attachments, state.data.settings);
+        }
+      }
+      turn.controller.signal.throwIfAborted();
+      if (respondersChanged() || roomComposerFiles.get(room.id) !== files ||
+          (activeRoom()?.memoryProjectId || null) !== expectedMemoryProjectId) {
+        throw new Error('The chat changed while reading the files. Review the draft before sending.');
+      }
+    }
+    function saveSentDraft(result) {
+      if (files) {
+        const owner = result.room?.messages?.findLast(message => message.role === 'user' &&
+          (!result.ownerMessageId || message.id === result.ownerMessageId));
+        if (owner?.attachments?.length !== files.length) {
+          throw new Error('The server did not confirm the attachments. Check the chat before trying again.');
+        }
+        roomComposerFiles.delete(room.id);
+      }
+      Object.assign(room, result.room);
+      turn.saved = true;
+    }
     if ((window.HexiGridAndroidProviderHttp && linkedOnly) || (typeof isStandaloneBrowser==='function' && !isStandaloneBrowser() && hostParticipants.every(participant=>isLinkedRoomAgent(participant) || !modelInfo(participant.model)?.browser))) {
-      const accepted=await api(`/api/rooms/${room.id}/turns`,{method:'POST',body:JSON.stringify({content,agentIds:room.agentIds,requestId:turn.requestId,expectedMemoryProjectId})});
-      Object.assign(room,accepted.room); turn.saved=true;
-      roomComposerProjects.delete(room.id);
+      const accepted=await api(`/api/rooms/${room.id}/turns`,{method:'POST',body:JSON.stringify({content,agentIds:responderIds,requestId:turn.requestId,expectedMemoryProjectId,attachments})});
+      saveSentDraft(accepted);
       renderAll();
       return;
     }
-    let response = await api(`/api/rooms/${room.id}/messages/user`, { method: "POST", body: JSON.stringify({ content, agentIds: room.agentIds, expectedMemoryProjectId }) });
-    Object.assign(room, response.room); turn.saved = true;
-    roomComposerProjects.delete(room.id);
+    let response = await api(`/api/rooms/${room.id}/messages/user`, { method: "POST", body: JSON.stringify({ content, agentIds: responderIds, expectedMemoryProjectId, attachments }) });
+    saveSentDraft(response);
+    turn.respondingId = responderIds[0];
     const latestOwnerId = room.messages?.findLast(message => message.role === 'user')?.id;
     turn.parentMessageId = response.ownerMessageId || latestOwnerId || null;
     if (response.ownerMessageId && response.ownerMessageId !== latestOwnerId) throw new Error('The chat changed before this reply started.');
     renderAll();
-    const participants = room.agentIds.map((agentId) => agent(agentId)).filter(Boolean);
+    const participants = responderIds.map((agentId) => agent(agentId)).filter(Boolean);
     if (typeof isStandaloneBrowser === 'function' && isStandaloneBrowser() && !state.data.settings?.tokenBudget7d && participants.every(item => !modelInfo(item.model)?.browser && !isLinkedRoomAgent(item))) {
-      response = await api(`/api/rooms/${room.id}/messages`, { method: 'POST', signal: turn.controller.signal, body: JSON.stringify({ agentIds: room.agentIds, includeUserMessage: false, requestId: turn.requestId, parentMessageId: turn.parentMessageId, expectedMemoryProjectId, checkpoint: true }) });
+      response = await api(`/api/rooms/${room.id}/messages`, { method: 'POST', signal: turn.controller.signal, body: JSON.stringify({ agentIds: responderIds, includeUserMessage: false, requestId: turn.requestId, parentMessageId: turn.parentMessageId, expectedMemoryProjectId, checkpoint: true }) });
       Object.assign(room, response.room); renderAll();
       return;
     }
     for (const participant of participants) {
       if (turn.controller.signal.aborted) break;
+      turn.respondingId = participant.id;
       const model = modelInfo(participant.model);
       if (model?.browser && !isLinkedRoomAgent(participant)) {
         const modelStatusName = localModelStatusName(model);
@@ -1311,6 +1866,7 @@ async function sendChat(event) {
           const inference = window.HexiGridBrowserChat.completeTurn({
             agent: participant,
             room,
+            attachments,
             settings: state.data.settings,
             memories: state.data.memories,
             modelId: model.remoteModel,
@@ -1323,7 +1879,9 @@ async function sendChat(event) {
               if (turn.controller.signal.aborted) return;
               const status = $("#composerHint");
               if (progress?.generating) {
-                turn.localProgress = `Generating locally with ${modelStatusName}…`;
+                turn.localProgress = progress.processingPrompt ? 'Reading your message on this device…'
+                  : Number.isFinite(progress.characters) ? `Generating locally · ${progress.characters} characters`
+                  : `Generating locally with ${modelStatusName}…`;
                 if (activeRoom()?.id === turn.roomId) status.textContent = turn.localProgress;
                 return;
               }
@@ -1373,7 +1931,7 @@ async function sendChat(event) {
       renderAll();
       const queued = response.replies?.find(message => message.linkedTurn?.status === 'queued');
       if (queued) {
-        turn.localProgress = `Message queued for ${participant.name}. Other agents can reply while this Link waits.`;
+        turn.localProgress = `Waiting for ${participant.name}…`;
         if (activeRoom()?.id === turn.roomId) $("#composerHint").textContent = turn.localProgress;
       }
     }
@@ -1386,25 +1944,32 @@ async function sendChat(event) {
       }
       if (turn.saved) roomComposerRecoveryHints.set(room.id, 'A reply could not be completed. Your message is saved above. Check the model connection and try again.');
     }
-    if (!turn.saved) {
-      roomComposerDrafts.set(room.id, content);
-      if (activeRoom()?.id === room.id) input.value = content;
+    if (!reactionInvite && !turn.saved) {
+      const here = activeRoom()?.id === room.id;
+      const draft = here ? input.value : roomComposerDrafts.get(room.id);
+      const recovered = draftText && draft ? `${draftText}\n\n${draft}` : draftText || draft || '';
+      roomComposerDrafts.set(room.id, recovered);
+      roomComposerProjects.set(room.id, expectedMemoryProjectId);
+      if (here) input.value = recovered;
     }
   }
   finally {
     if (turn.stopping) await turn.stopPromise;
     if (state.chatTurn === turn) state.chatTurn = null;
     renderRooms();
-    if (turn.localInferenceFailed && !turn.controller.signal.aborted) {
-      roomComposerDrafts.set(room.id, content);
+    const here = activeRoom()?.id === room.id;
+    const draft = here ? input.value : roomComposerDrafts.get(room.id);
+    if (!reactionInvite && turn.localInferenceFailed && !turn.controller.signal.aborted && !draft?.trim()) {
+      roomComposerDrafts.set(room.id, draftText);
+      if (files) roomComposerFiles.set(room.id, files);
       roomComposerProjects.set(room.id, expectedMemoryProjectId);
       roomComposerRecoveryHints.set(room.id, 'The previous prompt is saved above. This composer keeps a retry draft you can edit or send again.');
-      if (activeRoom()?.id === room.id) {
-        input.value = content;
+      if (here) {
+        input.value = draftText;
+        if (files) renderPendingChatFiles(room);
         $("#composerHint").textContent = roomComposerRecoveryHints.get(room.id);
       }
     }
-    if (activeRoom()?.id === room.id) input.focus();
     void applyRoomEvents();
   }
 }
@@ -1412,7 +1977,7 @@ async function sendChat(event) {
 function rememberChatDraftProject() {
   const room = activeRoom();
   if (!room) return;
-  if (!$("#chatInput").value.trim()) roomComposerProjects.delete(room.id);
+  if (!$("#chatInput").value.trim() && !roomComposerFiles.has(room.id)) roomComposerProjects.delete(room.id);
   else if (!roomComposerProjects.has(room.id)) roomComposerProjects.set(room.id, room.memoryProjectId || null);
 }
 

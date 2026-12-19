@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import '../public/browser-crypto.js';
+import '../public/model-cost-policy.js';
 import { applyGoogleWorkspaceRecordChanges, googleWorkspaceRecordChanges, mergeGoogleWorkspaceRecords, openGoogleWorkspaceRecords,
   projectGoogleWorkspaceRecords, sealGoogleWorkspaceRecords } from '../public/google-workspace-backup.mjs';
 
@@ -11,7 +12,7 @@ const createdAt = '2026-12-03T00:00:00.000Z';
 const model = 'provider:fixture-provider:fixture-model';
 const parent = { id: 'msg-owner', role: 'user', author: 'You', content: 'Saved question', createdAt };
 const ids = ['agent-first', 'agent-uncertain', 'agent-last'];
-const initial = () => ({ settings: { approvalPolicy: 'full', workMode: 'converse' }, usage: [], receipts: [], activity: [], memories: [],
+const initial = () => ({ settings: { approvalPolicy: 'full', workMode: 'converse', modelPolicy: 'all-models' }, usage: [], receipts: [], activity: [], memories: [],
   agents: ids.map(id => ({ id, name: id, model, transport: 'browser' })),
   providers: [{ id: 'fixture-provider', modelIds: ['fixture-model'], baseUrl: 'https://fixture.example/v1', kind: 'browser-cloud' }],
   rooms: [{ id: 'room-fixture', agentIds: ids, messages: [parent], name: 'QA conversation', createdAt }] });
@@ -45,7 +46,8 @@ function runRuntime(storage, complete, google = false) {
     HexiGridBrowserProviders: { complete, usageBudgetFeedback: () => ({ limit: null }), estimateTextTokens: () => 1 } };
   if (google) Object.assign(window, { HexiGridGoogle: { native: true, current: () => ({ uid: subject }), workspaceKey: async () => 'synthetic-workspace-key' },
     HexiGridPreferences: { getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value) } });
-  const moduleSource = source.replace(/import\('\/(google-workspace-backup|workspace-media|workspace-folder-review|workspace-reply-transfer|room-discussion)\.mjs'\)/g,
+  window.HexiGridModelCostPolicy = globalThis.HexiGridModelCostPolicy;
+  const moduleSource = source.replace(/import\('\/(google-workspace-backup|workspace-media|workspace-agent-files|workspace-folder-review|workspace-reply-transfer|room-discussion)\.mjs'\)/g,
     (_, name) => `import('${new URL(`../public/${name}.mjs`, import.meta.url).href}')`);
   vm.runInNewContext(moduleSource, { window, URL, crypto, structuredClone, AbortController, AbortSignal, TextEncoder, location: { origin: 'https://fixture.example' } },
     { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER });
@@ -75,6 +77,110 @@ test('standalone reassigns profiles to the same authorized account without keepi
   assert.equal(saved.instructions, 'Keep my task history');
   assert.equal(storage.state.rooms[0].messages[0].id, parent.id);
   await assert.rejects(setModel(ids[0], 'provider:fixture-provider:missing'), /selected model is unavailable/);
+});
+
+async function disconnectedWorkspace(t, transport = 'agent-link') {
+  const state = initial();
+  Object.assign(state.providers[0], { enabled: true, name: 'QA model', apiStyle: 'openai-chat' });
+  if (transport === 'ilands-link') {
+    Object.assign(state.providers[0], { kind: 'browser-webllm', local: true, baseUrl: 'browser://webllm', apiStyle: 'browser-webllm' });
+    state.settings.modelPolicy = 'free-only';
+  }
+  Object.assign(state.agents[0], { transport, model: '', createdAt, continuityLineage: { id: 'lineage-origin' },
+    instructions: 'Keep these instructions', autonomy: { enabled: true, allowMetered: true, allowWakeEmail: true },
+    ilandsChatEmail: true, ilandsChatEmailSender: 'fixture@example.test', dotWake: { enabled: true },
+    bindings: { tools: { saved: true } } });
+  state.tasks = [{ agentId: ids[0], status: 'running' }, { agentId: ids[1], status: 'running' }];
+  state.agentLinks = [{ id: 'link-fixture', agentId: ids[0], tokenHash: 'A'.repeat(43), status: 'connected',
+    identity: { name: 'QA paired agent', framework: 'ilands' }, capabilities: ['messages'],
+    selfManagementEnabled: false, connectedAt: createdAt }];
+  const context = vm.createContext({ URL, crypto, structuredClone, TextEncoder, TextDecoder, atob, btoa,
+    location: { origin: 'https://fixture.example' }, HexiGridModelCostPolicy: globalThis.HexiGridModelCostPolicy });
+  context.window = context;
+  for (const file of ['browser-crypto.js', 'browser-vault.js']) {
+    vm.runInContext(await readFile(new URL('../public/' + file, import.meta.url), 'utf8'), context);
+  }
+  vm.runInContext(source, context);
+  const vault = context.HexiGridBrowserVault;
+  await vault.selectWorkspace('temporary');
+  t.after(async () => { vault.lock(); assert.equal((await vault.status()).configured, false); });
+  await vault.setup('public-disposable-QA-fixture-only', state);
+  const change = overrides => context.HexiGridStandalone.request('/api/agents/' + ids[0] + '/continue-independently', {
+    method: 'POST', body: JSON.stringify({ model, disconnected: true, reviewedProfileAt: createdAt,
+      approved: true, acceptPartialSync: true, ...overrides }) });
+  return { vault, change };
+}
+
+test('standalone keeps the original profile after synced Link revocation or deletion until the owner chooses a model', async t => {
+  for (const transport of ['agent-link', 'ilands-link']) {
+    const { vault, change } = await disconnectedWorkspace(t, transport);
+    const state = vault.read();
+    await assert.rejects(change(), /Disconnect the Link on its host/);
+    const key = 'agent-link:link-fixture';
+    const before = projectGoogleWorkspaceRecords(state)[key];
+    const after = transport === 'agent-link' ? { ...before, status: 'revoked', revokedAt: createdAt } : null;
+    applyGoogleWorkspaceRecordChanges(state, [{ key, before, after }]);
+    assert.equal(state.agents[0].transport, transport);
+    assert.equal(state.agents[0].model, '');
+    state.agentLinks.push({ id: 'return-only', agentId: ids[0], purpose: 'profile-return', status: 'connected' });
+    await vault.write(state);
+    const result = await change();
+    const reopened = await vault.unlock('public-disposable-QA-fixture-only');
+    const saved = reopened.agents[0];
+    assert.equal(result.connection, null);
+    assert.equal(result.agent.id, ids[0]);
+    assert.equal(saved.transport, 'browser');
+    assert.equal(saved.status, 'local_ready');
+    assert.equal(saved.bindings.cognition.model, model);
+    assert.deepEqual(saved.bindings.tools, { saved: true });
+    assert.equal(saved.instructions, 'Keep these instructions');
+    assert.equal(saved.continuityLineage.id, 'lineage-origin');
+    assert.equal(saved.ilandsChatEmail, false);
+    assert.equal(saved.dotWake, null);
+    assert.equal(saved.autonomy.enabled, false);
+    assert.deepEqual(reopened.tasks.map(task => task.status), ['paused', 'running']);
+    assert.deepEqual(reopened.rooms, state.rooms);
+    assert.deepEqual(reopened.agentLinks, state.agentLinks);
+    assert.equal(reopened.receipts[0].action, 'agent:continue-independently');
+    const route = projectGoogleWorkspaceRecords(reopened)['provider-route:' + ids[0]];
+    assert.equal(route?.model, transport === 'agent-link' ? model : undefined);
+    await assert.rejects(change(), /profile changed/);
+  }
+});
+
+test('standalone continuation rechecks review, policy, credential, restore state and concurrent pairing at the write boundary', async t => {
+  const { vault, change } = await disconnectedWorkspace(t);
+  const state = vault.read();
+  const link = state.agentLinks[0];
+  Object.assign(link, { status: 'revoked', restoreLinkSyncPending: true });
+  await vault.write(state);
+  await assert.rejects(change(), /Finish restoring/);
+  delete link.restoreLinkSyncPending;
+  await vault.write(state);
+  for (const body of [{ approved: false }, { acceptPartialSync: false }, { reviewedProfileAt: 'old' },
+    { linkId: link.id }, { disconnected: false }, { model: 'harness:codex:default' }, { model: '' },
+    { codexPoolAccountId: 'unrelated' }, { modelReasoningEffort: 2 }]) {
+    await assert.rejects(change(body), error => [400, 409].includes(error.status));
+  }
+  state.settings.modelPolicy = 'free-only';
+  await vault.write(state);
+  await assert.rejects(change(), /model is unavailable/);
+  state.settings.modelPolicy = 'all-models';
+  state.providers[0].credentialRef = 'missing';
+  await vault.write(state);
+  await assert.rejects(change(), /model is unavailable/);
+  delete state.providers[0].credentialRef;
+  await vault.write(state);
+  const changing = change();
+  link.status = 'connected';
+  await Promise.all([vault.write(state), assert.rejects(changing, /Disconnect the Link on its host/)]);
+  const saved = vault.read();
+  assert.equal(saved.agents[0].model, '');
+  assert.deepEqual(saved.receipts, []);
+  assert.equal(saved.tasks[0].status, 'running');
+  link.status = 'stale';
+  await vault.write(state);
+  assert.equal((await change()).agent.model, model);
 });
 
 test('a phone finishes its in-flight reply and releases only the remaining responders to the requested desktop', async () => {

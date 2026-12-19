@@ -1,4 +1,4 @@
-import { createOAuthSessions } from './chatgpt-plan.mjs';
+import { createOAuthSessions } from './oauth-sessions.mjs';
 import { createDeviceSignIn } from './device-oauth.mjs';
 import { providerReasoningMetadata } from './provider-reasoning.mjs';
 
@@ -32,8 +32,8 @@ function sessionFrom(tokens, previous) {
 }
 
 export function createHuggingFaceSessions({ read, write, remove, fetcher = fetch }) {
-  return createOAuthSessions({ read, write, remove, label: 'Hugging Face', refresh: async session => {
-    if (session.expiresAt > Date.now() + 60_000) return session;
+  return createOAuthSessions({ read, write, remove, label: 'Hugging Face', refresh: async (session, { force = false } = {}) => {
+    if (!force && session.expiresAt > Date.now() + 60_000) return session;
     if (!session.refreshToken || !registeredHuggingFaceClientId(session)) throw new Error('Reconnect this Hugging Face account.');
     const response = await request(fetcher, `${origin}/oauth/token`, { fields: { client_id: session.clientId, grant_type: 'refresh_token', refresh_token: session.refreshToken } });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 400 ? 'Reconnect this Hugging Face account.' : `Hugging Face returned HTTP ${response.status} while renewing its session.`);

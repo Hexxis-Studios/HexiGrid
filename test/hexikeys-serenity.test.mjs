@@ -5,7 +5,7 @@ import { validateHexiKeysCaptureRequest } from '../lib/hexikeys-bridge.mjs';
 
 test('signed agent capture requests queue only bounded metadata for the embedded owner page', async () => {
   const calls = [], receipts = [];
-  const connection = { id: 'signed-link-fixture', agentId: 'serenity-fixture' };
+  const connection = { id: 'signed-link-fixture', agentId: 'aster-fixture' };
   const now = Date.now();
   const addon = createEmbeddedHexiKeysAddon({
     vault: { status: async () => ({ unlocked: true }), consumeReference: async () => ({ value: 'never-returned-here' }) },
@@ -21,9 +21,9 @@ test('signed agent capture requests queue only bounded metadata for the embedded
   assert.equal(Object.hasOwn(queued[0], 'value'), false);
   assert.equal(JSON.stringify(queued).includes('never-returned-here'), false);
   assert.deepEqual(calls, [
-    { operation: 'use', actor: 'serenity-fixture' },
-    { operation: 'use', actor: 'serenity-fixture' },
-    { operation: 'read', actor: 'serenity-fixture' },
+    { operation: 'use', actor: 'aster-fixture' },
+    { operation: 'use', actor: 'aster-fixture' },
+    { operation: 'read', actor: 'aster-fixture' },
   ]);
   assert.equal(receipts[0].action, 'capture-request');
   await assert.rejects(Promise.resolve().then(() => validateHexiKeysCaptureRequest({ ...request, value: 'must-not-be-accepted' })));

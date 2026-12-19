@@ -236,7 +236,9 @@ export function assertAgentProfileSyncWrite(workspace, { subject, request, manag
   if (!current.enabled && request.enable !== true) {
     throw Object.assign(new Error('Enable encrypted agent sync on this device first.'), { status: 409, code: 'AGENT_PROFILE_SYNC_DISABLED' });
   }
-  if ((!current.enabled || workspace.settings.approvalPolicy === 'ask') && request.approved !== true) {
+  // Workspace sign-in authorizes ongoing sync for this account. Standalone
+  // profile sharing still follows the owner's separate approval setting.
+  if ((!current.enabled || (!managed && workspace.settings.approvalPolicy === 'ask')) && request.approved !== true) {
     throw Object.assign(new Error('Approve encrypted agent profile sync on this device.'), { status: 409, code: 'AGENT_PROFILE_SYNC_APPROVAL_REQUIRED' });
   }
   if (!sameValue(workspaceProfiles(workspace.agents, managed), portableAgentProfiles(request.expectedProfiles, managed))) {
@@ -389,7 +391,7 @@ async function reconcileCloudRevisions(revisions, review, deviceProfiles, manage
  * sending it, so retrying can use the same Drive ID even after an app restart.
  */
 export async function synchronizeAgentProfiles({ local, cloud, subject, passphrase, enable = false, approved = false, previous,
-  reviewConflicts, managed = false }, crypto = globalThis.HexiGridBrowserCrypto) {
+  reviewConflicts, managed = false, readInitialProfiles }, crypto = globalThis.HexiGridBrowserCrypto) {
   const keyBySalt = new Map();
   let familySalt;
   const keyFor = salt => {
@@ -438,11 +440,22 @@ export async function synchronizeAgentProfiles({ local, cloud, subject, passphra
     revisions.set(saved.revision, saved);
   }
   const listing = (await cloud.listRevisions()).slice().sort();
-  if (current.enabled && current.version === previous?.local?.version &&
+  if (current.enabled && previous?.local && current.version === previous.local.version &&
       sameValue(current.profiles, previous.local.profiles) && sameValue(listing, previous.listing)) return previous;
   const synced = (local, ids = listing) => ({ status: 'synced', local, listing: ids });
-  for (const revision of listing) {
-    if (!revisions.has(revision)) revisions.set(revision, await open(revision, await cloud.readRevision(revision)));
+  // Overlap a small number of independent Drive reads. A revision can be
+  // several MiB. Keep decryption and parent traversal in stable listing order
+  // and drain the current batch before exiting on a failed read.
+  const missing = listing.filter(id => !revisions.has(id));
+  for (let start = 0; start < missing.length; start += 4) {
+    const batch = missing.slice(start, start + 4);
+    const results = await Promise.allSettled(batch.map(async id => cloud.readRevision(id)));
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'rejected') throw result.reason;
+      const id = batch[index];
+      revisions.set(id, await open(id, result.value));
+      results[index] = undefined;
+    }
   }
   let reviewed = false;
   const review = approved && reviewConflicts ? async (...args) => {
@@ -452,6 +465,11 @@ export async function synchronizeAgentProfiles({ local, cloud, subject, passphra
   } : undefined;
   const remote = await reconcileCloudRevisions(revisions, review, current.profiles, managed);
   if (remote.conflicts.length) return { status: 'conflict', conflicts: remote.conflicts };
+  // An interrupted first sync may have published the workspace backup before
+  // its first profile revision. Use the original profiles as the remote copy.
+  if (managed && !remote.heads.length && !current.checkpoint && readInitialProfiles) {
+    remote.profiles = workspaceProfiles(await readInitialProfiles(), true);
+  }
   const base = current.checkpoint?.profiles ?? [];
   if (current.checkpoint && !sameValue(revisions.get(current.checkpoint.revision)?.profiles, base)) {
     throw new Error('The previous agent sync revision was not found in Drive. Your local profiles were kept.');
@@ -467,7 +485,20 @@ export async function synchronizeAgentProfiles({ local, cloud, subject, passphra
   }
   if (remote.heads.length === 1 && sameValue(plan.profiles, revisions.get(remote.heads[0]).profiles)) {
     const revision = remote.heads[0];
-    if (!current.enabled || current.checkpoint?.revision !== revision || !sameDetails(current.profiles, plan.profiles)) {
+    // Older devices could save the profile checkpoint without its memory ID.
+    // Reapply once the ID is free. Never replace an existing or retired identity.
+    const missing = new Set(), occupied = new Set(), unique = new Map();
+    if (managed) {
+      for (const p of current.profiles) {
+        if (p.memoryLineageId === undefined) missing.add(p.id);
+        else occupied.add(p.memoryLineageId);
+      }
+      for (const { id, memoryLineageId } of plan.profiles) {
+        if (memoryLineageId) unique.set(memoryLineageId, unique.has(memoryLineageId) ? null : id);
+      }
+    }
+    const canAdopt = [...unique].some(([lineage, id]) => missing.has(id) && !occupied.has(lineage));
+    if (!current.enabled || current.checkpoint?.revision !== revision || canAdopt || !sameDetails(current.profiles, plan.profiles)) {
       current = await write(current, plan.profiles, { revision, profiles: plan.profiles });
     }
     return synced(current);

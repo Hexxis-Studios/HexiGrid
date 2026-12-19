@@ -18,7 +18,7 @@ test('removing a Codex pool account requires owner policy and retains all assign
     modelPool: { async removeAccount(accountId) { calls.push(accountId); return { accountId, historyDeleted: false }; } },
     isHostRequest: () => true,
     authenticatedMemoryOwner: () => true,
-    connectorPolicy: (capability, risk, approved) => {
+    requestConnectorPolicy: (_req, capability, risk, approved) => {
       assert.equal(capability, 'external_write');
       assert.equal(risk, 'high');
       assert.equal(approved, true);
@@ -63,7 +63,7 @@ test('account removal preserves reassignment made while the pool is processing i
   const state = { agents: [reassigned, newlyAssigned], settings: {}, receipts: [] };
   const page = vm.createContext({ state, removingCodexPoolAccounts: new Set(), codexPoolRemovalEpoch: new Map(),
     modelPool: { async removeAccount() { reassigned.codexPoolAccountId = 'new'; newlyAssigned.codexPoolAccountId = 'old'; return {}; } },
-    isHostRequest: () => true, authenticatedMemoryOwner: () => true, connectorPolicy: () => null,
+    isHostRequest: () => true, authenticatedMemoryOwner: () => true, requestConnectorPolicy: () => null,
     addReceipt(receipt) { state.receipts.unshift(receipt); }, addActivity() {}, now: () => '2026-11-30T00:00:00.000Z', saveState: async () => {},
     json: (_res, status, body) => ({ status, body }) });
   vm.runInContext(handler, page);
@@ -83,7 +83,7 @@ test('an assignment being verified cannot pin an account removed during verifica
   const page = vm.createContext({ state, removingCodexPoolAccounts: new Set(), codexPoolRemovalEpoch: new Map(),
     modelPool: { verifyPinnedTarget: () => verification, async removeAccount() { return {}; } },
     allowedModel: () => ({ id: 'codex', harnessId: 'codex' }),
-    isHostRequest: () => true, authenticatedMemoryOwner: () => true, connectorPolicy: () => null,
+    isHostRequest: () => true, authenticatedMemoryOwner: () => true, requestConnectorPolicy: () => null,
     addReceipt(receipt) { state.receipts.unshift(receipt); }, addActivity() {}, saveState: async () => {},
     json: (_res, status, body) => ({ status, body }) });
   vm.runInContext(code, page);
@@ -105,7 +105,7 @@ test('workspace details require the local owner and recheck the session after th
     modelPool: { async workspaces(id) { calls++; assert.equal(id, 'pool-1'); if (revokeDuringRead) owner = false; return { supported: true, status: 'checked', workspaces: [] }; } },
     isHostRequest: () => owner,
     authenticatedMemoryOwner: () => owner,
-    connectorPolicy: () => ({ denied: true, error: 'Converse mode disallows agent actions.' }),
+    requestConnectorPolicy: () => ({ denied: true, error: 'Converse mode disallows agent actions.' }),
     json: (_res, status, body) => ({ status, body }),
   });
   vm.runInContext(handler, page);

@@ -27,10 +27,10 @@ test('agent response text becomes bounded speaker segments on the same active li
 
 test('text replies are delivered as agent identity for the owner device voice instead of Windows SAPI', () => {
   openCall();
-  const result = publishVoiceReplyText('link-voice', 'Hello from Serenity.');
+  const result = publishVoiceReplyText('link-voice', 'Hello from Aster.');
   assert.equal(result.deliveryStatus, 'text-ready');
   assert.equal(result.playbackVerified, false);
-  assert.equal(publicVoiceCall().latestReply.text, 'Hello from Serenity.');
+  assert.equal(publicVoiceCall().latestReply.text, 'Hello from Aster.');
   assert.equal(publicVoiceCall().latestReply.outputMode, 'browser-voice');
   assert.equal(readDesktopSpeaker('link-voice').speaker.length, 0);
 });

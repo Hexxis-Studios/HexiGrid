@@ -58,7 +58,7 @@ async function connect({ force = false, openWorkspace = false } = {}) {
   if (connectionPromise) return connectionPromise;
   connectionPromise = (async () => {
     await setPersistence(auth, authPersistence);
-    if (auth.currentUser && !force) return account(null);
+    if (auth.currentUser && !force && !openWorkspace) return account(null);
     const result = await signInWithPopup(auth, openWorkspace ? driveProvider : provider);
     const selected = account(result);
     if (openWorkspace && selected) {
@@ -103,12 +103,19 @@ async function driveRequest(url, options = {}, expectedUid = '', allowedStatuses
   const token = expectedUid ? driveToken : await requireDriveToken();
   const response = await fetch(url, {
     ...options,
+    signal: options.signal || AbortSignal.timeout(120_000),
     headers: { authorization: `Bearer ${token}`, ...(options.headers || {}) },
     redirect: 'error',
     referrerPolicy: 'no-referrer',
   });
   if (!response.ok && !allowedStatuses.includes(response.status)) {
-    if (response.status === 401) driveToken = '';
+    const denied = response.status === 403 ? await response.json().catch(() => null) : null;
+    const missingScope = denied?.error?.details?.some(item => item.reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT') ||
+      denied?.error?.errors?.some(item => item.reason === 'insufficientPermissions');
+    if (response.status === 401 || missingScope) {
+      if (driveToken === token) driveToken = '';
+      throw new Error('Google Drive access is required. Retry and approve Drive access for the linked account.');
+    }
     throw new Error('Google Drive could not complete that backup action. Reconnect Google and try again.');
   }
   if (expectedUid && auth.currentUser?.uid !== expectedUid) throw new Error('The Google account changed. Sign in again to open its workspace.');
@@ -228,7 +235,7 @@ if (capacitor?.getPlatform?.() === 'android') {
   };
   window.HexiGridGoogle = Object.freeze({
     ...browserGoogle, ...android,
-    listBackups: async options => listBackups(options, await backupRequest(options?.uid)),
+    listBackups: async options => listBackups(options, await backupRequest(options?.uid, options?.interactive)),
     uploadBackup: async envelope => uploadBackup(envelope, await backupRequest()),
     downloadBackup: async (fileId, options) => downloadDriveWorkspaceFile(await backupRequest(options?.uid, options?.interactive), fileId, { useRanges: true, onProgress: options?.onProgress }),
     disconnect: async () => { await Promise.all([browserGoogle.disconnect(), android.disconnect()]); },

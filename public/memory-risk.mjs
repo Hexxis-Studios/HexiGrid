@@ -207,13 +207,25 @@ function memoryWriteContent(input) {
 function* writeRiskWindows(value) {
   // Normalize before windowing so format controls cannot conceal a phrase
   // across a boundary. Every input field is already capped by canonical limits.
-  const points = Array.from(normalizeForDetection(value));
+  const normalized = normalizeForDetection(value);
+  if (!normalized) return;
+  if (utf8ByteLength(normalized) <= MAX_CANDIDATE_BYTES) {
+    yield normalized;
+    return;
+  }
+  const points = Array.from(normalized);
+  // Each entry is one code point. Lone surrogates, like the replacement
+  // character emitted by TextEncoder, take three bytes.
+  const widths = Uint8Array.from(points, point => {
+    const code = point.codePointAt(0);
+    return code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  });
   let start = 0;
   while (start < points.length) {
     let end = start;
     let windowBytes = 0;
     while (end < points.length) {
-      const bytes = utf8ByteLength(points[end]);
+      const bytes = widths[end];
       if (windowBytes + bytes > MAX_CANDIDATE_BYTES) break;
       windowBytes += bytes;
       end += 1;
@@ -225,7 +237,7 @@ function* writeRiskWindows(value) {
     let nextStart = end;
     let overlapBytes = 0;
     while (nextStart > start) {
-      const bytes = utf8ByteLength(points[nextStart - 1]);
+      const bytes = widths[nextStart - 1];
       if (overlapBytes + bytes > WRITE_RISK_WINDOW_OVERLAP_BYTES) break;
       overlapBytes += bytes;
       nextStart -= 1;

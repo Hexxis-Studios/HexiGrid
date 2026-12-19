@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fixtureOwnerRequests } from './fixtures/private-link-client.mjs';
 
 const root=path.resolve(import.meta.dirname,'..');
 const freePort=()=>new Promise((resolve)=>{const server=net.createServer();server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(()=>resolve(port));});});
@@ -21,7 +23,15 @@ test('a fresh install refuses an OpenCode shell shim and never connects it autom
   const missing=path.join(dataDir,'not-installed');
   const child=spawn(process.execPath,['server.mjs'],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,HEXIGRID_PORT:String(port),HEXIGRID_DATA_DIR:dataDir,OPENCODE_CLI:fake,CLAUDE_CLI:missing,CODEX_CLI:missing}});
   let startupError='';child.stderr.on('data',(chunk)=>{startupError+=chunk.toString();});
-  t.after(async()=>{child.kill();await fs.rm(dataDir,{recursive:true,force:true});});
+  t.diagnostic(`Isolated harness engine PID ${child.pid}, port ${port}, data ${dataDir}`);
+  t.after(async()=>{
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, 'close');
+      child.kill();
+      await closed;
+    }
+    await fs.rm(dataDir,{recursive:true,force:true});
+  });
   const base=`http://127.0.0.1:${port}`;try{await waitFor(`${base}/`);}catch(error){throw new Error(`${error.message}: ${startupError.slice(0,1000)}`);}
   let state=await (await fetch(`${base}/api/bootstrap`)).json();
   assert.deepEqual(state.modelCatalog,[]);
@@ -31,16 +41,23 @@ test('a fresh install refuses an OpenCode shell shim and never connects it autom
   assert.equal(state.harnesses.find((item)=>item.id==='opencode').authenticated,false);
   assert.equal(state.harnesses.find((item)=>item.id==='opencode').connected,false);
 
-  const connected=await fetch(`${base}/api/harnesses/opencode`,{method:'POST'});
+  const owner = fixtureOwnerRequests(base);
+  const unauthenticated = await owner('/api/harnesses/opencode', 'POST', {});
+  assert.equal(unauthenticated.status, 403);
+  assert.match(unauthenticated.body.error, /Sign in locally as the owner/);
+  assert.equal((await owner('/api/auth/setup', 'POST', { password: 'public-disposable-QA-fixture-only' })).status, 200);
+  // Exercise the post-login detection path without requesting a runtime download.
+  const connected = await owner('/api/harnesses/opencode', 'POST', { connectionVersion: 0 });
   assert.equal(connected.status,409);
-  state=await (await fetch(`${base}/api/bootstrap`)).json();
+  assert.match(connected.body.error, /not installed/);
+  state=(await owner('/api/bootstrap')).body;
   assert.equal(state.harnesses.find((item)=>item.id==='opencode').connected,false);
   assert.deepEqual(state.modelCatalog,[]);
   assert.deepEqual(state.harnessConnections,[]);
 
-  const disconnected=await fetch(`${base}/api/harnesses/opencode`,{method:'DELETE'});
+  const disconnected=await owner('/api/harnesses/opencode', 'DELETE');
   assert.equal(disconnected.status,404);
-  state=await (await fetch(`${base}/api/bootstrap`)).json();
+  state=(await owner('/api/bootstrap')).body;
   assert.deepEqual(state.modelCatalog,[]);
   assert.deepEqual(state.harnessConnections,[]);
 });

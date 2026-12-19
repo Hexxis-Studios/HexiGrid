@@ -19,10 +19,13 @@ for (const android of [true, false]) test(`${android ? 'Android model' : 'Deskto
     start() { this.onstart?.(); }
     abort() { this.aborted = true; }
   }
-  let savedRoom;
+  let savedRoom, roomCreates = 0;
   const api = async (path, options = {}) => {
-    if (path === '/api/rooms') { savedRoom = { id: 'room-1', name: 'Call · Agent', agentIds: [], messages: [] }; return { room: { ...savedRoom } }; }
-    if (path === '/api/rooms/room-1' && options.method === 'PATCH') { savedRoom.agentIds = ['agent-a']; return { room: { ...savedRoom } }; }
+    if (path === '/api/rooms') {
+      savedRoom = { id: `room-${++roomCreates}`, ...JSON.parse(options.body), messages: [] };
+      if (!android) state.data.rooms.push({ ...savedRoom }); // The room event wins the race with the POST.
+      return { room: { ...savedRoom } };
+    }
     if (path.endsWith('/messages/user')) { savedRoom.messages.push({ id: 'owner-one', role: 'user', content: JSON.parse(options.body).content }); return { room: { ...savedRoom }, ownerMessageId: 'owner-one' }; }
     if (path.endsWith('/messages')) {
       const body = JSON.parse(options.body);
@@ -63,13 +66,24 @@ for (const android of [true, false]) test(`${android ? 'Android model' : 'Deskto
     assert.match(node('#callDirectoryList').innerHTML, /updated-avatar/);
   }
   const button = { dataset: { directCall: 'agent-a' }, hasAttribute: () => false };
-  listeners.click({ target: { closest: selector => selector.startsWith('[data-direct-call]') ? button : null } });
+  const click = target => listeners.click({ target: { closest: selector => selector.startsWith('[data-direct-call]') ? target : null } });
+  click(button);
+  click(button);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(recognizers.length, 1);
-  assert.equal(node('#liveRoomSelect').value, 'room-1');
+  assert.equal(roomCreates, 0, 'starting a call without speaking must not create an empty chat');
+  assert.equal(node('#liveRoomSelect').value, '');
   const final = [{ transcript: 'Hello' }]; final.isFinal = true;
   recognizers[0].onresult({ resultIndex: 0, results: [final] });
+  if (!android) {
+    node('#liveMessageInput').value = 'Hello';
+    listeners.submit({ target: { id: 'liveMessageForm' }, preventDefault() {} });
+  }
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(roomCreates, 1);
+  assert.equal(state.data.rooms.length, 1);
+  assert.equal(node('#liveRoomSelect').value, 'room-1');
+  assert.match(savedRoom.name, /^Call · Agent · \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/);
   assert.equal(recognizers[0].aborted, true);
   assert.equal(spoken[0].text, 'Hello back');
   assert.deepEqual(savedRoom.messages.map(message => message.content), ['Hello', 'Hello back']);
@@ -84,7 +98,28 @@ for (const android of [true, false]) test(`${android ? 'Android model' : 'Deskto
   listeners.click({ target: { closest: selector => selector.startsWith('[data-direct-call]') ? mute : null } });
   assert.equal(recognizers.length, 3);
   const end = { hasAttribute: name => name === 'data-direct-end', dataset: {} };
-  listeners.click({ target: { closest: selector => selector.startsWith('[data-direct-call]') ? end : null } });
+  click(end);
   assert.equal(recognizers[2].aborted, true);
   assert.match(node('#liveStatus').textContent, /Call ended/);
+  click(button);
+  assert.equal(node('#liveRoomSelect').value, '', 'the previous chat is not the new call destination');
+  click(end);
+  assert.equal(roomCreates, 1);
+  assert.equal(node('#liveStatus').textContent, 'Call ended.');
+  context.showView = () => {};
+  await window.HexiGridLiveCall.requestCallFromChat({ agentId: 'agent-a', roomId: 'room-1' });
+  assert.equal(node('#liveRoomSelect').value, 'room-1');
+  click(end);
+  assert.equal(roomCreates, 1);
+  await window.HexiGridLiveCall.requestCallFromChat({ agentId: 'agent-a', roomId: 'room-1', transcriptDestination: 'new-chat' });
+  node('#liveMessageInput').value = 'Second call';
+  listeners.submit({ target: { id: 'liveMessageForm' }, preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(roomCreates, 2);
+  assert.equal(node('#liveRoomSelect').value, 'room-2');
+  assert.equal(state.data.rooms.length, 2);
+  assert.notEqual(state.data.rooms[0].name, state.data.rooms[1].name);
+  assert.equal(state.data.rooms[0].messages[0].content, 'Hello');
+  assert.equal(state.data.rooms[1].messages[0].content, 'Second call');
+  click(end);
 });

@@ -360,8 +360,12 @@ test('completed local and signed room/task sources learn under retained identity
     name: 'Edited task definition', prompt: 'EDITED-TASK: The greenhouse now uses orange labels.'
   });
   assert.equal(editedTask.status, 200, JSON.stringify(editedTask.body));
+  const restrictedCognition = await request(`/api/agents/${agent.id}`, 'PATCH', { model: remoteModel });
+  assert.equal(restrictedCognition.status, 400, 'the default cost policy rejects an unverified remote model');
+  assert.equal((await request('/api/settings', 'PATCH', { modelPolicy: 'all-models' })).status, 200);
   const separateCognition = await request(`/api/agents/${agent.id}`, 'PATCH', { model: remoteModel });
-  assert.equal(separateCognition.status, 200);
+  assert.equal(separateCognition.status, 200, JSON.stringify(separateCognition.body));
+  assert.equal(separateCognition.body.agent.model, remoteModel);
   assert.equal(separateCognition.body.agent.memoryLearningModel, localModel, 'omitting the independent learning model preserves it');
   const exiting = new Promise(resolve => child.once('exit', resolve));
   child.kill();
@@ -838,13 +842,14 @@ test('completed local and signed room/task sources learn under retained identity
     'the next local conversation recalls the task-derived canonical fact');
   await waitUntil('the recall turn extraction batch to finish', () => localExtractionCalls >= 5, 15_000);
   const callsBeforePolicyDenial = localExtractionCalls;
-  assert.equal((await request('/api/settings', 'PATCH', { workMode: 'plan', approvalPolicy: 'full' })).status, 200);
-  await sendTurn(roomId, 'plan-policy-turn', 'PLAN-POLICY-OWNER: Check that plan mode blocks automatic commits.', agent.id);
-  await waitForRoomRequest(roomId, 'plan-policy-turn');
+  // Background learning follows the profile's approval policy independently of chat modes.
+  assert.equal((await request(`/api/agents/${agent.id}`, 'PATCH', { approvalPolicy: 'ask' })).status, 200);
+  await sendTurn(roomId, 'approval-policy-turn', 'APPROVAL-POLICY-OWNER: Check that automatic commits are paused.', agent.id);
+  await waitForRoomRequest(roomId, 'approval-policy-turn');
   await new Promise(resolve => setTimeout(resolve, 1_500));
-  assert.equal(localExtractionCalls, callsBeforePolicyDenial, 'planning mode blocks automatic memory extraction before model dispatch');
+  assert.equal(localExtractionCalls, callsBeforePolicyDenial, 'Always ask blocks automatic memory extraction before model dispatch');
 
-  assert.equal((await request('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' })).status, 200);
+  assert.equal((await request(`/api/agents/${agent.id}`, 'PATCH', { approvalPolicy: '' })).status, 200);
   const optedOut = await request(`/api/agents/${encodeURIComponent(agent.id)}`, 'PATCH', { learnFromConversations: false });
   assert.equal(optedOut.status, 200);
   assert.equal(optedOut.body.agent.learnFromConversations, false);
@@ -895,9 +900,10 @@ test('completed local and signed room/task sources learn under retained identity
   const stoppedFact = await request(`/api/agents/${encodeURIComponent(agent.id)}/memory-facts?query=north%20shed%20copper%20hinges&limit=100`);
   assert.equal(stoppedFact.body.facts?.some(item => item.text === 'The north shed has copper hinges.'), false,
     'an extraction aborted before restore cannot commit a late canonical fact');
-  assert.equal((await request('/api/settings', 'PATCH', { workMode: 'plan', approvalPolicy: 'full' })).status, 200);
-  const planResume = await request('/api/memory-learning/resume', 'POST', { approved: true });
-  assert.equal(planResume.status, 403, 'resume honors the active read/write policy intersection');
+  assert.equal((await request('/api/settings', 'PATCH', { approvalPolicy: 'ask' })).status, 200);
+  const pendingResume = await request('/api/memory-learning/resume', 'POST', { approved: false });
+  assert.equal(pendingResume.status, 409, 'resume waits for the owner under Always ask');
+  assert.equal(pendingResume.body.approvalRequired, true);
   assert.equal((await request('/api/bootstrap')).body.memoryLearning.paused, true,
     'a policy-denied resume leaves the durable pause latch engaged');
   assert.equal((await request('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' })).status, 200);

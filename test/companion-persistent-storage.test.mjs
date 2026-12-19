@@ -10,6 +10,7 @@ import { normalizeCompanionRelayOrigin } from '../lib/companion-client.mjs';
 
 const source = await fs.readFile(new URL('../integrations/hexigrid-link/scripts/companion_client.mjs', import.meta.url), 'utf8');
 const functions = source.slice(source.indexOf('function validConnectionId('), source.indexOf('function output('));
+const syncDirectory = source.slice(source.indexOf('const syncDirectory ='), source.indexOf('const syncDigest ='));
 const pair = source.slice(source.indexOf('async function pair('), source.indexOf('async function openSaved('));
 const forget = source.slice(source.indexOf("  if (commandName === 'forget')"), source.indexOf("\n  output({ ok: false, error: 'Commands:"));
 const token = 'p'.repeat(43); // Public synthetic fixture only.
@@ -45,7 +46,7 @@ async function fixture(t, { unavailable = false, failSave = false, failRouting =
       async close() { closed++; }
     }
   };
-  vm.createContext(context); vm.runInContext(functions + pair + `async function forgetSaved(flags) { const commandName='forget'; ${forget} }`, context);
+  vm.createContext(context); vm.runInContext(functions + syncDirectory + pair + `async function forgetSaved(flags) { const commandName='forget'; ${forget} }`, context);
   return { context, vault, reports, home, constructed: () => constructed, closed: () => closed };
 }
 

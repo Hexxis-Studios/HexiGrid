@@ -6,10 +6,15 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import builder from 'electron-builder';
+import { DOT_PAIRING_ENABLED } from '../public/workspace-navigation.mjs';
 import { extractFile } from '@electron/asar';
 import { prepareLocalRelease } from './prepare-local-release.mjs';
+import { trackWindowsStaging } from './build-staging.mjs';
+import { desktopNotices } from './build-dependency-notices.mjs';
 import { BRAND } from '../lib/brand.mjs';
 import { runtimeSourceDigest } from '../lib/runtime-source.mjs';
+import { agentLinkSkillBundle } from '../lib/agent-link-skill-bundle.mjs';
+import { GOOGLE_DESKTOP_CLIENT_ID, publicGoogleDesktopRegistration } from '../lib/google-agent-drive.mjs';
 import { attachWindowsVmSource, verifyWindowsVmSource, windowsVmSourceSha256 } from './build-windows-vm-source.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -93,6 +98,22 @@ const rid = platform === 'win32' ? 'win-x64' : platform === 'linux' ? 'linux-x64
 if (!rid || process.arch !== 'x64') throw new Error('Desktop packaging currently supports Windows x64 and Linux x64.');
 
 const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+// A clean desktop install must be able to start Gmail authorization.
+const registrationFile = process.env.HEXIGRID_GOOGLE_PUBLIC_DESKTOP_REGISTRATION;
+let googleRegistration = null;
+if (registrationFile) {
+  let registration;
+  try { registration = JSON.parse(await fs.readFile(registrationFile, 'utf8')); }
+  catch { throw new Error('Could not read the dedicated Google Desktop registration JSON.'); }
+  googleRegistration = publicGoogleDesktopRegistration(registration);
+}
+if (process.argv.includes('--for-public-release') && !googleRegistration) {
+  throw new Error('Set HEXIGRID_GOOGLE_PUBLIC_DESKTOP_REGISTRATION to the separate public Desktop registration before packaging for release.');
+}
+const googleDesktopClientId = googleRegistration?.clientId || process.env.HEXIGRID_GOOGLE_DESKTOP_CLIENT_ID || GOOGLE_DESKTOP_CLIENT_ID;
+if (!/^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(googleDesktopClientId ?? '')) {
+  throw new Error('Desktop packaging requires a valid public Google OAuth client ID for Gmail authorization.');
+}
 const sourceDigest = await runtimeSourceDigest(root);
 const hexosImageSha256 = hexosImageStat ? await fileSha256(hexosImage) : null;
 const hexosStorageSha256 = hexosStorageStat ? await fileSha256(hexosStorageSeed) : null;
@@ -104,7 +125,7 @@ const stage = path.join(output, 'build');
 await fs.mkdir(stage);
 const shellRoot = path.join(stage, 'shell');
 await fs.mkdir(shellRoot);
-const shellFiles = ['entry.cjs', 'main.cjs', 'preload.cjs', 'engine.cjs', 'policy.cjs', 'autostart.cjs', 'entertainment-games.cjs', 'embedded-browser.cjs', 'browser-worker.cjs', 'guest-workspace.cjs', 'guest-preload.cjs', 'app-update.cjs', 'package.json'];
+const shellFiles = ['entry.cjs', 'main.cjs', 'preload.cjs', 'engine.cjs', 'policy.cjs', 'autostart.cjs', 'host.cjs', 'entertainment-games.cjs', 'embedded-browser.cjs', 'browser-worker.cjs', 'guest-workspace.cjs', 'guest-preload.cjs', 'app-update.cjs', 'package.json'];
 const browserFiles = ['browser.html', 'browser.js', 'browser.css', 'preload.cjs'];
 const browserSource = 'integrations/hexos/browser';
 const browserStage = path.join(stage, 'hexos-browser');
@@ -132,11 +153,8 @@ if (platform === 'win32') {
 const shellPackage = JSON.parse(await fs.readFile(path.join(shellRoot, 'package.json'), 'utf8'));
 shellPackage.version = pkg.version;
 shellPackage.productName = BRAND.name;
-const googleDesktopClientId = process.env.HEXIGRID_GOOGLE_DESKTOP_CLIENT_ID || '';
-if (googleDesktopClientId) {
-  if (!/^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(googleDesktopClientId)) throw new Error('The desktop Google OAuth client ID has an invalid format.');
-  shellPackage.hexigridAgentDriveClientId = googleDesktopClientId;
-}
+shellPackage.hexigridAgentDriveClientId = googleDesktopClientId;
+if (googleRegistration) shellPackage.hexigridGoogleNativeClientValue = googleRegistration.clientValue;
 if (platform === 'linux') {
   shellPackage.desktopName = BRAND.name.toLowerCase();
   shellPackage.homepage = 'https://github.com/Hexxis-Studios/HexiGrid';
@@ -147,6 +165,14 @@ console.log('Preparing the allowlisted application with production dependencies.
 const engineId = `desktop-engine-${platform}-${stamp}`;
 await prepareLocalRelease({ sourceRoot: root, managerRoot: root, id: engineId, installDependencies: true });
 const engineRoot = path.join(root, 'releases', engineId);
+async function verifyLinkFiles(directory) {
+  const bundle = await agentLinkSkillBundle(path.join(directory, 'integrations/hexigrid-link'), directory);
+  const source = await agentLinkSkillBundle(path.join(root, 'integrations/hexigrid-link'), root);
+  if (bundle.files.some((file, index) => file.sha256 !== source.files[index].sha256)) {
+    throw new Error('Desktop Link files differ from the source bundle.');
+  }
+}
+await verifyLinkFiles(engineRoot);
 if (await runtimeSourceDigest(engineRoot) !== sourceDigest) {
   throw new Error('The staged desktop engine differs from the starting source. Rebuild after source edits are complete.');
 }
@@ -211,6 +237,7 @@ if (platform === 'linux') {
   await fs.mkdir(iconDir);
   await fs.copyFile(path.join(root, 'public', 'icon-512.png'), path.join(iconDir, '512x512.png'));
 }
+const retireStaging = platform === 'win32' && trackWindowsStaging(root, pkg.version, stamp);
 console.log(`Building the ${platform === 'win32' ? 'Windows installer' : 'Linux AppImage'}. Publishing is disabled.`);
 const artifacts = await build({ projectDir: shellRoot, targets: target, publish: 'never', config: {
   appId: 'Hexxis.Studios.HexiGrid', productName: BRAND.name,
@@ -245,18 +272,27 @@ const artifacts = await build({ projectDir: shellRoot, targets: target, publish:
       include: nsisInput,
       artifactName: '${productName}-Setup-${version}-${arch}.${ext}' }
   } : {
+    // Append to electron-builder's native dependencies. The shared library alone lacks secret-tool.
+    deb: { fpm: ['-d', 'libsecret-tools', '-d', 'gnome-keyring | org.freedesktop.secrets'] },
     linux: { target: ['AppImage', 'deb'], icon: path.join(buildResources, 'linux-icons'), category: 'Utility', maintainer: 'Hexxis Studios', syncDesktopName: true,
       artifactName: '${productName}-${version}-${arch}.${ext}' }
   })
 } });
 
+if (platform === 'linux') {
+  const { secureAppImage } = await import('./build-linux-appimage.mjs');
+  await secureAppImage(artifacts.find(file => file.endsWith('.AppImage')), stage);
+}
 const unpackedDir = path.join(output, 'artifacts', platform === 'win32' ? 'win-unpacked' : 'linux-unpacked');
 const packagedEngineRoot = path.join(unpackedDir, 'resources', 'engine');
 const packagedNode = path.join(unpackedDir, 'resources', 'runtime', ...(platform === 'win32' ? ['node.exe'] : ['bin', 'node']));
-await promisify(execFile)(packagedNode, ['--input-type=module', '-e', "await import('./lib/mcp-http-response.mjs')"],
+await promisify(execFile)(packagedNode, ['--input-type=module', '-e', "await import('./lib/mcp-http-response.mjs');await import('./lib/dot-stable-relay.mjs')"],
   { cwd: packagedEngineRoot, windowsHide: true, timeout: 30000 });
 
 const packagedSourceDigest = await runtimeSourceDigest(packagedEngineRoot);
+await verifyLinkFiles(packagedEngineRoot);
+const dependencyNotices = await desktopNotices(packagedEngineRoot);
+for (const issue of dependencyNotices.review) console.warn('Notice review: ' + issue);
 const packagedShell = path.join(unpackedDir, 'resources', 'app.asar');
 const desktopInputHashes = {};
 for (const [file, bytes] of shellInputs) {
@@ -274,6 +310,12 @@ for (const [file, bytes] of shellInputs) {
   if (packaged && !packaged.equals(bytes)) throw new Error(`Packaged desktop file differs from its input: ${file}`);
 }
 const packagedShellPackage = JSON.parse(extractFile(packagedShell, 'package.json'));
+if (packagedShellPackage.hexigridAgentDriveClientId !== googleDesktopClientId) {
+  throw new Error('The packaged app is missing its configured Google OAuth client ID for Gmail.');
+}
+if (packagedShellPackage.hexigridGoogleNativeClientValue !== googleRegistration?.clientValue) {
+  throw new Error('The packaged desktop registration differs from the intended build configuration.');
+}
 if (packagedShellPackage.version !== pkg.version || packagedShellPackage.main !== shellPackage.main) {
   throw new Error('Packaged desktop entry point or version differs from the build configuration.');
 }
@@ -322,11 +364,11 @@ if (stagedImage) {
 }
 const report = { version: pkg.version, platform, arch: 'x64', electron: pkg.devDependencies.electron,
   node: NODE_VERSION, browserHelperRuntime: runtimeVersion, nodeArchive: nodeName, nodeArchiveSha256: expected,
-  sourceDigest, packagedSourceDigest, desktopInputHashes,
+  sourceDigest, packagedSourceDigest, desktopInputHashes, dependencyNotices, publicGoogleDesktopRegistration: Boolean(googleRegistration),
   ...(stagedImage ? { qemuVersions, qemuFileHashes, vmSourceCompanion } : {}),
   ...(hexosStorageStat ? { hexosStorageSeed: { file: 'resources/guests/hexos-storage.raw.gz',
     sha256: hexosStorageSha256, bytes: hexosStorageStat.size } } : {}),
-  signed: false, published: false,
+  dotPairingEnabled: DOT_PAIRING_ENABLED, signed: false, published: false,
   artifacts: await Promise.all(artifacts.map(async file => {
     const priorHash = file === stagedImage ? hexosImageSha256 :
       path.basename(file) === vmSourceCompanion?.file ? vmSourceCompanion.sha256 : null;
@@ -334,4 +376,5 @@ const report = { version: pkg.version, platform, arch: 'x64', electron: pkg.devD
       sha256: priorHash || await fileSha256(file), bytes: (await fs.stat(file)).size };
   })) };
 await fs.writeFile(path.join(output, 'build-report.json'), JSON.stringify(report, null, 2));
+if (retireStaging) await retireStaging();
 console.log(JSON.stringify(report, null, 2));

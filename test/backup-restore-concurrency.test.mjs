@@ -23,9 +23,10 @@ test('whole-app backup reads and restores share one exclusive operation lock', a
   afterRelease();
 
   const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
-  const exportRoute = server.slice(server.indexOf("pathname === '/api/backup/export'"), server.indexOf("pathname === '/api/backup/import'"));
-  const importRoute = server.slice(server.indexOf("pathname === '/api/backup/import'"), server.indexOf("pathname === '/api/backup/rollback'"));
-  const rollbackRoute = server.slice(server.indexOf("pathname === '/api/backup/rollback'"), server.indexOf("pathname === '/api/plugins/install'"));
+  const routes = await readFile(new URL('../lib/backup-routes.mjs', import.meta.url), 'utf8');
+  const exportRoute = routes.slice(routes.indexOf("pathname === '/api/backup/export'"), routes.indexOf("pathname === '/api/backup/import'"));
+  const importRoute = routes.slice(routes.indexOf("pathname === '/api/backup/import'"), routes.indexOf("pathname === '/api/backup/rollback'"));
+  const rollbackRoute = routes.slice(routes.indexOf("pathname === '/api/backup/rollback'"), routes.indexOf("pathname === '/api/backup/snapshot'"));
   for (const route of [exportRoute, importRoute, rollbackRoute]) {
     assert.match(route, /beginBackupOperation\(\)/);
     assert.match(route, /return json\(res, 409, \{ error: 'Another backup operation is already in progress\./);

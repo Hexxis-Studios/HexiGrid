@@ -122,5 +122,15 @@ test('likely credentials and private keys are rejected before import', () => {
 
 test('an unreplaced name placeholder is not imported as the agent name', () => {
   const parsed = parseContinuityMarkdownFiles([{ name: 'partial.md', content: '# <Your name>\n## Identity and self description\nStatus: partial\nName was not supplied.' }]);
-  assert.equal(parsed.snapshot.source.name, 'Imported iLander');
+  assert.equal(parsed.snapshot.source.name, 'Imported agent');
+  assert.equal(parsed.snapshot.source.framework, 'unknown');
+});
+
+test('owner-selected provenance keeps Dot and ChatGPT records distinct without assigning a Link identity', () => {
+  for (const framework of ['dot','chatgpt','ilands','muse']) {
+    const { snapshot } = parseContinuityMarkdownFiles([{name:'record.md',content:completeMarkdown}], {framework});
+    assert.equal(snapshot.source.framework, framework);
+    assert.equal(snapshot.source.externalId, '');
+  }
+  assert.throws(() => parseContinuityMarkdownFiles([], {framework:'forged'}), /source/);
 });

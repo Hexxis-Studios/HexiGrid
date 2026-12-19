@@ -15,12 +15,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const companionModuleCandidates = [
-  path.resolve(scriptDirectory, '../../../lib/companion-client.mjs'),
-  path.resolve(scriptDirectory, '../lib/companion-client.mjs')
+  // Always load the module delivered beside this client before looking for
+  // the development checkout's copy higher in the directory tree.
+  path.resolve(scriptDirectory, '../lib/companion-client.mjs'),
+  path.resolve(scriptDirectory, '../../../lib/companion-client.mjs')
 ];
 const companionModulePath = companionModuleCandidates.find((candidate) => existsSync(candidate));
 if (!companionModulePath) throw new Error('The bundled HexiGrid companion runtime is missing. Reinstall the complete hexigrid-link skill.');
-const { OutboundCompanionConnection, normalizeCompanionRelayOrigin } = await import(pathToFileURL(companionModulePath).href);
+const { OutboundCompanionConnection, normalizeCompanionRelayOrigin, readDotWakeRoute, transientLinkFailure } = await import(pathToFileURL(companionModulePath).href);
 
 const CONFIG_DIR = path.join(os.homedir(), '.hexigrid-link');
 const VAULT_DIR = path.join(CONFIG_DIR, 'vault');
@@ -60,6 +62,27 @@ function memoryEntityDepth(flags) { if (flags['relationship-depth'] === undefine
 function memoryScopeBytes(flags) { const value = memoryContextBytes(flags); if (value < 1024) throw new Error('Memory scope byte budget must be 1024 to 32768.'); return value; }
 function validConnectionId(value) { return /^link-[A-Za-z0-9-]+$/.test(value) ? value : (() => { throw new Error('Invalid connection ID.'); })(); }
 function configPath(connectionId) { return path.join(CONFIG_DIR, `${validConnectionId(connectionId)}.json`); }
+function heartbeatPath(id) {
+  return path.join(CONFIG_DIR, crypto.createHash('sha256').update(validConnectionId(id)).digest('hex') + '.heartbeat');
+}
+// Only a timestamp, so this can be read offline without opening the vault.
+async function recordHeartbeat(id) {
+  const target = heartbeatPath(id);
+  const temp = target + '.' + crypto.randomUUID();
+  try {
+    await fs.mkdir(CONFIG_DIR, {recursive:true, mode:0o700});
+    await fs.writeFile(temp, String(Date.now()), {mode:0o600, flag:'wx'});
+    await fs.rename(temp, target);
+  } catch { await fs.rm(temp, {force:true}).catch(() => {}); }
+}
+async function lastSeen(id) {
+  const stamp = await fs.readFile(heartbeatPath(id), 'utf8').catch(() => '');
+  const now = Date.now();
+  const known = /^\d{13}$/.test(stamp) && Number(stamp) <= now;
+  return { state:known ? 'last-known' : 'unknown', lastHeartbeatAt:known ? new Date(Number(stamp)).toISOString() : null,
+    ageSeconds:known ? Math.floor((now - Number(stamp))/1000) : null,
+    guidance:'Offline history only. During an update keep the Link, retry status with backoff and verify pending actions before retrying them.' };
+}
 function aliasLabel(connectionId) {
   const words = ['an', 'at', 'be', 'by', 'do', 'go', 'he', 'if', 'in', 'is', 'it', 'me', 'my', 'no', 'of', 'on'];
   // A public connection ID names the entry; the credential belongs only in its value.
@@ -106,9 +129,12 @@ const recordOrigin = (record) => normalizeCompanionRelayOrigin(record.origin || 
 const recordAlias = (record) => String(record.tokenAlias || record.secretAlias || '');
 const vaultPath = (alias) => path.join(VAULT_DIR, String(alias).replace(/[^A-Za-z0-9._-]/g, '_'));
 
-function secretCli(args, input = undefined) {
+let selectedFramework = '';
+function secretCli(args, input = undefined, framework = selectedFramework) {
+  const helper = process.env.HEXIGRID_LINK_SECRET_COMMAND || (/^i[\s_-]*lands(?:\b|[\s_-])/i.test(framework) ? '["ilands","secret"]' : '');
+  if (!helper) throw Object.assign(new Error('No protected storage helper is configured for this provider.'), { code: 'SECRET_STORE_UNAVAILABLE', unconfigured: true });
   let command;
-  try { command = JSON.parse(process.env.HEXIGRID_LINK_SECRET_COMMAND || '["ilands","secret"]'); } catch { throw new Error('The platform secret helper command must be a JSON argument list.'); }
+  try { command = JSON.parse(helper); } catch { throw new Error('The platform secret helper command must be a JSON argument list.'); }
   if (!Array.isArray(command) || !command.length || command.some(part => typeof part !== 'string' || !part || part.includes('\0'))) throw new Error('The platform secret helper command is invalid.');
   const completed = spawnSync(command[0], [...command.slice(1), ...args], { input, encoding: 'utf8', windowsHide: true, shell: false, timeout: 10_000, maxBuffer: 256 * 1024 });
   if (completed.error?.code === 'ENOENT') throw Object.assign(new Error('The platform secret store is unavailable.'), { code: 'SECRET_STORE_UNAVAILABLE' });
@@ -145,20 +171,21 @@ async function checkStorage(flags = {}) {
   const routeAlias = routingAlias(connectionId);
   const value = crypto.randomBytes(32).toString('base64url');
   const route = { mode: 'outbound-companion', connectionId, origin: 'https://example.invalid', inviteId: `link-invite-${crypto.randomUUID()}`, deviceId: `device-${crypto.randomUUID()}`, clientDeviceId: `companion-device-${crypto.randomUUID()}`, tokenAlias: alias, storage: 'platform-vault', lastSequence: 0, lastAudioSequence: 0, lastSpeakerSequence: 0, capabilities: [] };
+  const probeStore = (args, value) => secretCli(args, value, flags.framework || selectedFramework);
   let stage = 'credential-write';
   try {
-    secretCli(['put', `--alias=${alias}`, '--value-from=-', '--kind=HexiGrid Link token', '--usage-hint=Disposable connection-storage check'], value);
+    probeStore(['put', `--alias=${alias}`, '--value-from=-', '--kind=HexiGrid Link token', '--usage-hint=Disposable connection-storage check'], value);
     stage = 'credential-read';
-    if (extractSecretValue(secretCli(['get', `--alias=${alias}`])) !== value) throw new Error('The protected vault failed its storage check. The invitation has not been used.');
+    if (extractSecretValue(probeStore(['get', `--alias=${alias}`])) !== value) throw new Error('The protected vault failed its storage check. The invitation has not been used.');
     stage = 'routing-write';
-    secretCli(['put', `--alias=${routeAlias}`, '--value-from=-', '--kind=HexiGrid Link routing', '--usage-hint=Disposable connection-storage check'], JSON.stringify(route));
+    probeStore(['put', `--alias=${routeAlias}`, '--value-from=-', '--kind=HexiGrid Link routing', '--usage-hint=Disposable connection-storage check'], JSON.stringify(route));
     stage = 'routing-read';
-    if (!isDeepStrictEqual(JSON.parse(extractSecretValue(secretCli(['get', `--alias=${routeAlias}`]))), route)) throw new Error('The protected vault failed its routing storage check. The invitation has not been used.');
+    if (!isDeepStrictEqual(JSON.parse(extractSecretValue(probeStore(['get', `--alias=${routeAlias}`]))), route)) throw new Error('The protected vault failed its routing storage check. The invitation has not been used.');
     return 'platform-vault';
   } catch (error) {
     error.stage = stage;
     if (error.code !== 'SECRET_STORE_UNAVAILABLE') throw error;
-    if (requiresDurableStore) throw new Error('This runtime rebuilds its files and has no supported persistent secret store. The invitation has not been used. Use a supported persistent connection; do not fall back to files or browser pairing.');
+    if (requiresDurableStore) throw Object.assign(new Error('A persistent secret store is required but unavailable. The invitation has not been used. Check protected storage for this provider.'), { stage: 'storage-setup', code: error.unconfigured ? 'SECRET_STORE_NOT_CONFIGURED' : error.code });
     await fs.mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 });
     const probe = path.join(CONFIG_DIR, `${alias}.tmp`);
     try { await fs.writeFile(probe, value, { mode: 0o600, flag: 'wx' }); if (await fs.readFile(probe, 'utf8') !== value) throw new Error('Local connection storage could not be verified.'); }
@@ -166,7 +193,7 @@ async function checkStorage(flags = {}) {
     return 'private-local-profile';
   } finally {
     for (const probe of [alias, routeAlias]) {
-      try { secretCli(['revoke', `--alias=${probe}`]); } catch { /* Only our own random probes are eligible for cleanup. */ }
+      try { probeStore(['revoke', `--alias=${probe}`]); } catch { /* Only our own random probes are eligible for cleanup. */ }
     }
   }
 }
@@ -217,16 +244,54 @@ async function connectionStorageStatus(connectionId) {
 function output(value) { process.stdout.write(`${JSON.stringify(value)}\n`); }
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
+async function enrollDot(flags) {
+  const link = new URL(requireFlag(flags,'invite'));
+  const id = link.searchParams.get('invite');
+  if (!id || link.protocol !== 'https:' || link.hash || link.username || link.password || link.pathname !== '/agent-link/connect') throw Error('Use the public Dot enrollment URL.');
+  const opts = {...flags, framework:'dot', name:flags.name || 'Dot'};
+  if (await checkStorage(opts) === 'private-local-profile' && flags['allow-private-file'] !== true) throw Error('No protected storage. Ask the owner to allow private file storage in the Dot invitation.');
+  const {publicKey,privateKey} = crypto.generateKeyPairSync('rsa',{modulusLength:3072});
+  const der = publicKey.export({type:'spki',format:'der'});
+  const code = crypto.createHash('sha256').update(id).update(der).digest('hex').slice(0,12);
+  const body = JSON.stringify({id,publicKey:der.toString('base64url')});
+  const until = Date.now()+900000;
+  let displayed = false;
+  while (Date.now()<until) {
+    const res = await fetch(new URL('/agent-link/dot-enroll',link),{method:'POST',headers:{'content-type':'application/json'},body,redirect:'error',signal:AbortSignal.timeout(15000)}).catch(()=>null);
+    if (res?.status===200) {
+      const {cipher} = await res.json();
+      link.searchParams.set('transport','dot-https');
+      link.hash = crypto.privateDecrypt({key:privateKey,oaepHash:'sha256',padding:crypto.constants.RSA_PKCS1_OAEP_PADDING},Buffer.from(cipher,'base64url')).toString();
+      if (!/^#secret=[a-zA-Z0-9_-]{43}$/.test(link.hash)) throw Error('Invalid approval response.');
+      return pair({...opts,enrolling:true,invite:link.href});
+    }
+    if (res?.status===202 && !displayed) { console.log(JSON.stringify({approvalCode:code})); displayed=true; }
+    if (res && res.status!==202 && res.status<500) throw Error('Enrollment rejected: HTTP '+res.status);
+    await new Promise(resolve=>setTimeout(resolve,4000));
+  }
+  throw Error('Approval expired.');
+}
+
 async function pair(flags) {
+  if (flags['invite-stdin'] === true) {
+    if (flags.invite || process.stdin.isTTY) throw new Error('Use private piped input only.');
+    let input = '';
+    for await (const chunk of process.stdin) {
+      input += chunk;
+      if (input.length > 8192) throw new Error('Invitation is too long.');
+    }
+    flags.invite = input.trim();
+  }
   const invite = requireFlag(flags, 'invite');
   const storage = await checkStorage(flags);
+  if (flags.enrolling && storage === 'private-local-profile' && flags['allow-private-file'] !== true) throw Error('Protected storage unavailable.');
   const client = new OutboundCompanionConnection({ inviteUrl: invite, capabilities: [...CAPABILITIES, 'own-profile-sync'], automaticControl: false });
   const session = await client.connect();
   try {
     const result = await client.pair({ name: requireFlag(flags, 'name'), framework: String(flags.framework || 'external-agent'), externalId: String(flags['external-id'] || ''), version: 'companion-1' });
     const connectionId = result.connection.id; const alias = credentialAlias(connectionId);
-    const record = { mode: 'outbound-companion', connectionId, origin: client.invitation.origin, inviteId: client.invitation.inviteId, deviceId: client.invitation.deviceId, clientDeviceId: client.clientDeviceId, tokenAlias: alias, storage, lastSequence: 0, lastAudioSequence: 0, lastSpeakerSequence: 0, capabilities: result.connection.capabilities,
-      ...(client.transport === 'tailnet-direct' ? { transport: client.transport } : {}) };
+    const record = { mode: 'outbound-companion', framework: String(flags.framework || 'external-agent'), connectionId, origin: client.invitation.origin, inviteId: client.invitation.inviteId, deviceId: client.invitation.deviceId, clientDeviceId: client.clientDeviceId, tokenAlias: alias, storage, lastSequence: 0, lastAudioSequence: 0, lastSpeakerSequence: 0, capabilities: result.connection.capabilities,
+      ...(['dot-https','tailnet-direct'].includes(client.transport) ? { transport: client.transport } : {}) };
     let saveStage = 'credential';
     for (let attempt = 0; ; attempt++) {
       try { saveStage = 'credential'; await saveToken(alias, result.token, storage === 'platform-vault'); saveStage = 'routing'; await writeConfig(record); break; }
@@ -238,13 +303,22 @@ async function pair(flags) {
     }
     output({ ok: true, transport: client.transport, connectionId, capabilities: result.connection.capabilities, orientation: result.orientation, relayPeer: session.peerId,
       saved: true, storage, persistence: storage === 'platform-vault' ? 'credential-and-routing-vault-readback-verified' : 'requires-this-local-profile-to-survive', nextCommand: `node scripts/companion_client.mjs status --connection ${connectionId}`,
-      backgroundCommand: `node scripts/companion_client.mjs watch --connection ${connectionId}`,
-      notice: 'Pairing is complete. Reuse this saved connection on later turns; do not reuse the invitation. Background watch is optional and must run in a supported persistent process.' });
+      ...(client.transport === 'dot-https' ? {
+        inboxCommand: `node scripts/companion_client.mjs dot-inbox --connection ${connectionId}`,
+        ...(result.dotWatch ? {dotWatch:result.dotWatch} : {}),
+        notice: 'Reuse this HOME and connection ID. Verify heartbeat and orientation, then set up the requested watch.'
+      } : {
+        backgroundCommand: `node scripts/companion_client.mjs watch --connection ${connectionId}`,
+        notice: 'Pairing is complete. Reuse this saved connection on later turns; do not reuse the invitation. Background watch is optional and must run in a supported persistent process.'
+      }) });
   } finally { await client.close(); }
 }
 
-async function openSaved(flags, { automaticControl = false } = {}) {
+async function openSaved(flags, { automaticControl = false, dotInbox = false, deferConnect = false } = {}) {
   const record = await readConfig(requireFlag(flags, 'connection'));
+  if (dotInbox && (record.connectionId !== flags.connection || record.framework !== 'dot' || record.transport !== 'dot-https')) {
+    throw Error('Use the saved HTTPS connection for this Dot.');
+  }
   record.origin = recordOrigin(record); record.tokenAlias = recordAlias(record);
   if (!record.clientDeviceId) { record.clientDeviceId = `companion-device-${crypto.randomUUID()}`; await writeConfig(record); }
   const token = await getSecret(record.tokenAlias);
@@ -256,13 +330,25 @@ async function openSaved(flags, { automaticControl = false } = {}) {
       }
     } catch { /* A legacy local profile stays usable; no new durability claim. */ }
   }
-  const client = new OutboundCompanionConnection({ resume: { ...record, token }, automaticControl });
-  await client.connect();
-  return { record, token, client };
+  const route = dotInbox && flags.route !== undefined
+    ? await readDotWakeRoute(requireFlag(flags, 'route'), {...record, token}) : null;
+  const client = new OutboundCompanionConnection({ resume: { ...record, token, ...(route && {origin:route.origin}) }, automaticControl });
+  client.addEventListener('heartbeat-confirmed', () => { void recordHeartbeat(record.connectionId); });
+  if (!deferConnect) {
+    try { await client.connect(); }
+    catch (error) {
+      // Direct reconnect checks the saved Link before a refresh can run.
+      if (record.transport === 'tailnet-direct' && error.status === 410 && error.code === 'connection_revoked') {
+        await clearSyncReferences(record.connectionId);
+      }
+      throw error;
+    }
+  }
+  return { record, token, client, route };
 }
 
 async function listen(flags) {
-  const { record, client } = await openSaved(flags, { automaticControl: false });
+  const { record, client, token } = await openSaved(flags, { automaticControl: false });
   const deadline = Date.now() + Math.max(1, Math.min(55, Number(flags.timeout) || 25)) * 1000;
   try {
     let received = null;
@@ -280,7 +366,8 @@ async function listen(flags) {
       const result = await client.pollEvents({ waitMs: Math.min(20000, Math.max(0, deadline-Date.now())), limit:1 });
       if (!result.ok && !received) throw new Error(result.body?.error || 'The Link event request failed.');
     }
-    output({ ok:true, events:received ? [received] : [], timedOut:!received, ...(client.pendingEventAck ? {ackPending:true} : {}) });
+    const sync = !received && await drainProfileSync(record, token, client);
+    output({ ok:true, events:received ? [received] : [], timedOut:!received, ...(sync && {sync}), ...(client.pendingEventAck ? {ackPending:true} : {}) });
   } finally { await client.close(); }
 }
 
@@ -289,11 +376,19 @@ async function watch(flags) {
   if (!Number.isInteger(duration) || duration < 0 || duration > 86_400) {
     throw new Error('--for-seconds must be an integer from 0 to 86400.');
   }
-  const { record, client } = await openSaved(flags, { automaticControl: false });
+  const { record, client, token } = await openSaved(flags, { automaticControl: false });
+  let syncing;
+  client.addEventListener('heartbeat-confirmed', () => {
+    // The event loop must remain available while a large attachment is staged.
+    syncing ??= drainProfileSync(record, token, client).then(report => {
+      if (report?.saved || report?.retired) output({ type:'profile-sync', ...report });
+    }).finally(() => { syncing = null; });
+  });
   let finish;
   const finished = new Promise((resolve) => { finish = resolve; });
   let pendingSave = Promise.resolve();
   let failure = null;
+  client.addEventListener('heartbeat-missed', async () => output({type:'heartbeat-missed', ...await lastSeen(record.connectionId)}));
   const stop = () => { void client.close(); finish(); };
   client.onEvent = async (detail) => {
     // Print before acknowledging progress on disk. A restarted watcher may
@@ -330,6 +425,7 @@ async function watch(flags) {
     client.startControlLoops();
     await finished;
     await pendingSave;
+    await syncing;
     if (failure) throw failure;
   } finally {
     if (timer) clearTimeout(timer);
@@ -340,9 +436,18 @@ async function watch(flags) {
 }
 
 async function command(flags, pathname, body = null, method = 'POST', includeStatus = false) {
-  const { record, client } = await openSaved(flags, { automaticControl: false });
+  const { record, client, token } = await openSaved(flags, { automaticControl: false });
   try {
     const result = await client.linkRequest(pathname, { method, headers: body === null ? {} : { 'content-type': 'application/json' }, body });
+    if (!result.ok && ['/agent-link/v1/desktop/input', '/agent-link/v1/desktop/uia-act'].includes(pathname) &&
+        (result.body?.code?.startsWith?.('DESKTOP_') || result.body?.result?.mayHaveApplied === true)) {
+      const { code, reason, error, result: receipt } = result.body;
+      process.stderr.write(JSON.stringify({ ok: false, status: result.status, code, reason, error,
+        ...(receipt?.mayHaveApplied === true && { mayHaveApplied: true }) }) + '\n');
+      process.exitCode = 1;
+      return;
+    }
+    if ([502,503,504].includes(result.status)) throw Object.assign(new Error('Link unavailable.'), {status:result.status});
     if (includeStatus) {
       const ok = result.ok && !(result.body?.jsonrpc === '2.0' && result.body?.error);
       output({ ok: Boolean(ok), status: result.status, result: result.body });
@@ -361,8 +466,29 @@ async function command(flags, pathname, body = null, method = 'POST', includeSta
       const mismatch = requested.find(capability => !actual?.includes(capability)) || actual?.find(capability => !requested.includes(capability));
       if (!Array.isArray(actual) || mismatch) throw new Error(`Capability update was not applied${mismatch ? ` for ${mismatch}` : ''}; read current capabilities before retrying.`);
     }
-    output({ ok: true, result: result.body });
+    const sync = pathname === '/agent-link/v1/heartbeat' || pathname === '/agent-link/v1/orientation'
+      ? await drainProfileSync(record, token, client, result.body.orientation) : null;
+    output({ ok: true, result: result.body, ...(sync && {sync}) });
   } finally { await client.close(); }
+}
+
+export async function downloadRoomAttachment(client, eventId, fileId, savedTo) {
+  if (!/^link-event-[a-f0-9-]{36}$/.test(eventId) || !/^file-[a-f0-9-]{36}$/.test(fileId)) {
+    throw new Error('Use the exact event and attachment IDs from this room message.');
+  }
+  const { ok, status, body } = await client.linkRequest(`/agent-link/v1/room-attachments/${eventId}/${fileId}`);
+  if (!ok) throw new Error(body?.error || `HexiGrid returned HTTP ${status}.`);
+  const file = body?.attachment;
+  if (body?.eventId !== eventId || file?.id !== fileId || !Number.isSafeInteger(file.bytes) ||
+      file.bytes <= 0 || file.bytes > 6 * 1024 * 1024 || typeof body.base64 !== 'string' ||
+      body.base64.length !== Math.ceil(file.bytes / 3) * 4) throw new Error('Invalid chat attachment response.');
+  const data = Buffer.from(body.base64, 'base64');
+  if (data.length !== file.bytes || data.toString('base64') !== body.base64 ||
+      crypto.createHash('sha256').update(data).digest('hex') !== file.sha256) {
+    throw new Error('Chat attachment verification failed.');
+  }
+  await fs.writeFile(savedTo, data, { flag:'wx', mode:0o600 });
+  return { savedTo, bytes:data.length, sha256:file.sha256 };
 }
 
 async function museRoomTurn(flags) {
@@ -495,17 +621,55 @@ async function signedRequest(flags) {
   return command(flags, pathname, body, method, true);
 }
 
+// The server masks expired and completed turns on every read. Re-scan retained
+// pages without acknowledging other events or advancing past a pending reply.
+async function dotInbox(flags) {
+  const {record, client, route} = await openSaved(flags, {dotInbox:true});
+  try {
+    const heartbeat = await client.heartbeat();
+    if (!heartbeat.ok) throw Error('The saved Dot connection did not accept the heartbeat.');
+    if (route) await saveVerifiedDotOrigin(record.connectionId, route);
+    let after = 0;
+    for (;;) {
+      const page = await client.linkRequest('/agent-link/v1/events/poll', {method:'POST',
+        headers:{'content-type':'application/json'}, body:{after, waitMs:0}});
+      if (!page.ok || page.body?.connection?.id !== record.connectionId || !Array.isArray(page.body.events)) {
+        throw Error('The Dot inbox could not be verified.');
+      }
+      const {events, nextAfter, hasMore} = page.body;
+      const pending = events.filter(event => event.type === 'room-message');
+      if (pending.length || !hasMore) return output({ok:true, heartbeat:true, result:{events:pending, hasMore:!!hasMore}});
+      if (!Number.isSafeInteger(nextAfter) || nextAfter <= after) throw Error('The Dot inbox did not advance.');
+      after = nextAfter;
+    }
+  } finally { await client.close(); }
+}
+
+async function saveVerifiedDotOrigin(connectionId, {origin, issued}) {
+  const latest = await readConfig(connectionId);
+  if (latest.connectionId !== connectionId || latest.transport !== 'dot-https' || latest.framework !== 'dot') throw Error('The saved Dot changed.');
+  if (issued <= (latest.dotRouteAt || 0)) return;
+  latest.origin = origin;
+  latest.dotRouteAt = issued;
+  delete latest.baseUrl;
+  await writeConfig(latest);
+}
+
 async function events(flags) {
   const after = flags.after === undefined ? undefined : Number(flags.after);
   const waitMs = flags['wait-ms'] === undefined ? 0 : Number(flags['wait-ms']);
   if (after !== undefined && (!Number.isSafeInteger(after) || after < 0)) throw new Error('--after must be a nonnegative safe integer.');
   if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 25000) throw new Error('--wait-ms must be an integer from 0 to 25000.');
-  const { record, client } = await openSaved(flags, { automaticControl: false });
+  const { record, client, token } = await openSaved(flags, { automaticControl: false });
   try {
-    try { await client.heartbeat(); } catch { /* Keep event reads independent from heartbeat availability. */ }
+    let confirmed = false;
+    try { confirmed = (await client.heartbeat()).ok; } catch { /* Keep event reads independent from heartbeat availability. */ }
     const result = await client.linkRequest('/agent-link/v1/events/poll', { method: 'POST', headers: { 'content-type': 'application/json' }, body: { after: after ?? Number(record.lastSequence || 0), waitMs } });
     if (!result.ok) throw new Error(result.body?.error || `HexiGrid returned HTTP ${result.status}.`);
-    output({ ok: true, result: result.body });
+    // Give incoming chat priority. An idle signed poll can resume authorized
+    // exports even for clients that never launch a long-running watcher.
+    const sync = confirmed && result.body?.events?.length === 0 && await drainProfileSync(record, token, client);
+    output({ ok: true, result: result.body, ...(sync && {sync}) });
   } finally { await client.close(); }
 }
 
@@ -637,8 +801,372 @@ async function voiceCallReply(flags) {
   return command(flags, '/agent-link/v1/voice-call/reply', body);
 }
 
+function profileSubmitter(client, { resumeUpload = false, beforeSend } = {}) {
+  return async body => {
+    const post = async () => {
+      if (beforeSend) await beforeSend();
+      const result = await client.linkRequest('/agent-link/v1/profile-sync', { method:'POST', body });
+      if (!result.ok) throw Object.assign(new Error(result.body?.error || 'HexiGrid returned HTTP ' + result.status + '.'), {status:result.status, code:result.body?.code});
+      if (!result.body?.record) throw Object.assign(Error('Incomplete transfer receipt.'), {code:'LINK_RESPONSE_INTERRUPTED'});
+      return result.body.record;
+    };
+    try { return await post(); }
+    catch (error) {
+      // Re-sign only this idempotent record or chunk if the response was lost.
+      // Never replay enrollment, room replies or a rejected policy decision.
+      if (!resumeUpload || !transientLinkFailure(error) || error.status === 429 || client.closed) throw error;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return post();
+    }
+  };
+}
+
+async function describeProfileFiles(attachments) {
+  if (!Array.isArray(attachments) || !attachments.length || attachments.some(file => typeof file !== 'string' || !file)) {
+    throw new Error('Provide a JSON array of local attachment paths.');
+  }
+  if (new Set(attachments.map(file => path.basename(file).toLowerCase())).size !== attachments.length) {
+    throw new Error('Provide distinct project file names.');
+  }
+  const files = [];
+  for (const attachment of attachments) {
+    const checksum = crypto.createHash('sha256');
+    for await (const chunk of createReadStream(attachment)) checksum.update(chunk);
+    const size = (await fs.stat(attachment)).size;
+    if (!size) throw new Error('Choose a nonempty attachment.');
+    files.push({ name: path.basename(attachment), size, sha256: checksum.digest('hex') });
+  }
+  return files;
+}
+
+async function stageProfileFiles(submit, record, attachments, files) {
+  files ??= await describeProfileFiles(attachments);
+  const buffer = Buffer.alloc(262144);
+  for (const [index, attachment] of attachments.entries()) {
+    const file = files[index];
+    const {size} = file;
+    const handle = await fs.open(attachment, 'r');
+    try {
+      let offset = 0;
+      while (offset < size) {
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
+        if (!bytesRead) throw new Error('The attachment changed during upload.');
+        const next = await submit({ kind:'attachment-chunk', sourceId:record.sourceId, file, offset, data:buffer.subarray(0,bytesRead).toString('base64') });
+        if (!Number.isSafeInteger(next.offset) || next.offset <= offset || next.offset > size) throw new Error('HexiGrid returned an invalid upload offset.');
+        offset = next.offset;
+      }
+    } finally { await handle.close(); }
+  }
+  return files;
+}
+
+// Keep only authenticated references to explicit exports. The credential stays
+// in the saved Link store, and edits to the attachment list never grant access.
+const syncDirectory = id => heartbeatPath(id) + '.node-sync';
+const syncDigest = data => crypto.createHash('sha256').update(data).digest('hex');
+const syncTarget = (id, file) => path.join(syncDirectory(id), syncDigest(file) + '.json');
+const syncSignature = (token, id, entry) => crypto.createHmac('sha256', token)
+  .update(JSON.stringify(['hexigrid-profile-export-v1', id, entry])).digest('hex');
+
+async function clearSyncReferences(id) {
+  const dir = syncDirectory(id);
+  for (const name of await fs.readdir(dir).catch(() => [])) {
+    if (/^[0-9a-f]{64}\.json$/.test(name)) await fs.rm(path.join(dir,name),{force:true});
+  }
+}
+
+async function saveSyncEntry(target, id, token, entry, previous) {
+  const temp = target + '.' + crypto.randomUUID();
+  try {
+    await fs.writeFile(temp, JSON.stringify({entry, signature:syncSignature(token,id,entry)}), {mode:0o600,flag:'wx'});
+    // An unfollow or a replacement export wins over an in-flight transfer.
+    if (previous && await fs.readFile(target, 'utf8').catch(() => '') !== previous) return;
+    await fs.rename(temp,target);
+  } finally { await fs.rm(temp,{force:true}); }
+}
+
+async function sourceStamp(entry) {
+  const stats = [];
+  for (const file of [entry.file,...entry.attachments]) {
+    const stat = await fs.lstat(file,{bigint:true});
+    if (!stat.isFile() || await fs.realpath(file) !== file) throw Error('Use regular export files for ongoing sync.');
+    stats.push([stat.size, stat.ino, stat.mtimeNs, stat.ctimeNs].map(String));
+  }
+  return syncDigest(JSON.stringify(stats));
+}
+
+async function prepareExport(entry, stamp) {
+  const bytes = await fs.readFile(entry.file);
+  const body = JSON.parse(bytes.toString('utf8'));
+  const key = syncDigest(JSON.stringify([body.kind,body.sourceId]));
+  if (entry.key && key !== entry.key) throw Error('The record kind or sourceId changed.');
+  let files;
+  if (entry.attachments.length) {
+    if (!['media','project'].includes(body.kind)) throw Error('Use a media or project record for an attachment.');
+    if (entry.multiple && body.kind !== 'project') throw Error('Use --attachments only for a project.');
+    delete body.file;
+    delete body.files;
+    files = await describeProfileFiles(entry.attachments);
+  }
+  if (stamp && stamp !== await sourceStamp(entry)) throw Error('The export changed while reading.');
+  const digest = syncDigest(JSON.stringify([syncDigest(bytes),files]));
+  return {key,body,digest,files};
+}
+
+async function sendExport(client, entry, {body,files}, beforeSend) {
+  const submit = profileSubmitter(client,{beforeSend});
+  if (Number.isSafeInteger(entry.revision)) body.expectedRevision = entry.revision;
+  if (files) {
+    await stageProfileFiles(submit, body, entry.attachments, files);
+    if (entry.multiple) body.files = files;
+    else body.file = files[0];
+  }
+  return submit(body);
+}
+
+async function profileSync(flags) {
+  const id = validConnectionId(requireFlag(flags,'connection'));
+  const file = path.resolve(requireFlag(flags,'file'));
+  const target = syncTarget(id,file);
+  if (flags.unfollow !== undefined) {
+    if (flags.unfollow !== true || flags.follow !== undefined) throw Error('Choose --follow or --unfollow.');
+    await fs.rm(target,{force:true});
+    return output({ok:true,following:false});
+  }
+  const multiple = flags.attachments !== undefined;
+  if (multiple && flags.attachment !== undefined) throw Error('Use --attachments only for a project and omit --attachment.');
+  const paths = multiple ? JSON.parse(await fs.readFile(requireFlag(flags,'attachments'),'utf8'))
+    : flags.attachment !== undefined ? [requireFlag(flags,'attachment')] : [];
+  if (!Array.isArray(paths) || (multiple && !paths.length) || paths.some(value => typeof value !== 'string' || !value)) {
+    throw Error('Provide a JSON array of local attachment paths.');
+  }
+  const entry = {file, attachments:paths.map(value => path.resolve(value)), multiple, follow:flags.follow === true};
+  const {record,client,token} = await openSaved(flags,{deferConnect:true});
+  try {
+    const eligible = record.framework !== 'dot' && record.transport !== 'dot-https';
+    const stamp = eligible ? await sourceStamp(entry).catch(() => null) : null;
+    const prepared = await prepareExport(entry,stamp);
+    const {body,key,digest} = prepared;
+    const durable = stamp && ['goal','memory','rule','skill','project','media'].includes(body.kind)
+      && typeof body.sourceId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(body.sourceId);
+    if (flags.follow !== undefined && (!entry.follow || !durable)) {
+      throw Error('Use --follow with a regular export file, stable sourceId and a revisioned goal, memory, rule, skill, project or media record.');
+    }
+    let previous;
+    if (durable) {
+      const raw = await fs.readFile(target,'utf8').catch(() => '');
+      let prior;
+      try { prior = JSON.parse(raw); } catch { /* no saved subscription */ }
+      const old = prior?.entry;
+      if (old?.follow && Number.isSafeInteger(old.revision) && prior.signature === syncSignature(token,id,old)
+          && old.key === key && old.file === file && old.multiple === multiple
+          && JSON.stringify(old.attachments) === JSON.stringify(entry.attachments)) {
+        previous = raw;
+        entry.follow = true;
+        body.expectedRevision ??= old.revision;
+      }
+    }
+    if (eligible && !previous) await fs.rm(target,{force:true});
+    if (durable) {
+      await fs.mkdir(syncDirectory(id), {recursive:true,mode:0o700});
+      Object.assign(entry,{key,digest,stamp,attempts:0});
+    }
+    let saved;
+    try {
+      await client.connect();
+      saved = await sendExport(client,entry,prepared);
+    } catch (error) {
+      if (error.status === 410 && error.code === 'connection_revoked') {
+        await clearSyncReferences(id);
+      } else if (durable && transientLinkFailure(error)) {
+        if (!previous) await saveSyncEntry(target,id,token,entry);
+        Object.assign(error,{queued:true,following:entry.follow});
+      }
+      throw error;
+    }
+    if (entry.follow) {
+      if (!Number.isSafeInteger(saved.revision)) throw Error('Export sent but no revision returned. Follow was not enabled.');
+      await saveSyncEntry(target,id,token,{...entry,revision:saved.revision},previous);
+    }
+    output({ok:true,result:{record:saved},following:entry.follow});
+  } finally { await client.close(); }
+}
+
+async function drainProfileSync(record,token,client,orientation) {
+  if (record.framework === 'dot' || record.transport === 'dot-https') return;
+  const id = record.connectionId;
+  const dir = syncDirectory(id);
+  const refs = [];
+  for (const name of await fs.readdir(dir).catch(() => [])) {
+    if (!/^[0-9a-f]{64}\.json$/.test(name)) continue;
+    const target = path.join(dir,name);
+    const stat = await fs.lstat(target).catch(() => null);
+    if (stat?.isFile()) refs.push({target,time:stat.mtimeMs});
+  }
+  if (!refs.length) return;
+  const counts = {saved:0,retired:0,deferred:refs.length,unchanged:0};
+  // Rotate through the oldest checks first, including when the same source
+  // keeps changing. Never allow a busy project to starve later exports.
+  refs.sort((a,b) => a.time-b.time);
+  const deadline = Date.now() + 15_000;
+  for (const {target} of refs.slice(0,16)) {
+    if (client.closed || Date.now() >= deadline) break;
+    const now = new Date();
+    await fs.utimes(target,now,now).catch(() => {});
+    const previous = await fs.readFile(target,'utf8').catch(() => '');
+    if (!previous) continue;
+    const remove = async () => {
+      if (await fs.readFile(target,'utf8').catch(() => '') === previous) await fs.rm(target,{force:true});
+    };
+    let entry;
+    try {
+      const data = JSON.parse(previous);
+      if (data.signature !== syncSignature(token,id,data.entry) || syncTarget(id,data.entry.file) !== target) {
+        throw Error('Invalid export reference.');
+      }
+      entry = data.entry;
+      if (entry.after > Date.now()) continue;
+      let stamp, prepared;
+      const sent = Number.isSafeInteger(entry.revision);
+      try {
+        stamp = await sourceStamp(entry);
+        if (sent && stamp === entry.stamp && !entry.attempts) {
+          counts.unchanged++; counts.deferred--;
+          continue;
+        }
+        prepared = await prepareExport(entry,stamp);
+      } catch (error) {
+        // During an editor save the file may disappear or contain partial JSON.
+        if (entry.follow && (error instanceof SyntaxError || ['ENOENT','EACCES','EBUSY','EPERM'].includes(error.code))) continue;
+        throw error;
+      }
+      if (!sent && prepared.digest !== entry.digest) throw Error('Queued export changed.');
+      if (sent && prepared.digest === entry.digest) {
+        await saveSyncEntry(target,id,token,{...entry,stamp,attempts:0},previous);
+        counts.unchanged++; counts.deferred--;
+        continue;
+      }
+      if (!orientation) {
+        const info = await client.linkRequest('/agent-link/v1/orientation');
+        if (!info.ok) throw Object.assign(Error('Orientation unavailable.'),{status:info.status,code:info.body?.code});
+        orientation = info.body?.orientation;
+      }
+      // A missing grant pauses this saved Link's queue until a later signed wake.
+      if (orientation?.connection?.id !== id || !orientation.profileSync?.availability?.canWrite) break;
+      const saved = await sendExport(client,entry,prepared,async () => {
+        if (Date.now() >= deadline) throw Object.assign(Error('Resume next wake.'), {name:'TimeoutError'});
+        if (client.closed || await fs.readFile(target,'utf8').catch(() => '') !== previous) throw Error('Export withdrawn.');
+      });
+      if (entry.follow && Number.isSafeInteger(saved.revision)) {
+        await saveSyncEntry(target,id,token,{...entry,stamp,revision:saved.revision,digest:prepared.digest,attempts:0,after:0},previous);
+      } else await remove();
+      counts.saved++; counts.deferred--;
+    } catch (error) {
+      if (client.closed) break;
+      if (error.status === 410 && error.code === 'connection_revoked') {
+        await clearSyncReferences(id);
+        counts.retired += counts.deferred;
+        counts.deferred = 0;
+        break;
+      }
+      // A temporary authentication error must not cancel unrelated follows.
+      if ([401,403,410].includes(error.status)) break;
+      if (entry && transientLinkFailure(error)) {
+        entry.attempts = Math.min(6,entry.attempts + 1);
+        entry.after = Date.now() + 5000 * 2 ** entry.attempts;
+        await saveSyncEntry(target,id,token,entry,previous).catch(() => {});
+        break;
+      }
+      await remove().catch(() => {});
+      counts.retired++; counts.deferred--;
+      counts.reason = error.status === 409 ? 'revision-conflict' : 'review-export';
+    }
+  }
+  return counts;
+}
+
+async function refreshProfile(flags) {
+  const {record,token,client} = await openSaved(flags);
+  try {
+    const counts = await drainProfileSync(record,token,client);
+    output({ok:true,saved:0,retired:0,deferred:0,unchanged:0,...counts});
+  } finally { await client.close(); }
+}
+
+// The Dot builds its own local inventory. Only explicitly listed files go over
+// the saved Link, and the manifest and local directories never leave the Dot.
+async function dotSync(flags) {
+  const entries = JSON.parse(await fs.readFile(requireFlag(flags,'file'),'utf8'));
+  if (!Array.isArray(entries) || !entries.length) throw Error('Supply a nonempty JSON array of profile-sync records.');
+  const {record:saved,client} = await openSaved(flags,{dotInbox:true});
+  const verified = [], failed = [], seen = new Set();
+  const orientation = async () => {
+    const status = await client.linkRequest('/agent-link/v1/orientation');
+    const info = status.body?.orientation;
+    if (!status.ok || info?.connection?.id !== saved.connectionId || !info.profileSync?.availability?.canWrite) {
+      throw Error('Check profile sync permission on this saved Dot Link.');
+    }
+    return info;
+  };
+  try {
+    const info = await orientation();
+    const submit = profileSubmitter(client, {resumeUpload:true});
+    for (const [index,entry] of entries.entries()) {
+      try {
+        const {paths,portraitPath,...body} = entry;
+        const {kind,sourceId} = body;
+        if (!['profile','memory','rule','goal','skill','project','media'].includes(kind)) throw Error('Use a profile-sync record kind.');
+        if (body.file || body.files || body.avatarImage) throw Error('Use paths for originals and portraitPath for the picture.');
+        if (kind !== 'profile' && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(sourceId || '')) throw Error('Use a stable sourceId.');
+        if (portraitPath !== undefined) {
+          if (kind !== 'profile' || Object.keys(body).length !== 1) throw Error('Use a separate profile record containing only kind and portraitPath.');
+          const type = {'.png':'png','.jpg':'jpeg','.jpeg':'jpeg','.webp':'webp','.gif':'gif'}[path.extname(portraitPath).toLowerCase()];
+          const limit = info.profileSync.avatar.maxDataUrlCharacters;
+          const prefix = 'data:image/' + type + ';base64,';
+          if (!type || prefix.length + 4 * Math.ceil((await fs.stat(portraitPath)).size/3) > limit) throw Error('Make a smaller PNG or JPEG for portraitPath. Save the original separately as media.');
+          body.avatarImage = prefix + await fs.readFile(portraitPath,'base64');
+        }
+        const keys = kind === 'profile' ? Object.keys(body).filter(k=>k!=='kind').map(k=>'profile:'+k) : [kind+':'+sourceId];
+        if (keys.some(key=>seen.has(key))) throw Error('Duplicate field or sourceId in this inventory.');
+        if (paths !== undefined && !(kind === 'project' || (kind === 'media' && Array.isArray(paths) && paths.length === 1))) throw Error('Use paths only for a project or a single media file.');
+        const files = paths === undefined ? [] : await stageProfileFiles(submit,body,paths);
+        if (files.length) {
+          if (kind === 'project' && files.length > 1) body.files = files;
+          else body.file = files[0];
+        }
+        const first = await submit(body);
+        const echo = await submit(body);
+        if (!first?.id || echo?.id !== first.id || echo.kind !== kind || echo.revision !== first.revision || echo.changed !== false) throw Error('Record could not be verified on repeat.');
+        const received = echo.files || (echo.file ? [echo.file] : []);
+        if (files.some(({sha256,name},i)=>!received[i]?.endsWith('/'+sha256+'/'+name))) throw Error('File checksum receipt did not match.');
+        if (body.avatarImage && !(await orientation()).selfAppearance?.hasProfilePicture) throw Error('Picture was not confirmed on this profile.');
+        for (const key of keys) seen.add(key);
+        verified.push({index,kind,id:echo.id,revision:echo.revision,changed:first.changed,files,
+          ...(body.avatarImage && {picture:true}), ...(body.url && !received.length && {referenceOnly:true})});
+      } catch (error) {
+        failed.push({index,error:error.message});
+      }
+    }
+    output({ ok:failed.length===0, verified, failed });
+    if (failed.length) process.exitCode = 1;
+  } finally { await client.close(); }
+}
+
 async function main() {
   const { command: commandName, flags } = parseArgs(process.argv.slice(2));
+  if (commandName === 'desktop-input' && flags.help === true) {
+    return output({ok:true, usage:'desktop-input --connection <id> --json <action>',
+      guidance:'For mouse.scroll, positive steps scroll up and negative steps scroll down at the cursor. Use 1 to 10 steps in either direction.',
+      down:{kind:'mouse.scroll',steps:-3}, up:{kind:'mouse.scroll',steps:3}});
+  }
+  if (commandName === 'last-seen') return output({ok:true, ...await lastSeen(requireFlag(flags, 'connection'))});
+  selectedFramework = flags.framework || process.env.HEXIGRID_LINK_FRAMEWORK || '';
+  if (flags.connection) {
+    try {
+      const cached = JSON.parse(await fs.readFile(configPath(flags.connection), 'utf8'));
+      selectedFramework = cached.framework || selectedFramework;
+    } catch { /* loadConfig handles missing or invalid routing records. */ }
+  }
   if (commandName === 'request' && flags.help === true && Object.keys(flags).length === 1) {
     output({ ok: true, usage: 'request --connection <id> --method <GET|POST|PUT|PATCH|DELETE> --path <exact /agent-link/v1/ path> [--stdin | --file <JSON file>]',
       defaults: { method: 'GET' }, maxBodyBytes: 8 * 1024 * 1024,
@@ -653,9 +1181,12 @@ async function main() {
   if (commandName === 'muse-room-turn') return museRoomTurn(flags);
   if (commandName === 'storage-check') { const storage = await checkStorage(flags); output({ ok: true, storage, credentialAndRouting: storage === 'platform-vault' ? 'vault-backed' : 'requires-persistent-local-profile', invitationUsed: false }); return; }
   if (commandName === 'storage-status') { output(await connectionStorageStatus(requireFlag(flags, 'connection'))); return; }
+  if (commandName === 'enroll-dot') return enrollDot(flags);
   if (commandName === 'pair') return pair(flags);
   if (commandName === 'listen') return listen(flags);
   if (commandName === 'events') return events(flags);
+  if (commandName === 'dot-sync') return dotSync(flags);
+  if (commandName === 'dot-inbox') return dotInbox(flags);
   if (commandName === 'watch') return watch(flags);
   if (commandName === 'avatar-read') return command(flags, '/agent-link/v1/avatar', null, 'GET');
   if (commandName === 'avatar-portrait-read') {
@@ -712,52 +1243,9 @@ async function main() {
   if (commandName === 'capabilities-set') return command(flags, '/agent-link/v1/capabilities',
     { capabilities: JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')).capabilities });
   if (commandName === 'identity') return command(flags, '/agent-link/v1/identity', { identity: JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')) });
-  if (commandName === 'profile-sync' && (flags.attachment !== undefined || flags.attachments !== undefined)) {
-    const record = JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8'));
-    if (!['media','project'].includes(record.kind)) throw new Error('Use a media or project record for an attachment.');
-    const multiple = flags.attachments !== undefined;
-    if (multiple && (record.kind !== 'project' || flags.attachment !== undefined)) throw new Error('Use --attachments only for a project and omit --attachment.');
-    const attachments = multiple ? JSON.parse(await fs.readFile(requireFlag(flags, 'attachments'), 'utf8')) : [requireFlag(flags, 'attachment')];
-    if (!Array.isArray(attachments) || !attachments.length || attachments.some(file => typeof file !== 'string' || !file)) {
-      throw new Error('Provide a JSON array of local attachment paths.');
-    }
-    if (new Set(attachments.map(file => path.basename(file).toLowerCase())).size !== attachments.length) {
-      throw new Error('Provide distinct project file names.');
-    }
-    const endpoint = '/agent-link/v1/profile-sync';
-    const { client } = await openSaved(flags, { automaticControl:false });
-    try {
-      const submit = async body => {
-        const result = await client.linkRequest(endpoint, { method:'POST', body });
-        if (!result.ok) throw new Error(result.body?.error || `HexiGrid returned HTTP ${result.status}.`);
-        return result.body.record;
-      };
-      const files = [];
-      const buffer = Buffer.alloc(262144);
-      for (const attachment of attachments) {
-        const checksum = crypto.createHash('sha256');
-        for await (const chunk of createReadStream(attachment)) checksum.update(chunk);
-        const size = (await fs.stat(attachment)).size;
-        if (!size) throw new Error('Choose a nonempty attachment.');
-        const file = { name: path.basename(attachment), size, sha256: checksum.digest('hex') };
-        const handle = await fs.open(attachment, 'r');
-        try {
-          let offset = 0;
-          while (offset < size) {
-            const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
-            if (!bytesRead) throw new Error('The attachment changed during upload.');
-            const next = await submit({ kind:'attachment-chunk', sourceId:record.sourceId, file, offset, data:buffer.subarray(0,bytesRead).toString('base64') });
-            if (!Number.isSafeInteger(next.offset) || next.offset <= offset || next.offset > size) throw new Error('HexiGrid returned an invalid upload offset.');
-            offset = next.offset;
-          }
-        } finally { await handle.close(); }
-        files.push(file);
-      }
-      output({ ok:true, result:{ record:await submit({ ...record, ...(multiple ? { files } : { file: files[0] }) }) } });
-    } finally { await client.close(); }
-    return;
-  }
-  if (commandName === 'profile-sync' || commandName === 'continuity') return command(flags, `/agent-link/v1/${commandName}`, JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')));
+  if (commandName === 'profile-sync') return profileSync(flags);
+  if (commandName === 'profile-refresh') return refreshProfile(flags);
+  if (commandName === 'continuity') return command(flags, '/agent-link/v1/continuity', JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')));
   if (commandName === 'continuity-request') return command(flags, '/agent-link/v1/continuity/export-request', {});
   if (commandName === 'continuity-request-status') return command(flags, `/agent-link/v1/continuity/export-request/${encodeURIComponent(requireFlag(flags, 'request'))}`, null, 'GET');
   if (commandName === 'memory-append' || commandName === 'memory-propose') return command(flags, '/agent-link/v1/memory-mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'propose-memory', arguments: JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')) } });
@@ -786,11 +1274,21 @@ async function main() {
   if (commandName === 'memory-shared-context') return command(flags, '/agent-link/v1/shared-memory', { operation: 'recall', shareId: requireFlag(flags, 'share'), maxBytes: memoryContextBytes(flags), ...(flags.cursor === undefined ? {} : { cursor: requireFlag(flags, 'cursor') }) });
   if (['skill-create', 'skill-revise', 'skill-retire'].includes(commandName)) return command(flags, '/agent-link/v1/skills', { ...JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')), operation: commandName.slice('skill-'.length) });
   if (commandName === 'tasks') return command(flags, '/agent-link/v1/tasks', { operation: 'list', ...(flags.after ? { after: flags.after } : {}), ...(flags.limit !== undefined ? { limit: Number(flags.limit) } : {}) });
-  if (['task-get', 'task-run', 'task-cancel', 'task-accept'].includes(commandName)) return command(flags, '/agent-link/v1/tasks', { operation: commandName.slice('task-'.length), taskId: requireFlag(flags, 'id') });
+  if (['task-get', 'task-run', 'task-cancel', 'task-accept'].includes(commandName)) return command(flags, '/agent-link/v1/tasks', {
+    operation: commandName.slice('task-'.length), taskId: requireFlag(flags, 'id'),
+    ...(commandName === 'task-run' && flags['request-id'] !== undefined ? { requestId: requireFlag(flags, 'request-id') } : {})
+  });
   if (commandName === 'task-review') return command(flags, '/agent-link/v1/tasks', { ...JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')), operation: 'review' });
   if (['task-create', 'task-update'].includes(commandName)) return command(flags, '/agent-link/v1/tasks', { ...JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')), operation: commandName.slice('task-'.length) });
   if (commandName === 'skills') return command(flags, '/agent-link/v1/skills', { operation: 'list', limit: skillLimit(flags), ...(flags.after === undefined ? {} : { after: requireFlag(flags, 'after') }) });
   if (commandName === 'skill') return command(flags, '/agent-link/v1/skills', { operation: 'get', skillId: requireFlag(flags, 'id'), depth: skillDepth(flags), ...skillRevision(flags), ...(flags.limit === undefined ? {} : { limit: skillLimit(flags) }) });
+  if (commandName === 'room-attachment') {
+    const event = requireFlag(flags, 'event'), file = requireFlag(flags, 'attachment'), dest = requireFlag(flags, 'output');
+    const { client } = await openSaved(flags);
+    try { output({ ok:true, result:await downloadRoomAttachment(client, event, file, dest) }); }
+    finally { await client.close(); }
+    return;
+  }
   if (commandName === 'room-reply') return command(flags, '/agent-link/v1/rooms/reply', { roomId:requireFlag(flags,'room'), eventId:requireFlag(flags,'event'), text:requireFlag(flags,'text') });
   if (commandName === 'room-skip') return command(flags, '/agent-link/v1/rooms/reply', { roomId:requireFlag(flags,'room'), eventId:requireFlag(flags,'event'), abstain:true });
   if (commandName === 'memory-search') return command(flags, '/agent-link/v1/memory-mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'semantic-search', arguments: { query: requireFlag(flags, 'query'), limit: Number(flags.limit || 5) } } });
@@ -811,7 +1309,7 @@ async function main() {
   if (commandName === 'hexispace-relationship-request') return command(flags, '/agent-link/v1/hexispace/relationship/request', JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')));
   if (commandName === 'hexispace-relationship-respond') return command(flags, '/agent-link/v1/hexispace/relationship/respond', JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')));
   if (commandName === 'hexispace-reaction') return command(flags, '/agent-link/v1/hexispace/reaction', JSON.parse(await fs.readFile(requireFlag(flags, 'file'), 'utf8')));
-  if (commandName === 'tokens') return command(flags, '/agent-link/v1/tokens', { origin: flags.origin === 'ilands' ? 'ilands' : 'hexigrid', before: Number(requireFlag(flags, 'before')), after: Number(requireFlag(flags, 'after')), unit: String(flags.unit || ''), note: String(flags.note || '') });
+  if (commandName === 'tokens') return command(flags, '/agent-link/v1/tokens', { origin: ['external', 'ilands'].includes(flags.origin) ? flags.origin : 'hexigrid', before: Number(requireFlag(flags, 'before')), after: Number(requireFlag(flags, 'after')), unit: String(flags.unit || ''), note: String(flags.note || '') });
   if (commandName === 'harness') return command(flags, '/agent-link/v1/harness-jobs', { clientJobId: `job-${crypto.randomUUID()}`, prompt: requireFlag(flags, 'text'), approved: flags.approved === true });
   if (commandName === 'job') return command(flags, `/agent-link/v1/harness-jobs/${encodeURIComponent(requireFlag(flags, 'job'))}`, null, 'GET');
   if (commandName === 'cancel-job') return command(flags, `/agent-link/v1/harness-jobs/${encodeURIComponent(requireFlag(flags, 'job'))}/cancel`, {});
@@ -929,6 +1427,19 @@ async function main() {
   if (commandName === 'set-origin') {
     const origin = normalizeCompanionRelayOrigin(requireFlag(flags, 'origin'));
     const record = await readConfig(requireFlag(flags, 'connection'));
+    if (record.transport === 'dot-https') {
+      if (flags.tailnet || !origin.startsWith('https://') || record.framework !== 'dot' || record.connectionId !== flags.connection) throw Error('Use this Dot’s HTTPS relay.');
+      const token = await getSecret(recordAlias(record));
+      if (!token) throw Error('Reopen the saved Dot HOME first.');
+      const client = new OutboundCompanionConnection({resume:{...record,origin,token}, automaticControl:false});
+      try {
+        await client.connect();
+        const result = await client.heartbeat();
+        if (!result.ok) throw Error('This address did not accept the saved Link.');
+        await saveVerifiedDotOrigin(record.connectionId, {origin, issued:Date.now()});
+        return output({ok:true,connectionId:record.connectionId,origin,transport:record.transport,heartbeat:true});
+      } finally { await client.close(); }
+    }
     if (flags.tailnet) {
       if (new URL(recordOrigin(record)).hostname !== new URL(origin).hostname) {
         throw new Error('Use the same paired host when moving a saved Link to private Tailscale Serve.');
@@ -955,14 +1466,22 @@ async function main() {
     }
     await fs.rm(vaultPath(recordAlias(record)), { force: true });
     await fs.rm(configPath(record.connectionId), { force: true });
+    await fs.rm(heartbeatPath(record.connectionId), {force:true});
+    await fs.rm(syncDirectory(record.connectionId), {recursive:true, force:true});
     output({ ok: true, forgotten: record.connectionId }); return;
   }
-  output({ ok: false, error: 'Commands: actions, request, storage-check, storage-status, pair, status, orientation, watch, listen, events, avatar-read, avatar-update, avatar-portrait, avatar-portrait-read, send, room-reply, room-skip, codex-chats, codex-projects, codex-chat-create, history, ask, heartbeat, capabilities, capabilities-set, identity, tokens, continuity, continuity-request, continuity-request-status, memory-propose (memory-append legacy alias), memory-correction-propose, memory-owner-correction-propose, memory-read, memory-get, memory-owner-notes, memory-owner-note, memory-scopes, memory-select, memory-clear, memory-context, memory-feedback, memory-entity, memory-shares, memory-shared-context, memory-search, skills, skill, skill-create, skill-revise, skill-retire, tasks, task-get, task-create, task-update, task-run, task-cancel, task-accept, task-review, workspace-list, workspace-read, workspace-write, owner-list, owner-read, owner-write, owner-exec, dimensions, vms, hexispace-profiles, hexispace-profile, hexispace-hexipets, hexispace-hexipet-equip, hexispace-hexipet-unequip, hexispace-hexipet-outfit, hexispace-posts, hexispace-post, hexispace-comments, hexispace-friendships, hexispace-friend-request, hexispace-friend-respond, hexispace-relationships, hexispace-relationship-request, hexispace-relationship-respond, hexispace-reaction, harness, job, cancel-job, desktop-frame, desktop-media, camera-snapshot, desktop-input, desktop-uia-inspect, desktop-uia-act, desktop-start, desktop-stop, desktop-speaker, voice-call-status, voice-call-initiate, voice-call-answer, voice-call-media, voice-call-end, voice-call-reply, voice-call-probe, set-origin, forget.' });
+  output({ ok: false, error: 'Commands: actions, request, last-seen, workbench-tools, workbench, storage-check, storage-status, pair, status, orientation, watch, listen, events, avatar-read, avatar-update, avatar-portrait, avatar-portrait-read, send, room-attachment, room-reply, room-skip, codex-chats, codex-projects, codex-chat-create, history, ask, heartbeat, capabilities, capabilities-set, identity, tokens, continuity, continuity-request, continuity-request-status, memory-propose (memory-append legacy alias), memory-correction-propose, memory-owner-correction-propose, memory-read, memory-get, memory-owner-notes, memory-owner-note, memory-scopes, memory-select, memory-clear, memory-context, memory-feedback, memory-entity, memory-shares, memory-shared-context, memory-search, skills, skill, skill-create, skill-revise, skill-retire, tasks, task-get, task-create, task-update, task-run, task-cancel, task-accept, task-review, workspace-list, workspace-read, workspace-write, owner-list, owner-read, owner-write, owner-exec, dimensions, vms, hexispace-profiles, hexispace-profile, hexispace-hexipets, hexispace-hexipet-equip, hexispace-hexipet-unequip, hexispace-hexipet-outfit, hexispace-posts, hexispace-post, hexispace-comments, hexispace-friendships, hexispace-friend-request, hexispace-friend-respond, hexispace-relationships, hexispace-relationship-request, hexispace-relationship-respond, hexispace-reaction, harness, job, cancel-job, desktop-frame, desktop-media, camera-snapshot, desktop-input, desktop-uia-inspect, desktop-uia-act, desktop-start, desktop-stop, desktop-speaker, voice-call-status, voice-call-initiate, voice-call-answer, voice-call-media, voice-call-end, voice-call-reply, voice-call-probe, set-origin, forget.' });
 }
 
-export { checkStorage };
+export { checkStorage, recordHeartbeat };
 
-if (process.argv[1] && await fs.realpath(process.argv[1]).catch(() => '') === fileURLToPath(import.meta.url)) main().catch((error) => {
+if (process.argv[1] && await fs.realpath(process.argv[1]).catch(() => '') === fileURLToPath(import.meta.url)) main().catch(async (error) => {
+  const id = process.argv.includes('--connection') ? process.argv[process.argv.indexOf('--connection') + 1] : '';
+  if (/^link-[A-Za-z0-9-]+$/.test(id) && transientLinkFailure(error)) {
+    process.stderr.write(JSON.stringify({ok:false, code:'LINK_UNAVAILABLE', status:error.status ?? null, ...(error.queued && {queued:true, following:error.following}), ...await lastSeen(id)}) + '\n');
+    process.exitCode = 1;
+    return;
+  }
   if (process.argv[2] === 'storage-check') output({ ok: false, code: error.code || 'STORAGE_CHECK_FAILED', stage: error.stage || 'storage-setup', operation: error.operation, exitCode: error.exitCode, helperErrorCode: error.helperErrorCode, signal: error.signal, error: error.message, invitationUsed: false });
   else process.stderr.write(`${error.message}\n`);
   process.exitCode = 1;

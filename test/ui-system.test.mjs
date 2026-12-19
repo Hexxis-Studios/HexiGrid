@@ -91,7 +91,7 @@ test('a truly empty first launch has a usable chat-room empty state', async () =
   assert.match(source, /No chat yet/);
   assert.match(source, /Create a room first/);
   assert.match(source, /input\.disabled = true/);
-  assert.match(source, /input\.disabled = replyingHere/);
+  assert.match(source, /input\.disabled = false;\s+send\.disabled = busy \|\| !room\.agentIds\.length/);
 });
 
 test('setup keeps the wizard open on a failed save and opens Chat after success', async () => {
@@ -241,8 +241,12 @@ test('owner memory review keeps provenance visible and confirmation separate fro
 
 test('duplicate agent names are distinguishable and roster search follows its label', async () => {
   const [app, roster, chat, live, tasks, avatarStage, renderers] = await Promise.all([read('public/app.js'), read('public/agent-ui.js'), read('public/chat-ui.js'), read('public/live-call.js'), read('public/task-ui.js'), read('public/avatar-stage.js'), read('public/view-renderers.js')]);
-  assert.match(app, /function agentListLabel\(item\)/);
-  assert.match(app, /duplicates\.length > 1/);
+  const agents = [{id:'agent-123456',name:'Mira'}, {id:'agent-987654',name:' MIRa '}, {id:'agent-654321',name:'Nova'}];
+  const agentLabel = vm.runInNewContext(app.slice(app.indexOf('function agentListLabel('),app.indexOf('function providerUsesAccountSignIn(')) + '\nagentListLabel', {state:{data:{agents}},Map});
+  for (const counts of [undefined, new Map([['mira',2],['nova',1]])]) {
+    assert.equal(agentLabel(agents[0], counts),'Mira · 123456');
+    assert.equal(agentLabel(agents[2], counts),'Nova');
+  }
   assert.match(roster, /agentListLabel\(item\)/);
   assert.match(roster, /agentRosterAccountLabel\(item\)/);
   assert.match(roster, /agentRosterLink\(item\)\?\.id/);
@@ -306,7 +310,8 @@ test('agent-record import is provider-neutral and keeps the optional iLands conn
   assert.match(index, /HEXIGRID-AGENT-RECORD\.md/);
   assert.match(index, /source agent stays unchanged and unconnected/);
   assert.doesNotMatch(integrations, /EXISTING ILANDS AGENT/);
-  assert.match(integrations, /Connect a local agent to iLands/);
+  assert.match(integrations, /Connect an agent to iLands/);
+  assert.match(integrations, /HexiGrid agent<select id="runnerAgent"/);
   assert.doesNotMatch(integrations, /Existing iLands agents cannot connect directly yet/);
   assert.doesNotMatch(integrations, /Direct connection · Coming soon/);
   assert.doesNotMatch(integrations, /BYOA/);

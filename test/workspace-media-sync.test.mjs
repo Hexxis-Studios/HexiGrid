@@ -5,8 +5,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import '../public/browser-crypto.js';
-import { cacheImportedGoogleWorkspaceRoot, googleWorkspaceRecordCloud, projectGoogleWorkspaceRecords, sealGoogleWorkspaceRecords, synchronizeGoogleWorkspaceRecords, workspaceMediaPurpose } from '../public/google-workspace-backup.mjs';
-import { mediaRecordKey, prepareWorkspaceMedia, updateVaultMedia, projectWorkspaceMedia } from '../public/workspace-media.mjs';
+import { applyGoogleWorkspaceRecordChanges, cacheImportedGoogleWorkspaceRoot, googleWorkspaceRecordChanges, googleWorkspaceRecordCloud, openGoogleWorkspaceRecords, projectGoogleWorkspaceRecords, sealGoogleWorkspaceRecords, synchronizeGoogleWorkspaceRecords, workspaceMediaPurpose } from '../public/google-workspace-backup.mjs';
+import { applyWorkspaceMedia, mediaRecordKey, prepareWorkspaceMedia, updateVaultMedia, projectWorkspaceMedia } from '../public/workspace-media.mjs';
+import { prepareChatAttachments } from '../public/chat-attachments.mjs';
 import { createWorkspaceMediaStore } from '../lib/workspace-media-sync.mjs';
 
 const subject = 'synthetic-media-account';
@@ -19,6 +20,81 @@ function asset(state, bytes = png) {
   state.media = [item];
   state.privateFiles = { files: [{ area: 'media', path: item.filename, size: bytes.length, sha256, data: bytes.toString('base64') }] };
 }
+
+test('forked chat messages share one bound original across sync without copying grants', async () => {
+  const [{ data, ...file }] = await prepareChatAttachments([{ name: 'image.png', mimeType: 'image/png', data: png.toString('base64') }]);
+  const createdAt = '2026-12-17T01:00:00.000Z';
+  const room = index => ({ id: 'room-' + index, name: 'Chat ' + index, createdAt,
+    messages: [{ id: 'msg-' + index, role: 'user', content: 'Look', attachments: [file], createdAt }] });
+  const source = { ...structuredClone(original), rooms: [room(1)], privateFiles: { files: [
+    { area: 'media', path: file.id + '.bin', data, size: file.bytes, sha256: file.sha256 }
+  ] } };
+  const previous = structuredClone(source);
+  source.rooms.push(room(2));
+  const key = 'attachment:' + file.id;
+  const next = projectGoogleWorkspaceRecords(source);
+  assert.deepEqual(next[key].copies, ['message:room-2:msg-2']);
+  assert.deepEqual(projectGoogleWorkspaceRecords({ ...source, rooms: [...source.rooms].reverse() })[key], next[key]);
+  for (const state of [structuredClone(original), previous]) {
+    const changes = googleWorkspaceRecordChanges(projectGoogleWorkspaceRecords(state), next);
+    const prepared = await prepareWorkspaceMedia(changes, { [file.sha256]: data });
+    const received = applyGoogleWorkspaceRecordChanges(structuredClone(state), changes.filter(change => !mediaRecordKey(change.key)));
+    updateVaultMedia(received, changes, prepared, state);
+    assert.deepEqual(received.privateFiles.files, source.privateFiles.files);
+    assert.deepEqual(projectGoogleWorkspaceRecords(received)[key], next[key]);
+    assert.equal(received.rooms[1].messages[0].attachmentRecipients, undefined);
+    const invalid = structuredClone(received);
+    invalid.rooms[1].messages[0].id = 'wrong-message';
+    assert.throws(() => applyWorkspaceMedia(invalid, key, prepared.get(key)), { status: 409 });
+  }
+});
+
+test('chat originals follow encrypted message sync without gallery entries or portable grants', async t => {
+  const createdAt = '2026-12-12T00:00:00Z';
+  const [{ data, ...file }] = await prepareChatAttachments([{ name: 'sample.png', mimeType: 'image/png', data: png.toString('base64') }]);
+  const pathName = file.id + '.bin', mediaKey = 'attachment:' + file.id, messageKey = 'message:room-1:msg-1';
+  const message = { id: 'msg-1', role: 'user', content: '', createdAt, attachments: [file], attachmentRecipients: ['agent-media'] };
+  const phone = { ...structuredClone(original), rooms: [{ id: 'room-1', name: 'Sample', createdAt, messages: [message] }],
+    privateFiles: { files: [{ area: 'media', path: pathName, data, size: file.bytes, sha256: file.sha256 }] } };
+  const records = projectGoogleWorkspaceRecords(phone);
+  assert.deepEqual(records[messageKey].attachments, [file]);
+  assert.equal(records[mediaKey].messageId, message.id);
+  assert.equal(JSON.stringify(records).includes(data), false);
+  assert.equal(JSON.stringify(records).includes('attachmentRecipients'), false);
+  const envelope = await sealGoogleWorkspaceRecords({ subject, baseFileId: 'fixture-original', records }, key);
+  const opened = await openGoogleWorkspaceRecords({ subject, envelope }, key);
+  const pc = structuredClone(original);
+  const changes = googleWorkspaceRecordChanges(projectGoogleWorkspaceRecords(pc), opened.records);
+  const edits = changes.filter(change => !mediaRecordKey(change.key));
+  const prepared = await prepareWorkspaceMedia(changes, { [file.sha256]: data });
+  await assert.rejects(prepareWorkspaceMedia(edits, {}), /missing its original/);
+  const wrongScope = changes.map(change => change.key === mediaKey
+    ? { ...change, after: { ...change.after, messageId: 'msg-2' } } : change);
+  await assert.rejects(prepareWorkspaceMedia(wrongScope, { [file.sha256]: data }), /missing its original/);
+  const decoded = prepared.get(mediaKey);
+  assert.throws(() => applyWorkspaceMedia(pc, mediaKey, decoded), { status: 409 });
+  await assert.rejects(prepareWorkspaceMedia(changes, { [file.sha256]: Buffer.alloc(png.length).toString('base64') }), /integrity/);
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'hexigrid-chat-sync-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const store = createWorkspaceMediaStore(folder);
+  await store.commit(pc, prepared, [], () => {}, async () => {
+    applyGoogleWorkspaceRecordChanges(pc, edits);
+    applyWorkspaceMedia(pc, mediaKey, decoded);
+  });
+  assert.deepEqual(pc.media, []);
+  assert.equal(pc.rooms[0].messages[0].attachmentRecipients, undefined);
+  assert.deepEqual(await readFile(path.join(folder, pathName)), png);
+  const uploaded = await store.read(pc, mediaKey, records[mediaKey]);
+  assert.equal(uploaded, data);
+  assert.deepEqual(projectGoogleWorkspaceRecords({ ...pc, mediaFiles: await store.collect(pc) }), records);
+  const next = applyGoogleWorkspaceRecordChanges(structuredClone(original), edits);
+  updateVaultMedia(next, changes, await prepareWorkspaceMedia(changes, { [file.sha256]: uploaded }));
+  assert.deepEqual(next.privateFiles.files, phone.privateFiles.files);
+  assert.deepEqual(next.media, []);
+  const before = records[messageKey];
+  applyGoogleWorkspaceRecordChanges(phone, [{ key: messageKey, before, after: { ...before, content: 'Please check' } }]);
+  assert.deepEqual(phone.rooms[0].messages[0].attachmentRecipients, ['agent-media']);
+});
 
 test('inline media reuses the opened backup without keeping private bytes in the shared cache', async () => {
   const snapshot = structuredClone(original);
@@ -47,7 +123,7 @@ test('inline media reuses the opened backup without keeping private bytes in the
   const laterSync = newCloud();
   await laterSync.head();
   assert.equal(downloads, 1);
-  assert.equal(await laterSync.media(fileId, mediaKey, item), data);
+  assert.deepEqual(await Promise.all([laterSync.media(fileId, mediaKey, item), laterSync.media(fileId, mediaKey, item)]), [data, data]);
   assert.equal(await laterSync.media(fileId, mediaKey, item), data);
   assert.equal(downloads, 2);
 });
@@ -79,6 +155,42 @@ test('first sync after import reads the newer revision without downloading the b
   assert.equal(committed.fileId, recordsFileId);
   assert.deepEqual(committed.changes, [{ key: 'preference:display-name', before: null, after: 'Updated elsewhere' }]);
   assert.ok(!JSON.stringify(cache.get(baseFileId)).includes(png.toString('base64')));
+});
+
+test('a new encrypted revision inherits attachments and active routes without rereading the original message bodies', async () => {
+  const baseFileId = 'fixture-original', recordsFileId = 'fixture-revision';
+  const room = { id: 'history', name: 'History', workMode: 'converse', messages: Array.from({ length: 2000 },
+    (_, i) => ({ id: 'entry-' + i, role: 'user', content: 'Original text ' + i })) };
+  const sha256 = createHash('sha256').update(png).digest('hex');
+  const attachment = { path: 'dimensions/garden/cover.png', size: png.length, sha256 };
+  const snapshot = { ...original, rooms: [room], privateFiles: { files: [{ ...attachment, area: 'workspace' }] },
+    providers: [{ id: 'removed', name: 'Removed plan', apiStyle: 'chatgpt-plan',
+      baseUrl: 'https://api.openai.com/v1', modelIds: ['default'] }],
+    agents: [{ id: 'local', transport: 'local-opencode', model: 'harness:codex:default' },
+      { id: 'previous', transport: 'browser', model: 'provider:removed:default' }] };
+  const root = projectGoogleWorkspaceRecords(snapshot);
+  assert.ok(root['provider-route:previous']);
+  const cache = new Map();
+  const messageKey = 'message:history:entry-1999';
+  const originalMessage = root[messageKey];
+  let reads = 0;
+  Object.defineProperty(root, messageKey, { enumerable: true, get() { reads++; return originalMessage; } });
+  Object.freeze(root);
+  cacheImportedGoogleWorkspaceRoot(cache, baseFileId, root);
+  const updated = projectGoogleWorkspaceRecords({ ...original, rooms: [{ ...room, workMode: undefined }] });
+  updated[messageKey].content = 'New text';
+  const latest = await sealGoogleWorkspaceRecords({ subject, baseFileId, records: updated }, key);
+  assert.equal(latest.purpose, 'google-workspace-records-v4');
+  const cloud = googleWorkspaceRecordCloud({ subject, cache, checkAccount() {}, record: { key, fileId: baseFileId, recordsFileId },
+    drive: { downloadWorkspaceBackup: async id => { assert.equal(id, recordsFileId); return latest; } } });
+  const { records, blobs } = await cloud.head();
+  assert.equal(reads, 0);
+  assert.equal(records[messageKey].content, 'New text');
+  assert.equal(records['codex-route:local'].model, 'harness:codex:default');
+  assert.equal(records['provider-route:previous'], undefined);
+  assert.equal(records['work-mode:history'].mode, 'converse');
+  assert.deepEqual(records['dimension-file:' + attachment.path], attachment);
+  assert.deepEqual(blobs[sha256], []);
 });
 
 test('new and replaced files travel separately from records; subsequent sign-ins apply the latest revision', async t => {

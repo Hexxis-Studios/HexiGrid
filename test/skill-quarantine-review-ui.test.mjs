@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 
 const source = await readFile(new URL('../public/view-renderers.js', import.meta.url), 'utf8');
+const runtime = await readFile(new URL('../public/agent-runtime-context.js', import.meta.url), 'utf8');
 
 const draft = (overrides = {}) => ({
   id: 'agent-skill-quarantine-11111111-1111-4111-8111-111111111111',
@@ -29,11 +30,26 @@ function reader(request, ask = async () => null) {
   const picker = nodes.get('#memoryRecallAgent');
   Object.defineProperty(picker, 'innerHTML', { set(value) { this.value = value.match(/value="([^"]+)"/)?.[1] || ''; } });
   const context = { window: {}, Intl, Date, URLSearchParams, clearTimeout, setTimeout };
+  vm.runInNewContext(runtime, context);
   vm.runInNewContext(source, context);
   const api = context.window.HexiGridViewRenderers.createMemoryRecall({ root: { querySelector: selector => nodes.get(selector) || null },
     request, agents: () => [{ id: 'agent-qa', name: 'Owner test agent' }], label: agent => agent.name, ask });
   return { api, nodes, picker };
 }
+
+test('an empty Skills page offers shared procedures and finds them without profile writes', async () => {
+  const ui = reader(async (url, options) => {
+    assert.equal(options?.method || 'GET', 'GET');
+    return url.includes('/skill-quarantines') ? { drafts: [] } : { skills: [] };
+  });
+  await ui.api.refresh();
+  const list = ui.nodes.get('#memoryRecallList');
+  assert.match(list.innerHTML, /Built into HexiGrid · 7/);
+  ui.nodes.get('#memoryRecallQuery').value = 'dimension';
+  await ui.api.refresh();
+  assert.match(list.innerHTML, /Work with Dimensions/);
+  assert.doesNotMatch(list.innerHTML, /Coordinate assignments/);
+});
 
 test('skill review loads for the selected owner skill store and escapes the full draft and source', async () => {
   const urls = [];

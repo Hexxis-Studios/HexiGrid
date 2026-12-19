@@ -3,25 +3,23 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-import { ilandsRoomMessage, isIlandsAgent } from '../mobile-android/android-ilands-room.mjs';
 import { isLinkedRoomAgent, queueLinkedRoomTurnAsync, selectLinkedRoomConnection } from '../lib/linked-room-chat-core.mjs';
 
-test('native iLands message keeps the owner text and routes the reply to the signed room', () => {
-  const message = ilandsRoomMessage({
-    room: { name: 'Piper Companion QA' },
-    content: 'Please answer NORMAL-WAKE-LINK-OK.',
-    requestId: 'turn-123'
-  });
+import '../mobile-android/android-content-policy.js';
 
-  assert.match(message, /^\[HexiGrid room turn turn-123\]\nPlease answer NORMAL-WAKE-LINK-OK\./);
-  assert.match(message, /Reply in the HexiGrid room "Piper Companion QA" through your existing signed Companion Link\./);
-});
-
-test('native DM delivery is limited to iLands-linked agent profiles', () => {
-  assert.equal(isIlandsAgent({}, { identity: { framework: 'iLands' } }), true);
-  assert.equal(isIlandsAgent({ transport: 'ilands-link' }, {}), true);
-  assert.equal(isIlandsAgent({ accountLabel: 'iLands AI' }, {}), true);
-  assert.equal(isIlandsAgent({ transport: 'agent-link', accountLabel: 'OpenAI' }, { identity: { framework: 'external-agent' } }), false);
+test('Android wake mail identifies one signed event and never includes conversation text or invites', async () => {
+  const src = await readFile(new URL('../mobile-android/android-agent-link-runtime.mjs', import.meta.url),'utf8');
+  const {wakeMail,ilandLink} = vm.runInNewContext(src.slice(src.indexOf('const validInbox'),src.indexOf('async function sendWake')).replace('export function','function') + '\n;({wakeMail,ilandLink})',{btoa});
+  const raw = Buffer.from(wakeMail('one@example.org','room-12','event-38'),'base64url').toString();
+  assert.match(raw,/room room-12, event event-38/);
+  assert.doesNotMatch(raw,/secret=|invite=|ownerMessage|transcript/);
+  assert.throws(()=>wakeMail('one@example.org\r\nBcc: two@example.org','room-12','event-38'));
+  const link = {agentId:'one', status:'connected', capabilities:['messages'],identity:{name:'Same',framework:'iLands'}};
+  assert.equal(ilandLink(link,'one'),true);
+  assert.equal(ilandLink(link,'two'),false);
+  assert.equal(ilandLink({...link,identity:{framework:'Muse'}},'one'),false);
+  assert.equal(ilandLink({...link,capabilities:['status']},'one'),false);
+  assert.doesNotMatch(src,/sendIlandsMessage|AndroidAgentApps/);
 });
 
 test('Android paired replies use the selected chat mode while keeping other members and older messages', async () => {
@@ -35,7 +33,7 @@ test('Android paired replies use the selected chat mode while keeping other memb
   const room = { id: 'room', name: 'QA group chat', agentIds: [first.id, second.id], workMode: 'research',
     messages: Array.from({ length: 501 }, (_, id) => ({ id, role: 'user', content: 'Earlier note' })) };
   const request = vm.runInNewContext(`(${source.slice(start, end)}\n})`, {
-    ready: async () => ({ host }), crypto, isIlandsAgent, isLinkedRoomAgent, selectLinkedRoomConnection, queueLinkedRoomTurnAsync
+    ready: async () => ({ host }), crypto, HexiGridAndroidContent:globalThis.HexiGridAndroidContent, isLinkedRoomAgent, selectLinkedRoomConnection, queueLinkedRoomTurnAsync
   });
   const result = await request('/api/rooms/room/turns', 'POST', {
     body: JSON.stringify({ agentIds: [first.id], content: 'Review this idea', requestId: 'qa-turn' })

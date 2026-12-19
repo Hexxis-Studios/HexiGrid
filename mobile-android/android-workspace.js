@@ -9,6 +9,38 @@
   const pathField = document.querySelector('#workspacePathInput');
   if (pathField) { pathField.value = ''; pathField.placeholder = 'No file selected'; pathField.readOnly = true; }
 
+  // A WebView blob cannot be passed to an external download manager. Recheck
+  // vault access after the picker returns and between bounded bridge writes.
+  document.addEventListener('click', async event => {
+    const link = event.target.closest('a[download][href^="blob:"]');
+    const runtime = window.HexiGridStandalone;
+    if (!link || !runtime?.isActive?.()) return;
+    const url = link.href;
+    if (!event.isTrusted || picking) { event.preventDefault(); return; }
+    picking = true;
+    let downloadId;
+    try {
+      const info = runtime.downloadChunk(url);
+      if (!info) return;
+      event.preventDefault();
+      ({ downloadId } = await plugin().createDownload(info));
+      if (!downloadId) return;
+      let offset = 0;
+      while (offset < info.size) {
+        const data = runtime.downloadChunk(url, offset);
+        if (!data) throw new Error('The workspace or file changed. The downloaded copy may be incomplete.');
+        const { written } = await plugin().writeDownload({ downloadId, offset, data });
+        if (!Number.isSafeInteger(written) || written <= offset || written > info.size) throw new Error('Android could not confirm the download.');
+        offset = written;
+      }
+      notify('File saved.');
+    } catch (error) {
+      event.preventDefault();
+      if (downloadId) await plugin().writeDownload({ downloadId, cancel: true }).catch(() => {});
+      notify(error.message || 'Android could not save this file.', true);
+    } finally { picking = false; }
+  });
+
   window.HexiGridAndroidWorkspace = {
     async request(url, options = {}) {
       const method = String(options.method || 'GET').toUpperCase();

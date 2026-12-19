@@ -99,7 +99,7 @@ function categoryLabel(value) {
 }
 
 /** Owner browsing uses the exact lineage and local text matching, without model calls. */
-export async function pageMemoryFacts(store, { lineageId, query = '', kind = 'all', standing = 'current', depth = 0, limit = 30, after = null, category = '', mapType = '', scope = '', recordedFrom = '', recordedTo = '', order = 'id', typeLabels = new Map() } = {}) {
+export async function pageMemoryFacts(store, { lineageId, query = '', kind = 'all', standing = 'current', depth = 0, limit = 30, after = null, category = '', mapType = '', scope = '', recordedFrom = '', recordedTo = '', order = 'id', typeLabels = new Map(), chatProjectId } = {}) {
   if (typeof query !== 'string' || query.length > 500) throw new Error('Fact search must be at most 500 characters.');
   if (!['all', 'mistakes'].includes(kind)) throw new Error('Fact kind is invalid.');
   const from = normalizeFactDate(recordedFrom, 'Recorded from');
@@ -120,6 +120,8 @@ export async function pageMemoryFacts(store, { lineageId, query = '', kind = 'al
   const categories = new Set();
   const scopesByValue = new Map();
   for (const record of allRecords) {
+    // Also exclude unrelated projects from counts, labels and cursor positions.
+    if (chatProjectId !== undefined && (record.contextScope?.projectId ?? null) !== chatProjectId) continue;
     if (record.status === 'disputed') disputedCount += 1;
     if ((from && !(record.date >= from)) || (to && !(record.date <= to))) continue;
     if (standing !== 'all' && (standing === 'current'

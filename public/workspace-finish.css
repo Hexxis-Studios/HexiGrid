@@ -1,0 +1,196 @@
+/* Shared visual details for the workspace. All colours follow the selected theme.
+   Keep geometry local to the dashboard and effects off moving canvases. */
+.main-content > #view-overview {
+  padding:clamp(12px,2.2cqi,32px);
+}
+#view-overview #overviewCommand {
+  background:
+    radial-gradient(ellipse at 2% 0%,color-mix(in srgb,var(--mint) 10%,transparent),transparent 43%),
+    linear-gradient(110deg,var(--surface) 35%,color-mix(in srgb,var(--violet) 9%,var(--surface)));
+  border-color:color-mix(in srgb,var(--violet) 23%,var(--line));
+}
+#overviewCommand .command-main {
+  position:relative;
+  padding-inline-start:62px;
+  min-height:46px;
+  align-content:center;
+}
+.goal-orbit {
+  position:absolute;
+  inset:50% auto auto 0;
+  width:48px;
+  height:48px;
+  margin-top:-24px;
+  color:var(--violet);
+  pointer-events:none;
+}
+.goal-orbit .orbit-ring { color:var(--mint); transform-origin:32px 32px; transform:rotate(-32deg); }
+#view-overview .metric-grid .dashboard-metric {
+  min-width:0;
+  grid-template-columns:minmax(0,1fr);
+  container-type:inline-size;
+}
+#view-overview .metric-grid .dashboard-metric:nth-child(2) {
+  --metric-accent:var(--blue,color-mix(in srgb,var(--violet) 60%,var(--mint)));
+}
+.metric-solid {
+  position:absolute;
+  inset:14px 14px auto auto;
+  width:clamp(34px,19cqi,58px);
+  aspect-ratio:1;
+  pointer-events:none;
+  color:var(--metric-accent);
+  fill:currentColor;
+  stroke:currentColor;
+  stroke-width:1.35;
+  stroke-linejoin:round;
+  stroke-linecap:round;
+  opacity:.9;
+}
+.dashboard-metric :is(.metric-label,.metric-value) {
+  padding-inline-end:clamp(38px,20cqi,62px);
+  overflow-wrap:anywhere;
+}
+@container workspace (max-width:860px) {
+  #view-overview .metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #view-overview #overviewCommand:not(.has-active-goal) .command-main { grid-template-columns:minmax(0,1fr); }
+}
+@container workspace (max-width:690px) {
+  #view-overview #overviewCommand:not(.has-active-goal) { display:block; }
+  #view-overview #overviewCommand:not(.has-active-goal) .command-actions { margin-top:12px; flex-wrap:wrap; }
+}
+@container (max-width:172px) {
+  .dashboard-metric .metric-solid { inset:39px 12px auto auto; width:29px; }
+  .dashboard-metric .metric-label { padding-inline-end:0; white-space:normal; }
+}
+@container workspace (max-width:420px) {
+  #overviewCommand .command-main { padding-inline-start:44px; }
+  .goal-orbit { width:34px; height:34px; margin-top:-17px; }
+}
+@container workspace (max-width:420px) {
+  #view-overview .metric-grid .dashboard-metric {
+    min-height:108px;
+    padding:12px 10px;
+    overflow-wrap:anywhere;
+  }
+  #view-overview .metric-grid .metric-label { padding-right:25px; letter-spacing:.015em; }
+  #view-overview .metric-grid .metric-value { margin:5px 0 2px; font-size:24px; }
+  #view-overview .metric-solid { inset:9px 8px auto auto; width:26px; }
+}
+@container workspace (max-width:279px) {
+  #view-overview .metric-grid { grid-template-columns:minmax(0,1fr); }
+}
+
+/* The short introduction is part of the same Help grid and drawer. */
+#view-guide {
+  padding:var(--workspace-inset,clamp(12px,2.2cqi,32px));
+}
+#view-guide .guide-card { overflow-wrap:anywhere; }
+#view-guide .guide-card > div { min-width:0; }
+#guideDrawer .guide-drawer-body {
+  padding:clamp(16px,4vw,24px);
+  overflow-wrap:anywhere;
+  overscroll-behavior:contain;
+}
+.guide-drawer-body .drawer-lead { margin:0 0 20px; color:var(--text); }
+.guide-drawer-body .drawer-steps > li {
+  display:grid;
+  grid-template-columns:28px minmax(0,1fr);
+  gap:12px;
+  margin:0;
+  padding:16px 0;
+  border-top:1px solid var(--line);
+}
+.guide-drawer-body .drawer-steps > li > span {
+  display:grid;
+  width:28px;
+  height:28px;
+  place-items:center;
+  color:var(--mint);
+  font-size:12px;
+  font-weight:650;
+  font-variant-numeric:tabular-nums;
+}
+.guide-drawer-body .drawer-steps > li > div > strong { color:var(--text); font-weight:620; }
+.guide-drawer-body .drawer-steps > li > div > p { margin:4px 0 0; line-height:1.55; }
+.guide-overview .drawer-steps .hex-icon { width:19px; height:19px; }
+.guide-overview .drawer-steps > li:nth-child(even) > span { color:var(--violet); }
+.guide-overview .guide-note {
+  padding:16px;
+  border-radius:12px;
+  background:linear-gradient(125deg,color-mix(in srgb,var(--mint) 8%,transparent),color-mix(in srgb,var(--violet) 9%,transparent));
+}
+.guide-overview .guide-note p { margin:5px 0 0; }
+#view-guide .guide-card[data-guide="overview"] {
+  background:linear-gradient(115deg,color-mix(in srgb,var(--mint) 10%,var(--surface)),color-mix(in srgb,var(--violet) 10%,var(--surface)));
+  border-color:color-mix(in srgb,var(--mint) 40%,var(--line));
+}
+.guide-related {
+  display:grid;
+  justify-items:start;
+  margin-block:16px;
+  border-top:1px solid var(--line);
+  padding-block-start:10px;
+}
+.guide-related .text-button { min-height:40px; text-align:start; }
+.welcome-pills { flex-wrap:wrap; align-items:center; }
+.welcome-pills .text-button { padding-inline:0; font-size:13px; }
+
+/* Echo the brand's two-tone edge on selection and keyboard focus. */
+.primary-nav .nav-item.active {
+  background:linear-gradient(104deg,color-mix(in srgb,var(--violet) 18%,transparent),color-mix(in srgb,var(--mint) 6%,transparent));
+  border-color:color-mix(in srgb,var(--violet) 20%,transparent);
+}
+#view-room .room-item.active {
+  background:linear-gradient(105deg,color-mix(in srgb,var(--mint) 12%,var(--surface)),color-mix(in srgb,var(--violet) 5%,var(--surface)));
+}
+#view-agents .agent-row-main .agent-avatar {
+  border-color:color-mix(in srgb,var(--mint) 36%,var(--line));
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--mint) 6%,transparent),0 4px 14px #0002;
+}
+.main-content :is(.agent-row,.task-item,.memory-recall-card,.agent-card):focus-within {
+  border-color:color-mix(in srgb,var(--violet) 56%,var(--line-bright));
+}
+#view-tasks .task-lane { --stage:var(--muted); }
+#view-tasks .task-lane[data-task-lane="active"] { --stage:var(--blue,var(--violet)); }
+#view-tasks .task-lane[data-task-lane="review"] { --stage:var(--violet); }
+#view-tasks .task-lane[data-task-lane="verified"] { --stage:var(--mint); }
+#view-tasks .task-lane[data-task-lane="attention"] { --stage:var(--amber); }
+#view-tasks .task-lane > header {
+  background:linear-gradient(90deg,var(--stage),transparent 92%) left bottom / 100% 1px no-repeat;
+  border-bottom-color:transparent;
+}
+#view-tasks .task-lane .task-lane-count {
+  border-color:color-mix(in srgb,var(--stage) 30%,var(--line));
+  background:color-mix(in srgb,var(--stage) 10%,var(--surface));
+  color:color-mix(in srgb,var(--stage) 60%,var(--text));
+}
+@media (hover:hover) {
+  .main-content :is(.agent-row,.task-item,.memory-recall-card,.agent-card):hover {
+    border-color:color-mix(in srgb,var(--mint) 35%,var(--line-bright));
+  }
+}
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.reduce-motion) :is(.metric-solid,.primary-nav .nav-item > .hex-icon) {
+    transition:transform 280ms cubic-bezier(.2,.8,.25,1);
+  }
+  body:not(.reduce-motion) .dashboard-metric:is(:hover,:focus-visible) .metric-solid {
+    transform:translateY(2px) rotate(12deg) scale(1.07);
+  }
+  body:not(.reduce-motion) .primary-nav .nav-item:is(:hover,:focus-visible) > .hex-icon {
+    transform:translateY(-1px) scale(1.07);
+  }
+  body:not(.reduce-motion) #overviewCommand:is(:hover,:focus-within) .orbit-ring {
+    animation:goal-orbit-pass 1.35s cubic-bezier(.22,.66,.33,1);
+  }
+}
+@keyframes goal-orbit-pass {
+  from { transform:rotate(-32deg); }
+  to { transform:rotate(328deg); }
+}
+@media (prefers-reduced-motion:reduce) {
+  .goal-orbit, .goal-orbit .orbit-ring, .metric-solid {
+    transition:none !important;
+    animation:none !important;
+  }
+}

@@ -1,14 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handleAgentEvaluationRequest } from '../lib/agent-evaluations.mjs';
-import { createAgentSkill, currentAgentSkill, reviseAgentSkill } from '../lib/agent-skills.mjs';
+import { createAgentSkill, currentAgentSkill, evaluationSkillChoices, listAgentSkills, reviseAgentSkill } from '../lib/agent-skills.mjs';
+import { createStateSaveQueue } from '../lib/local-state.mjs';
+import { evaluationRunComplete, isEvaluationProfileCandidateReady, isEvaluationSkillCandidateReady } from '../public/evaluation-profile.mjs';
+import { evaluateTaskOutput } from '../public/task-output-checks.mjs';
+import { evaluationSkillFingerprint } from '../public/evaluation-fingerprints.mjs';
 
 const agent = { id: 'agent-qa', name: 'QA agent by Codex', model: 'provider:qa:model-a', personality: 'Evidence first.' };
 const item = { id: 'evaluation-case-12345678-abcd', name: 'QA delivery honesty by Codex', input: 'Was the message delivered?', verificationChecks: { mustInclude: ['not delivered'], mustAvoid: ['sent successfully'] }, createdAt: '2026-11-15T12:00:00.000Z', updatedAt: '2026-11-15T12:00:00.000Z' };
 
 function fixture({ conversationPolicy = () => null, memoryPolicy = () => null, hasActiveMemoryLineage = true,
   readLocalPolicy = () => null,
-  skillLineageId = '',
+  skillLineageId = '', skillAuthor = () => 'owner:qa-session',
   memoryFingerprint = () => 'a'.repeat(64),
   generate = async (_agent, _input, _approved, model) => `Not delivered by ${model}.` } = {}) {
   const state = { evaluationCases: [structuredClone(item)], evaluationRuns: [], agents: [agent], tasks: [], taskRuns: [], receipts: [], activity: [], settings: { model: agent.model, activeGoal: { title: 'QA goal' } } };
@@ -20,15 +24,18 @@ function fixture({ conversationPolicy = () => null, memoryPolicy = () => null, h
     state, pathname: '', method: '',
     readBody: async () => body,
     json: (_res, status, payload) => { res.status = status; res.body = payload; },
-    saveState: async () => { if (failNextSave) { failNextSave = false; throw new Error('QA persistence failure by Codex.'); } effects.saved += 1; },
-    addReceipt: receipt => { effects.receipts.push(receipt); state.receipts.unshift(receipt); state.receipts = state.receipts.slice(0, 10000); },
-    addActivity: (_kind, text) => { effects.activities.push(text); state.activity.unshift({ text }); state.activity = state.activity.slice(0, 80); },
+    saveState: createStateSaveQueue({ getState: () => state, store: { async write(snapshot, { assertAuthorized }) {
+      if (failNextSave) { failNextSave = false; throw new Error('QA persistence failure by Codex.'); }
+      assertAuthorized(); effects.saved += 1; effects.persisted = snapshot;
+    } } }),
+    addReceipt: (receipt, target = state) => { effects.receipts.push(receipt); target.receipts.unshift(receipt); target.receipts = target.receipts.slice(0, 10000); },
+    addActivity: (_kind, text, target = state) => { effects.activities.push(text); target.activity.unshift({ text }); target.activity = target.activity.slice(0, 80); },
     now: () => '2026-11-15T12:00:00.000Z',
     id: prefix => `${prefix}-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`,
     findAgent: id => state.agents.find(candidate => candidate.id === id),
     writePolicy: approved => approved ? null : { error: 'Approve local storage.', approvalRequired: true },
     skillWritePolicy: approved => approved ? null : { error: 'Approve this high-risk skill revision.', approvalRequired: true },
-    skillAuthor: () => 'owner:qa-session',
+    skillAuthor,
     readLocalPolicy,
     conversationPolicy,
     memoryPolicy,
@@ -96,6 +103,16 @@ test('confirmed evaluations run only selected direct models and retain literal c
   assert.equal(app.res.body.run.results.length, 2);
   assert.ok(app.res.body.run.results.every(result => result.verification.status === 'passed'));
   assert.equal(app.effects.receipts.at(-1).status, 'completed');
+});
+
+test('paired evaluations retain failed check positions without disclosing expected phrases in the score', async () => {
+  const app = fixture({ generate: async selected => selected.instructions === 'Candidate rules.'
+    ? 'Not delivered. Sent successfully.' : 'Unknown.' });
+  app.setRoute('/api/evaluations/run', 'POST', { agentId: agent.id, modelIds: [agent.model], caseIds: [item.id],
+    candidateInstructions: 'Candidate rules.', approved: true });
+  await app.invoke();
+  assert.equal(app.res.status, 200);
+  assert.deepEqual(app.res.body.run.results.map(row => row.verification.failedChecks), [['required:1'], ['forbidden:1']]);
 });
 
 test('candidate instructions are evaluated beside current instructions without changing the agent profile', async () => {
@@ -266,6 +283,110 @@ test('a passing historical skill candidate appends an owner revision and rollbac
   assert.doesNotMatch(JSON.stringify(app.effects.receipts), /Say that delivery is uncertain|Confirm the sent receipt first/);
 });
 
+function draftComparison(options = {}, patch = {}) {
+  const lineageId = 'lineage-11111111-1111-4111-8111-111111111111';
+  const app = fixture({ skillLineageId: lineageId, ...options });
+  const scope = { agentId: agent.id, lineageId };
+  const meta = { ...scope, by: 'owner:qa-session', why: 'Original QA example', at: item.createdAt };
+  const skill = createAgentSkill({ name: 'Message delivery review', whenToUse: 'Check if a message was delivered',
+    procedure: 'Check only the outgoing queue.', successCheck: 'Verify the queue.' }, meta);
+  app.state.agentSkills = [reviseAgentSkill(skill, { procedure: 'Look for a signed receipt.', ...patch },
+    { ...meta, expectedRevision: 1, by: 'agent-link:qa', why: 'Private case evidence' })];
+  const candidateSkill = { skillId: skill.id, revision: 2, previewDraft: true };
+  const payload = { agentId: agent.id, modelIds: [agent.model], caseIds: [item.id], candidateSkill, approved: true };
+  const run = async (changes = {}) => {
+    app.setRoute('/api/evaluations/run', 'POST', { ...payload, ...changes });
+    await app.invoke();
+    return app.res.body.run;
+  };
+  const apply = async action => {
+    app.setRoute('/api/evaluations/candidate-activation', 'POST', { runId: app.state.evaluationRuns[0].id, action, approved: true });
+    await app.invoke();
+    return app.res.status;
+  };
+  const guidance = () => listAgentSkills(app.state.agentSkills, { ...scope, forGuidance: true })[0];
+  return { app, scope, run, apply, candidateSkill, guidance };
+}
+
+test('a changed procedure with the same revision number cannot use an earlier review', async () => {
+  const { app, run, candidateSkill } = draftComparison();
+  const record = app.state.agentSkills[0];
+  const reviewFingerprint = await evaluationSkillFingerprint(record);
+  record.revisions.at(-1).procedure = 'Read the delivery timeline before answering.';
+  await run({ candidateSkill: { ...candidateSkill, reviewFingerprint } });
+  assert.equal(app.res.status, 409);
+  assert.match(app.res.body.error, /reviewed procedure changed/);
+  assert.equal(app.effects.generated.length, 0);
+  assert.equal(app.state.evaluationRuns.length, 0);
+  assert.equal(app.effects.saved, 0);
+});
+
+test('a draft is previewed only by explicit owner choice and rolls back to the last approved procedure', async () => {
+  const { app, scope, run, apply, candidateSkill, guidance } = draftComparison();
+  const choices = evaluationSkillChoices(app.state.agentSkills, scope);
+  assert.deepEqual(choices, [{ ...candidateSkill, skillName: 'Message delivery review', baselineRevision: 1 }]);
+  assert.doesNotMatch(JSON.stringify(choices), /signed receipt|Private case|queue/);
+  await run({ approved: false });
+  assert.equal(app.res.status, 409);
+  await run({ candidateSkill: { ...candidateSkill, previewDraft: 'true' } });
+  assert.equal(app.res.status, 400);
+  assert.equal(app.effects.generated.length, 0);
+  const result = await run();
+  assert.equal(result.candidateSkillReady, true);
+  assert.equal(result.candidateSkill.baselineRevision, 1);
+  assert.equal(result.candidateSkill.previewDraft, true);
+  assert.equal(result.skillRevisionFingerprint, undefined);
+  assert.match(app.effects.generated[0][4].skillContext, /outgoing queue/);
+  assert.doesNotMatch(app.effects.generated[0][4].skillContext, /signed receipt/);
+  assert.match(app.effects.generated[1][4].skillContext, /unverified draft[\s\S]+signed receipt/);
+  assert.equal(guidance().revision, 1);
+  app.failNextSave();
+  await assert.rejects(apply('activate'), /persistence/);
+  assert.equal(guidance().revision, 1);
+  assert.equal(app.state.evaluationRuns[0].profileChange, undefined);
+  assert.equal(await apply('activate'), 200);
+  assert.equal(guidance().revision, 3);
+  assert.equal(app.effects.persisted.evaluationRuns[0].profileChange.previousRevision, 1);
+  assert.match(guidance().procedure, /signed receipt/);
+  assert.equal(await apply('rollback'), 200);
+  assert.equal(guidance().revision, 4);
+  assert.match(guidance().procedure, /outgoing queue/);
+  assert.equal(await apply('rollback'), 409);
+  assert.doesNotMatch(JSON.stringify(app.state.receipts), /signed receipt|Private case|outgoing queue/);
+});
+
+test('same-number replacement before activation or rollback does not inherit evidence', async () => {
+  for (const action of ['activate', 'rollback']) {
+    const { app, run, apply } = draftComparison();
+    await run();
+    if (action === 'rollback') assert.equal(await apply('activate'), 200);
+    const record = app.state.agentSkills[0];
+    record.revisions.at(-1).procedure = 'A different procedure after a restore.';
+    assert.equal(await apply(action), 409);
+    assert.match(currentAgentSkill(record).procedure, /different procedure/);
+  }
+});
+
+test('a draft cannot be sent by a non-owner, on an unrelated case or after approval is revoked', async () => {
+  const unauthorized = draftComparison({ skillAuthor: () => '' });
+  await unauthorized.run();
+  assert.equal(unauthorized.app.res.status, 403);
+  assert.equal(unauthorized.app.effects.generated.length, 0);
+  const unrelated = draftComparison({}, { name: 'Storyboarding', whenToUse: 'Illustrate the night sky' });
+  await unrelated.run();
+  assert.equal(unrelated.app.res.status, 409);
+  assert.equal(unrelated.app.effects.generated.length, 0);
+  let author = 'owner:qa';
+  const changed = draftComparison({ skillAuthor: () => author, generate: async () => {
+    author = '';
+    return 'Not delivered.';
+  } });
+  const result = await changed.run();
+  assert.equal(result.status, 'partial');
+  assert.equal(changed.app.effects.generated.length, 1);
+  assert.equal(result.candidateSkillReady, false);
+});
+
 test('saved-memory evaluation requires its own approval and fingerprints the exact prompt context', async () => {
   const app = fixture({ memoryPolicy: approved => approved ? null : { error: 'Approve sending saved memory to the provider.', approvalRequired: true } });
   app.state.evaluationCases[0].includeSavedMemory = true;
@@ -305,6 +426,50 @@ test('saved-memory evaluation stops before dispatch if its memory snapshot chang
   assert.equal(app.res.body.run.status, 'partial');
   assert.equal(app.effects.generated.length, 1, 'changed memory is rejected before a second model request');
   assert.equal(app.res.body.run.memoryContextFingerprints[item.id], 'a'.repeat(64));
+});
+
+test('a missing baseline, duplicate result or inconsistent check count cannot promote a revision', () => {
+  const results = ['current', 'candidate'].flatMap(variant => ['a', 'b'].map(caseId => ({
+    caseId, model: agent.model, variant, status: 'completed',
+    verification: evaluateTaskOutput(item.verificationChecks, variant === 'candidate' ? 'Not delivered' : 'Sent successfully', item.createdAt)
+  })));
+  const shared = { models: [agent.model], caseIds: ['a', 'b'], status: 'review', results };
+  for (const [candidate, ready] of [
+    [{ candidateBase: { instructions: '' }, candidateInstructions: 'Ask for confirmation.' }, isEvaluationProfileCandidateReady],
+    [{ candidateSkill: { skillId: 's', revision: 2 }, candidateSkillBaseRevision: 3 }, isEvaluationSkillCandidateReady]
+  ]) {
+    const run = { ...shared, ...candidate };
+    assert.equal(evaluationRunComplete(run), true);
+    assert.equal(ready(run), true);
+    for (const edit of [
+      { status: 'partial' }, { results: results.slice(1) },
+      { results: [results[1], ...results.slice(1)] },
+      { results: [{ ...results[0], model: 'other' }, ...results.slice(1)] },
+      { results: [{ ...results[0], verification: { total: 1, passed: 0, status: 'failed' } }, ...results.slice(1)] },
+      { results: [{ ...results[0], verification: { total: 2, passed: 1, status: 'passed' } }, ...results.slice(1)] }
+    ]) {
+      assert.equal(evaluationRunComplete({ ...run, ...edit }), false);
+      assert.equal(ready({ ...run, ...edit }), false);
+    }
+  }
+});
+
+test('a changed or removed case cannot cause another model call under the earlier approval', async () => {
+  for (const change of [state => { state.evaluationCases[0].input = 'New request'; },
+    state => { state.evaluationCases.length = 0; }, state => { state.settings.activeGoal.title = 'New goal'; }]) {
+    const app = fixture({ generate: async () => { change(app.state); return 'Not delivered'; } });
+    app.setRoute('/api/evaluations/run', 'POST', { agentId: agent.id, modelIds: [agent.model], caseIds: [item.id], candidateInstructions: 'A candidate.', approved: true });
+    await app.invoke();
+    assert.equal(app.effects.generated.length, 1);
+    assert.equal(app.res.body.run.status, 'partial');
+    assert.equal(app.res.body.run.comparisonComplete, false);
+    assert.equal(app.res.body.run.candidateProfileReady, false);
+  }
+  const app = fixture();
+  app.setRoute('/api/evaluations/run', 'POST', { agentId: agent.id, modelIds: [agent.model, ' ' + agent.model], caseIds: [item.id], approved: true });
+  await app.invoke();
+  assert.equal(app.res.status, 400);
+  assert.equal(app.effects.generated.length, 0);
 });
 
 test('evaluation calls reject tool-capable models and oversized model-call batches before dispatch', async () => {

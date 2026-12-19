@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import fs from 'node:fs/promises';
 
 const source = await readFile(new URL('../public/workspace-ui.js', import.meta.url), 'utf8');
 
@@ -49,6 +50,61 @@ function fixture(api, confirm = async () => false, { stubFolder = true } = {}) {
   return { ctx, $, notifications };
 }
 
+test('workspace tree pages sorted folders and files without dropping late entries or replacing newer views', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-tree-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
+  const helpers = server.slice(server.indexOf('function safeWorkspacePath('), server.indexOf('function splitCommand('));
+  const route = server.slice(server.indexOf('  if (method === "GET" && pathname === "/api/workspace/tree")'), server.indexOf('  if (method === "GET" && pathname === "/api/workspace/file")'));
+  const run = vm.runInNewContext(`${helpers}\n(async url => { ${route} })`, {
+    fs, path, WORKSPACE_DIR: root, method: 'GET', pathname: '/api/workspace/tree', res: {},
+    cleanString: String, json: (_, status, body) => ({ status, body }),
+  });
+  const names = Array.from({ length: 302 }, (_, i) => `a${String(i).padStart(3, '0')} &%.txt`);
+  for (const name of names) await fs.writeFile(path.join(root, name), '');
+  await fs.mkdir(path.join(root, 'z'));
+  const request = value => run(new URL(value, 'http://localhost'));
+  assert.equal((await request('?path=../')).status, 400);
+  const first = (await request('/')).body;
+  assert.equal(first.entries.length, 300);
+  assert.equal(first.entries[0].name, 'z');
+  assert.equal(first.nextCursor, names[298]);
+  assert.equal(first.total, 303);
+  await fs.writeFile(path.join(root, '00.txt'), '');
+  const last = (await request('?after=' + encodeURIComponent(first.nextCursor))).body;
+  assert.deepEqual(Array.from(last.entries, entry => entry.name), names.slice(299));
+  assert.equal(last.nextCursor, null);
+  let more, release;
+  const { ctx, $ } = fixture(async value => {
+    const { status, body } = await request(value);
+    assert.equal(status, 200);
+    return body;
+  }, undefined, { stubFolder: false });
+  const files = $('#workspaceFiles');
+  files.append = button => { more = button; };
+  ctx.document.createElement = () => ({
+    insertAdjacentHTML(_, html) { files.innerHTML += html; },
+    remove() { more = null; },
+  });
+  await ctx.loadWorkspace('/');
+  assert.match(more.textContent, /300 of 304/);
+  await more.onclick();
+  assert.equal(more, null);
+  assert.match(files.innerHTML, /a301/);
+  assert.equal($('#workspaceFolderSummary').textContent, '303 files · 1 folder');
+  await ctx.loadWorkspace('/');
+  const api = ctx.api;
+  ctx.api = value => value.includes('&after=') ? new Promise(resolve => { release = () => resolve(api(value)); }) : api(value);
+  const pending = more.onclick();
+  await ctx.loadWorkspace('/z');
+  release();
+  await pending;
+  assert.match(files.innerHTML, /empty-state/);
+  assert.doesNotMatch(files.innerHTML, /a301/);
+  await fs.unlink(path.join(root, first.nextCursor));
+  assert.equal((await request('?after=' + encodeURIComponent(first.nextCursor))).status, 400);
+});
+
 test('the most recent folder read wins and refresh preserves the editor draft', async () => {
   let finishOld;
   const { ctx, $ } = fixture(async url => {
@@ -64,6 +120,31 @@ test('the most recent folder read wins and refresh preserves the editor draft', 
   assert.equal(ctx.state.workspaceFolder, '/new');
   assert.equal($('#workspaceEditor').value, 'Unsaved draft');
   assert.match($('#workspaceFiles').innerHTML, /Notes\.md/);
+});
+
+test('a linked project changes the current folder listing without replacing drafts, searches or newer navigation', async () => {
+  let calls=0;
+  const { ctx, $ } = fixture(async () => {
+    calls++;
+    return { path:'/projects', entries:[{path:'/projects/Brief.md',name:'Brief.md',type:'text-file'}] };
+  }, undefined, {stubFolder:false});
+  let timer;
+  ctx.setTimeout=fn=>{timer=fn;return 1;};
+  ctx.state.workspaceFolder='/projects';
+  ctx.state.activeView='room';
+  $('#workspaceSearchClear').hidden=true;
+  $('#workspaceEditor').value='Unsaved draft';
+  ctx.refreshLinkedWorkspaceFiles(true);
+  assert.equal(timer,undefined);
+  ctx.state.activeView='workspace';
+  ctx.refreshLinkedWorkspaceFiles();
+  $('#workspaceSearchQuery').value='query';
+  timer();assert.equal(calls,0);
+  $('#workspaceSearchQuery').value='';
+  ctx.refreshLinkedWorkspaceFiles();
+  timer();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,1);assert.match($('#workspaceFiles').innerHTML,/Brief\.md/);
+  assert.equal($('#workspaceEditor').value,'Unsaved draft');
 });
 
 test('cancel keeps unsaved file content and prevents the replacement request', async () => {
@@ -126,10 +207,14 @@ test('approval retry writes the exact requested draft and retains newer edits as
     if (writes.length === 1) throw { body: { approvalRequired: true }, message: 'Approval required' };
     return { path: '/qa' };
   }, async () => { $('#workspaceEditor').value = 'newer'; return true; });
+  const changes = [];
+  ui.ctx.Event = Event;
+  ui.ctx.dispatchEvent = event => changes.push(event.type);
   $ = ui.$;
   $('#workspacePathInput').value = '/qa';
   $('#workspaceEditor').value = 'original';
   await ui.ctx.saveWorkspaceFile();
+  assert.deepEqual(changes, ['hexigrid:workspace-file-saved']);
   assert.deepEqual(writes, [{ path: '/qa', content: 'original', createOnly:true, approved: false }, { path: '/qa', content: 'original', createOnly:true, approved: true }]);
   assert.equal($('#workspaceEditor').value, 'newer');
   assert.equal($('#workspaceDraftStatus').textContent, 'Unsaved changes');
@@ -214,6 +299,12 @@ test('Workspace search opens the cited source line and adds a reviewed excerpt t
     throw new Error(`Unexpected request: ${path}`);
   });
   const views = [];
+  const chat = await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8');
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  ui.ctx.state.data = { rooms: [] };
+  vm.runInContext(`const roomComposerProjects = new Map(), roomComposerFiles = new Map();
+    ${app.match(/^function activeRoom\(\).*$/m)[0]}
+    ${chat.slice(chat.indexOf('function rememberChatDraftProject('), chat.indexOf('async function moveRoomReply('))}`, ui.ctx);
   ui.ctx.showView = view => views.push(view);
   ui.$('#workspaceSearchQuery').value = 'approved phrase';
   await ui.ctx.searchWorkspace({ preventDefault() {} });
@@ -228,11 +319,18 @@ test('Workspace search opens the cited source line and adds a reviewed excerpt t
   assert.equal(ui.$('#workspaceEditor').selectionStart, 'line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\n'.length);
 
   const attach = { dataset: { workspaceAttach: '/Research/brief.md', startLine: '11', endLine: '13', excerpt: encodeURIComponent(excerpt) } };
+  ui.$('#chatInput').value = '  Review this draft  ';
+  ui.$('#workspaceFiles').listeners.click({ target: { closest: selector => selector === '[data-workspace-attach]' ? attach : null } });
+  assert.match(ui.notifications.at(-1)[0], /Open or create a chat/);
+  assert.equal(ui.$('#chatInput').value, '  Review this draft  ');
+  ui.ctx.state.data.rooms.push({ id: 'review', memoryProjectId: 'research' });
   ui.$('#workspaceFiles').listeners.click({ target: { closest: selector => selector === '[data-workspace-attach]' ? attach : null } });
   assert.deepEqual(views, ['room']);
+  assert.equal(vm.runInContext("roomComposerProjects.get('review')", ui.ctx), 'research');
+  assert.ok(ui.$('#chatInput').value.startsWith('  Review this draft  \n\n'));
   assert.match(ui.$('#chatInput').value, /Source: \/Research\/brief\.md:11-13/);
   assert.match(ui.$('#chatInput').value, /The approved workspace excerpt\./);
-  assert.equal(ui.notifications.at(-1)[0], 'Added /Research/brief.md:11-13 to the chat draft. Review it before sending.');
+  assert.equal(ui.notifications.at(-1)[0], 'Added a text excerpt from /Research/brief.md:11-13 to the chat draft. Review it before sending.');
   assert.equal(requests.length, 2, 'only local search and file-read requests ran; no chat send request was made');
 });
 

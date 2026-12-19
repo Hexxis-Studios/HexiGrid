@@ -4,16 +4,21 @@
   const storageKey = 'hexigrid.android.computers.v1';
   const labelLimit = 60;
   let computers = [];
+  let workspaceComputers = [];
   let storageError = '';
 
   function normalizeComputerAddress(value) {
-    if (typeof value !== 'string' || value.length > 2048) throw new Error('Enter a valid computer HTTPS address.');
+    // URL parsing alone silently collapses paths such as /pair/.. and strips tabs.
+    if (typeof value !== 'string' || value.length > 2048 || !/^https:\/\/[^\s\\/?#@]+\/?$/i.test(value.trim())) {
+      throw new Error('Enter the root HTTPS address without credentials, pairing codes or paths.');
+    }
     let url;
     try { url = new URL(value.trim()); } catch { throw new Error('Enter a valid computer HTTPS address.'); }
-    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$|\.+$/g, '');
     const loopback = host === 'localhost' || host.endsWith('.localhost') || host === '::1'
-      || host === '0.0.0.0' || /^127(?:\.\d{1,3}){3}$/.test(host);
-    if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.search || url.hash
+      || host === '::' || host === '0.0.0.0' || /^127(?:\.\d{1,3}){3}$/.test(host)
+      || /^::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0)$/.test(host);
+    if (url.protocol !== 'https:' || !host || url.username || url.password || url.search || url.hash
       || !['', '/'].includes(url.pathname) || loopback || (url.port && (Number(url.port) < 1 || Number(url.port) > 65535))) {
       throw new Error('Use the computer’s root HTTPS address without a pairing code, query, or extra path.');
     }
@@ -48,7 +53,29 @@
     computers = next;
   }
 
-  function list() { return computers.map(({ name, url }) => ({ name, url })); }
+  // An encrypted directory entry is a shortcut. It never grants a browser session
+  // or becomes a persistent bookmark on this phone.
+  function updateWorkspaceComputers(entries) {
+    const unique = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      if (typeof entry?.id !== 'string' || !entry.id.trim()) continue;
+      try {
+        const computer = cleanRecord(entry);
+        if (entry.host === true) computer.host = true;
+        unique.set(computer.url, computer);
+      } catch { /* One unusable address must not hide the rest of the directory. */ }
+    }
+    workspaceComputers = [...unique.values()];
+  }
+
+  function list() {
+    const local = new Set(computers.map(item => item.url));
+    const hosts = new Set(workspaceComputers.filter(item => item.host).map(item => item.url));
+    return [...computers, ...workspaceComputers.filter(item => !local.has(item.url))]
+      .map(({ name, url }) => hosts.has(url) ? { name, url, host: true } : { name, url });
+  }
+
+  window.addEventListener?.('hexigrid:workspace-computers', event => updateWorkspaceComputers(event.detail?.computers));
 
   function add(nameValue, addressValue) {
     const name = typeof nameValue === 'string' ? nameValue.trim() : '';
@@ -71,8 +98,8 @@
 
   async function open(addressValue, options = {}) {
     const url = normalizeComputerAddress(addressValue);
-    const computer = computers.find((item) => item.url === url);
-    if (!computer) throw new Error('Save this computer address before opening it.');
+    const computer = list().find((item) => item.url === url);
+    if (!computer) throw new Error('This address is not in your workspace or saved on this phone.');
     const plugin = window.Capacitor?.Plugins?.HexiGridComputersOpenUrl;
     if (typeof plugin?.open !== 'function') throw new Error('Android system browser opening is unavailable in this app version.');
     await plugin.open(options.virtualMachines === true
@@ -92,6 +119,7 @@
     const card = document.querySelector('.network-card');
     const details = document.querySelector('#networkDetails');
     if (!card || !details) return;
+    if (window.HexiGridWorkspaceComputers?.list) updateWorkspaceComputers(window.HexiGridWorkspaceComputers.list());
 
     const panel = document.createElement('section');
     panel.id = 'androidComputerWorkspaces';
@@ -99,16 +127,16 @@
     panel.setAttribute('aria-labelledby', 'androidComputersTitle');
     panel.innerHTML = `
       <h4 id="androidComputersTitle" tabindex="-1">Open a computer workspace</h4>
-      <p class="android-computers-copy">Your phone workspace stays separate. Add each existing computer by its HTTPS address, then open it in Android’s system browser. On first visit, enter that computer’s current pairing code on its pairing page.</p>
-      <p class="android-computers-copy">The computer’s TLS certificate must be trusted by Android. If the browser shows a certificate warning, stop and fix trust on the device; do not bypass it.</p>
+      <p class="panel-copy">Check the address before opening it in your browser. For Tailscale, join the same network as the computer. Sign in or enter the computer’s pairing code if asked.</p>
+      <p class="panel-copy">If Android shows a certificate warning, stop and fix trust on the device.</p>
+      <p class="android-computers-feedback" role="status" aria-live="polite"></p>
+      <div class="android-computers-list network-details" aria-label="Available HexiGrid computers"></div>
       <form class="android-computers-form stack-form" novalidate>
         <label>Computer name<input name="computerName" maxlength="${labelLimit}" autocomplete="off" required></label>
-        <label>Computer HTTPS address<input name="computerAddress" type="url" inputmode="url" autocomplete="url" placeholder="https://computer.example.com/" required></label>
-        <button class="secondary-button" type="submit">Save computer</button>
+        <label>Computer HTTPS address<input name="computerAddress" type="url" inputmode="url" autocomplete="url" placeholder="https://pc.tailnet.ts.net/" required></label>
+        <button class="secondary-button" type="submit">Save on this phone</button>
       </form>
-      <p class="android-computers-feedback" role="status" aria-live="polite"></p>
-      <div class="android-computers-list" aria-label="Saved HexiGrid computers"></div>
-      <small class="android-computers-privacy">Only names and root HTTPS addresses are saved on this phone. Pairing codes and session credentials are never copied or stored here.</small>`;
+      <small class="android-computers-privacy">Saved names and addresses stay on this phone after sign-out. Pairing codes and session credentials are never saved in this list.</small>`;
     details.after(panel);
     document.querySelector('#vmAndroidRemote [data-view="setup"]')?.addEventListener('click', () => {
       window.requestAnimationFrame(() => {
@@ -131,13 +159,14 @@
       const items = list();
       if (storageError) setFeedback(storageError, true);
       listNode.innerHTML = items.length ? items.map((item, index) => `
-        <article class="android-computer-row">
-          <div><strong>${escapeHtml(item.name)}</strong><code>${escapeHtml(item.url)}</code></div>
-          <div class="android-computer-actions">
-            <button class="secondary-button" type="button" data-computer-action="open" data-computer-index="${index}">Open in browser</button>
-            <button class="text-button" type="button" data-computer-action="remove" data-computer-index="${index}" aria-label="Remove ${escapeHtml(item.name)}">Remove</button>
+        <article class="android-computer-row network-url">
+          <div><strong><bdi>${escapeHtml(item.name)}</bdi></strong> · ${item.host ? 'Always-on host' : index < computers.length ? 'On this phone' : 'Synced workspace'}</div>
+          <div><code>${escapeHtml(item.url)}</code></div>
+          <div class="android-computer-actions row-actions">
+            <button class="secondary-button" type="button" data-computer-action="open" data-computer-url="${escapeHtml(item.url)}">Open in browser</button>
+            ${index < computers.length ? `<button class="text-button" type="button" data-computer-action="remove" data-computer-url="${escapeHtml(item.url)}" aria-label="Remove ${escapeHtml(item.name)}">Remove</button>` : ''}
           </div>
-        </article>`).join('') : '<p class="android-computers-empty">No computers saved on this phone.</p>';
+        </article>`).join('') : '<p class="android-computers-empty">No computers available. Add a computer by HTTPS address below.</p>';
     }
 
     form.addEventListener('submit', (event) => {
@@ -147,15 +176,14 @@
         nameField.value = '';
         addressField.value = '';
         renderList();
-        setFeedback(`${saved.name} saved. The first visit asks for the current pairing code shown on that computer.`);
+        setFeedback(`${saved.name} saved on this phone.`);
       } catch (error) { setFeedback(error.message, true); }
     });
 
     listNode.addEventListener('click', async (event) => {
       const button = event.target.closest?.('button[data-computer-action]');
-      if (!button) return;
-      const index = Number(button.dataset.computerIndex);
-      const computer = computers[index];
+      if (!button || !listNode.contains(button)) return;
+      const computer = list().find(item => item.url === button.dataset.computerUrl);
       if (!computer) return;
       if (button.dataset.computerAction === 'remove') {
         try { remove(computer.url); renderList(); setFeedback(`${computer.name} removed from this phone.`); }
@@ -165,13 +193,17 @@
       if (button.dataset.computerAction === 'open') {
         button.disabled = true;
         try {
-          const opened = await open(computer.url);
-          setFeedback(`Opening ${opened.name} in Android’s system browser. Enter its current pairing code there if asked.`);
+          await open(computer.url);
+          setFeedback('Opening in Android’s system browser.');
         } catch (error) { setFeedback(error.message, true); }
         finally { button.disabled = false; }
       }
     });
 
+    window.addEventListener('hexigrid:workspace-computers', () => {
+      setFeedback('');
+      renderList();
+    });
     renderList();
   }
 

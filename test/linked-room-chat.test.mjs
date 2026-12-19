@@ -1,8 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { queueLinkedRoomTurn, acceptLinkedRoomReply } from '../lib/linked-room-chat.mjs';
-import { isLinkedRoomAgent, selectLinkedRoomConnection, currentLinkedRoomEventPage, prepareLinkedRoomEventPage, recordLinkedRoomAcknowledgment, recordLinkedRoomEventOffers } from '../lib/linked-room-chat-core.mjs';
+import { isLinkedRoomAgent, selectLinkedRoomConnection, currentLinkedRoomEventPage, linkedRoomAttachments, prepareLinkedRoomEventPage, recordLinkedRoomAcknowledgment, recordLinkedRoomEventOffers } from '../lib/linked-room-chat-core.mjs';
+import { prepareChatAttachments } from '../public/chat-attachments.mjs';
 import { chatWorkMode, initializeChatWorkModes } from '../public/chat-work-mode.mjs';
+
+test('desktop chat work controls are included and served by the app shell', async () => {
+  const { isGuestShellAsset } = await import('../lib/static-assets.mjs');
+  const { readFile } = await import('node:fs/promises');
+  const page = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  for (const file of ['chat-work.js', 'chat-work-mode.mjs', 'chat-ui.js', 'task-ui.js']) {
+    assert.ok(page.includes('src="/' + file + '"'), file);
+    assert.ok(isGuestShellAsset('/' + file), file);
+    assert.ok((await readFile(new URL('../public/' + file, import.meta.url))).length);
+  }
+});
+
+test('a paired agent can send a named reaction without exposing control text or replaying the action', () => {
+  const f = fixture();
+  const body = { ...f.body, text: 'MARBLE 😊\n[[react:smile]]' };
+  const input = { ...f, rooms: [f.room], body };
+  assert.equal(acceptLinkedRoomReply(input).message.content, 'MARBLE 😊');
+  assert.equal(acceptLinkedRoomReply(input).duplicate, true);
+  assert.deepEqual(f.room.messages[0].reactions, [{ actor: 'agent:agent', emoji: '😄' }]);
+  assert.throws(() => acceptLinkedRoomReply({ ...input, body: { ...body, text: 'MARBLE 😊\n[[react:heart]]' } }), /different reply/);
+});
+
+test('a paired agent can react without a chat bubble and retry the same signed reply', () => {
+ for (const email of [false, true]) {
+  const f = fixture();
+  const body = { ...f.body, text: '[[react:🎉]]' };
+  const input = { ...f, rooms: [f.room], body, email };
+  assert.equal(acceptLinkedRoomReply(input).message, null);
+  assert.deepEqual(f.room.messages[0].reactions, [{ actor: 'agent:agent', emoji: '🎉' }]);
+  assert.equal(f.room.messages.length, 2);
+  assert.equal(acceptLinkedRoomReply(input).duplicate, true);
+  assert.throws(() => acceptLinkedRoomReply({ ...input, body: { ...body, text: '[[react:👍]]' } }), /different reply/);
+ }
+});
 
 test('legacy mixed agent modes become one mode without increasing their capabilities', () => {
  const mixed = { agentIds:['first','second'], defaultWorkMode:'build', agentWorkModes:{first:'research'} };
@@ -59,6 +94,50 @@ function fixture(agentIds=['agent','second'], defaultWorkMode) {
  const queued=queueLinkedRoomTurn({room,connection,agent,requestId:'request',transcript:'You: QA',ownerMessageId:'owner-message'});
  return {room,connection,agent,queued,body:{roomId:'room',eventId:queued.linkedTurn.eventId,text:'QA reply'}};
 }
+test('room attachment access follows the exact user parent, original files and current recipient grant', async () => {
+  const { room, connection, agent } = fixture();
+  const previous = connection.events[0];
+  const files = await prepareChatAttachments([{name:'a.txt', data:'YQ=='}, {name:'b.txt', data:'Yg=='}]);
+  const owner = { id:'new', role:'user', content:'Review', attachmentRecipients:[agent.id],
+    attachments:files.map(({data, ...item}) => item) };
+  room.messages.push(owner);
+  const queued = queueLinkedRoomTurn({room, connection, agent, requestId:'more', transcript:'You: Review', ownerMessageId:owner.id});
+  const event = connection.events.at(-1);
+  assert.deepEqual(linkedRoomAttachments(room, connection, previous), []);
+  assert.deepEqual(linkedRoomAttachments(room, connection, event), owner.attachments);
+  assert.equal(event.metadata.attachments, undefined);
+  const {linkedTurn} = queued;
+  for (const [target, prop, changed] of [
+    [connection,'status','stale'], [connection,'status','revoked'], [connection,'status','disconnected'],
+    [connection,'capabilities',[]], [connection,'events',[]], [connection,'id','other'],
+    [room,'archived',true], [room,'agentIds',[]], [room,'memoryProjectId','other'],
+    [queued,'agentId','second'], [owner,'role','agent'], [owner,'attachmentRecipients',['second']],
+    [owner,'memoryProjectId','other'], [owner,'id','other'], [owner,'attachments',[]],
+    [linkedTurn,'status','cancelled'], [linkedTurn,'status','completed'], [linkedTurn,'requestId','other'],
+    [linkedTurn,'expiresAt','invalid'], [linkedTurn,'ownerMessageId','owner-message'],
+    [event.metadata,'roomId','other'], [event.metadata,'ownerMessageId','other'], [event.metadata,'attachmentIds','other']
+  ]) {
+    const value = target[prop];
+    target[prop] = changed;
+    assert.deepEqual(linkedRoomAttachments(room, connection, event), [], prop);
+    target[prop] = value;
+  }
+  assert.deepEqual(linkedRoomAttachments(room, connection, event, Date.parse(linkedTurn.expiresAt)), []);
+  owner.attachments.push({...owner.attachments[0], id:'file-' + crypto.randomUUID()});
+  assert.equal(linkedRoomAttachments(room, connection, event).length, 2);
+  const pending = structuredClone({room,connection});
+  const active = await prepareLinkedRoomEventPage({result:{events:[pending.connection.events.at(-1)]},
+    connection:pending.connection, rooms:[pending.room], save:async () => {}});
+  assert.deepEqual(active.events[0].metadata.attachments, owner.attachments.slice(0, 2));
+  assert.equal(active.events[0].metadata.attachmentIds, undefined);
+  assert.equal(pending.connection.events.at(-1).metadata.attachments, undefined);
+  const page = await prepareLinkedRoomEventPage({ result:{events:[event]}, connection, rooms:[room],
+    save:async () => { owner.attachmentRecipients = []; } });
+  assert.equal(page.events[0].metadata.attachments, undefined);
+  assert.equal(page.events[0].metadata.attachmentIds, undefined);
+  assert.doesNotMatch(page.events[0].text, /a\.txt|room-attachment/);
+});
+
 test('late or unrelated acknowledgments never update a room request', () => {
   const {room, connection, queued} = fixture();
   const event = { ...connection.events[0], acknowledgedAt: queued.linkedTurn.expiresAt };
@@ -156,6 +235,82 @@ test('a queued Link event reports the current shared mode with its original chat
  assert.match(current.text,/Use roomId "room"/);
  assert.doesNotMatch(current.text,/Your work mode in this chat is Research/);
 });
+test('Converse refreshes private memory and sync guidance with live grants', () => {
+ const f=fixture(['agent'],'converse');
+ const event=f.connection.events[0];
+ const read=()=>currentLinkedRoomEventPage({events:[event]}, f.connection,[f.room]).events[0].text;
+ assert.doesNotMatch(read(), /memory\.search|neural-map\.memory\.create/);
+ f.connection.capabilities.push('memory-read','memory-write','own-profile-sync');
+ assert.match(read(), /memory\.search/);
+ assert.match(read(), /neural-map\.memory\.create/);
+ assert.match(read(), /last confirmed expectedRevision/);
+ assert.doesNotMatch(read(), /profile-sync a media record|tasks\.create|goal\.update/);
+ f.room.workMode='plan';
+ assert.match(read(), /memory\.search/);
+ assert.doesNotMatch(read(), /neural-map\.memory\.create|last confirmed expectedRevision/);
+});
+test('delivery refreshes media, scheduling and approval guidance without changing stored history', async () => {
+ const f=fixture(['agent'],'build');
+ const event=f.connection.events[0];
+ const saved=event.text;
+ const options={result:{events:[event]},connection:f.connection,rooms:[f.room],save:async()=>{},settings:{approvalPolicy:'full'}};
+ const read=async()=> (await prepareLinkedRoomEventPage(options)).events[0].text;
+ f.connection.capabilities.push('own-profile-sync','workbench-tasks');
+ assert.match(await read(),/profile-sync a media record/);
+ assert.match(await read(),/last confirmed expectedRevision/);
+ assert.match(await read(),/tasks\.create/);
+ f.room.approvalPolicy='ask';
+ assert.doesNotMatch(await read(),/profile-sync a media record/);
+ assert.match(await read(),/Always ask/);
+ f.room.workMode='plan';
+ f.room.approvalPolicy='full';
+ assert.doesNotMatch(await read(),/profile-sync a media record|tasks\.create|goal\.update/);
+ assert.doesNotMatch(await read(),/last confirmed expectedRevision/);
+ f.room.workMode='build';
+ f.connection.capabilities=['messages'];
+ assert.doesNotMatch(await read(),/profile-sync a media record|tasks\.create/);
+ assert.doesNotMatch(await read(),/last confirmed expectedRevision/);
+ assert.equal(event.text,saved);
+});
+
+test('delivery keeps the actual conversation after guidance and reference material, even when quoting guidance', async () => {
+ for (const members of [['agent'], ['agent', 'second']]) {
+   const {room, connection} = fixture(members, 'build');
+   const [stored] = connection.events;
+   const quoted = stored.text.split('\n\n')[1];
+   const transcript = 'You: Please explain this quote.\n\n' + quoted + '\nEnd quote.';
+   stored.text = stored.text.replace('You: QA', transcript);
+   const saved = structuredClone(stored);
+   const page = await prepareLinkedRoomEventPage({ result: {events: [stored]}, rooms: [room], connection,
+     save: async () => {}, buildContext: async () => {
+       room.workMode = 'plan';
+       return () => 'Reference notes';
+     } });
+   const [delivered] = page.events;
+   assert.equal(delivered.id, stored.id);
+   assert.equal(delivered.metadata.workMode, 'plan');
+   assert.ok(delivered.text.indexOf('Your work mode in this chat is Plan') >= 0);
+   assert.ok(delivered.text.indexOf('Your work mode in this chat is Plan') < delivered.text.indexOf('Reference notes'));
+   assert.ok(delivered.text.includes('Reference notes\n\nConversation:\n' + transcript));
+   assert.equal(delivered.text.endsWith('Follow the requested format.'), members.length === 1);
+   assert.deepEqual(stored, saved);
+ }
+});
+
+test('an old queued media hint is removed on delivery after switching to Plan', () => {
+ const f=fixture(['agent'],'build');
+ f.connection.capabilities.push('own-profile-sync');
+ const page={events:f.connection.events};
+ const [event]=currentLinkedRoomEventPage(page,f.connection,[f.room]).events;
+ const hint=event.text.match(/\nIf asked to create media[^\n]+/)[0];
+ const legacy={...event,metadata:{...event.metadata},text:'Original question'+hint+'\n\n'+event.text.slice(event.text.indexOf('Interpret the owner')).replace(hint,'')};
+ delete legacy.metadata.guidanceKey;
+ f.room.workMode='plan';
+ const refreshed=currentLinkedRoomEventPage({events:[legacy]},f.connection,[f.room]).events[0];
+ assert.match(refreshed.text,/^Original question\n\nInterpret the owner/);
+ assert.doesNotMatch(refreshed.text,/profile-sync a media record|tasks\.create/);
+});
+
 test('late paired review appears once without advancing the old discussion or narrowing the mode', () => {
  const f=fixture(['agent'],'build');
  f.queued.linkedTurn.discussionWaitEnded=true;
@@ -267,4 +422,30 @@ test('a paired agent does not repeat the same directed question in one handoff c
  assert.equal(result.message.role,'system');
  assert.match(result.message.content,/repeated a question/);
  assert.equal(original.handoffStatus,'answered');
+});
+
+test('only direct composer intent can broaden modes, agent requests need confirmation', async () => {
+ const {ownerModeIntent,applyAgentChatModeReply}=await import('../public/chat-work-mode.mjs');
+ assert.equal(ownerModeIntent('Okay, build it.','plan'),'build');
+ assert.equal(ownerModeIntent('Please remind me tomorrow at 9 to call','converse'),'goal');
+ assert.equal(ownerModeIntent('pause the goal','converse'),'goal');
+ for(const text of ['do not build it','build it?','if approved, build it','tell me how to build it','[[work-mode:build]]','remind me tomorrow'])
+   assert.equal(ownerModeIntent(text,'plan'),undefined);
+ const room={agentIds:['a'],workMode:'plan'};
+ const msg=applyAgentChatModeReply(room,{role:'agent',agentId:'a',content:'Ready.\n[[work-mode:build]]'},'plan');
+ assert.equal(room.workMode,'plan');
+ assert.deepEqual(msg.modeRequest,{from:'plan',to:'build'});
+});
+
+test('a newer owner message leaves a late answer readable without executing its handoff or mode change', () => {
+  const f = fixture(['agent','second'],'build');
+  f.room.messages.push({id:'next',role:'user',content:'I changed my mind.'});
+  const body = {...f.body,text:'Initial suggestion.\n[[work-mode:plan]]\n<hexigrid_handoff to="second">Can you run it?</hexigrid_handoff>\n[CONTINUE]'};
+  const result = acceptLinkedRoomReply({...f,rooms:[f.room],body});
+  assert.equal(result.handoff,null);
+  assert.equal(result.message.content,'Initial suggestion.\nCan you run it?');
+  assert.equal(result.message.parentMessageId,'owner-message');
+  assert.equal(f.queued.linkedTurn.discussionDecision,undefined);
+  assert.equal(chatWorkMode(f.room),'build');
+  assert.equal(acceptLinkedRoomReply({...f,rooms:[f.room],body}).duplicate,true);
 });

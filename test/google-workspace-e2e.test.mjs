@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
+import { signedLinkRequest } from '../public/agent-link-browser-client.js';
+import { createWholeAppManifest } from '../lib/whole-app-backup.mjs';
+import '../public/browser-crypto.js';
 
 async function freePort() {
   const server = net.createServer();
@@ -28,6 +31,8 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
       if (String(file).endsWith('huggingface-oauth-client.json')) return Promise.resolve(JSON.stringify({ clientId: '10000000-0000-4000-8000-000000000001' }));
       return originalRead(file, ...options);
     };
+    const { TailnetLink } = await import(process.env.HEXIGRID_TAILNET_LINK_MODULE);
+    TailnetLink.prototype.inspect = async () => ({ running: true, url: 'https://fixture.ts.net' });
     const original = globalThis.fetch;
     globalThis.fetch = (url, init) => {
       if (String(url) === 'https://huggingface.co/oauth/device') {
@@ -154,12 +159,14 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
       if (String(url).startsWith('https://www.googleapis.com/drive/v3/files?') && init.headers.authorization === 'Bearer fixture-drive-renewed') {
         return Promise.resolve(Response.json({ files: [{ id: 'fixture-drive-rev', name: 'hexigrid-agent-profiles-v1-fixture-drive-rev.json' }] }));
       }
-      return original(url, init);
+      if (new URL(url).hostname === '127.0.0.1') return original(url, init);
+      throw new Error('Unexpected network request outside the workspace fixture');
     };`;
   const preload = `data:text/javascript;base64,${Buffer.from(intercept).toString('base64')}`;
   const root = await mkdtemp(path.join(os.tmpdir(), 'hexigrid-google-workspace-'));
   const backupPassword = 'synthetic cross-device backup password';
   const localPasscode = 'public-disposable-QA-fixture-only';
+  const fixtureAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/5V0AAAAASUVORK5CYII=';
   let child;
   t.after(async () => {
     await stop();
@@ -194,7 +201,8 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
         HEXIGRID_AGENT_RELAY_PORT: String(relayPort), HEXIGRID_HOST: '127.0.0.1', HEXIGRID_DATA_DIR: dataDir,
         HEXIGRID_DISABLE_OS_VAULT: process.platform === 'win32' && name === 'first' ? '0' : '1',
         HEXIGRID_GOOGLE_DESKTOP_CLIENT_ID: name === 'first' ? '1234-fixture.apps.googleusercontent.com' : '',
-        HEXIGRID_GOOGLE_DESKTOP_CLIENT_SECRET: '', OPENCODE_CLI: 'missing-google-workspace-fixture' }
+        HEXIGRID_GOOGLE_DESKTOP_CLIENT_SECRET: '', HEXIGRID_TAILNET_LINK_MODULE: new URL('../lib/tailnet-link.mjs', import.meta.url).href,
+        OPENCODE_CLI: 'missing-google-workspace-fixture' }
     });
     t.diagnostic(`Disposable ${name} engine PID ${child.pid}, app port ${port}, relay port ${relayPort}; data ${dataDir}`);
     let stderr = '';
@@ -215,6 +223,7 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
       const returned = new URL(response.url);
       return { status: response.status, path: returned.pathname, hasQuery: Boolean(returned.search) };
     };
+    request.origin = origin;
     for (let attempt = 0; attempt < 80; attempt++) {
       if (child.exitCode !== null) assert.fail(`Fixture engine exited: ${stderr}`);
       if (await request('/api/system/identity').then(reply => reply.body.pid === child.pid).catch(() => false)) return request;
@@ -224,13 +233,45 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   }
 
   let first = await launch('first');
+  assert.deepEqual(await first.oauthCallback(new URL('/oauth/google/agent-sync?state=mail-old-fixture&code=unused-fixture', first.origin)),
+    { status: 200, path: '/oauth/google/agent-sync/received', hasQuery: false });
   assert.equal((await first('/api/auth/google/firebase', 'POST', { idToken: token('fixture-owner') })).status, 200);
   assert.equal((await first('/api/auth/setup', 'POST', { password: localPasscode })).status, 200);
   assert.equal((await first('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' })).status, 200);
-  const agent = await first('/api/agents', 'POST', { name: 'QA Google workspace agent by Codex' });
+  await first('/api/settings', 'PATCH', { owner: { displayName: 'QA Owner Profile', avatarImage: fixtureAvatar } });
+  const agent = await first('/api/agents', 'POST', { name: 'QA Google workspace agent by Codex',
+    accountLabel: 'QA profile details', avatar: 'Q', avatarImage: fixtureAvatar,
+    appearanceDescription: 'Synthetic profile picture fixture', personality: 'Careful and concise.',
+    instructions: 'Keep this QA profile intact across sign-in.', rules: 'Use the scoped project context.' });
   assert.equal(agent.status, 201, JSON.stringify(agent.body));
+  const secondAgent = await first('/api/agents', 'POST', { name: 'QA second paired agent by Codex' });
+  assert.equal(secondAgent.status, 201, JSON.stringify(secondAgent.body));
+  const thirdAgent = await first('/api/agents', 'POST', { name: 'QA third paired agent by Codex' });
+  assert.equal(thirdAgent.status, 201, JSON.stringify(thirdAgent.body));
+  const pairProfile = async (profile, name) => {
+    const invite = await first('/api/agent-links/invites', 'POST', { agentId: profile.id, approved: true });
+    assert.equal(invite.status, 201, JSON.stringify(invite.body));
+    const invitation = new URL(invite.body.invitationUrl);
+    const secret = new URLSearchParams(invitation.hash.slice(1)).get('secret');
+    const paired = await first('/agent-link/v1/pair', 'POST', { inviteId: invite.body.invite.id, secret,
+      identity: { name, framework: 'fixture', externalId: `qa-${profile.id}` }, capabilityProtocol: 'signed-catalog-v1' });
+    assert.equal(paired.status, 201, JSON.stringify(paired.body));
+    return paired.body;
+  };
+  const primaryPair = await pairProfile(secondAgent.body.agent, 'QA primary linked agent');
+  const secondaryPair = await pairProfile(thirdAgent.body.agent, 'QA secondary linked agent');
+  const skill = await first(`/api/agents/${agent.body.agent.id}/skills`, 'POST', { name: 'QA workspace recall',
+    whenToUse: 'When restoring a synced workspace.', procedure: 'Read the saved project and current memory records.',
+    successCheck: 'Return the same agent profile and chat history.', why: 'Verify full workspace continuity.', approved: true });
+  assert.equal(skill.status, 201, JSON.stringify(skill.body));
   const chat = await first('/api/rooms', 'POST', { name: 'QA Google workspace chat by Codex', agentIds: [agent.body.agent.id] });
   assert.equal(chat.status, 201, JSON.stringify(chat.body));
+  const historyChat = await first('/api/rooms', 'POST', { name: 'QA Google workspace history by Codex', agentIds: [agent.body.agent.id] });
+  assert.equal(historyChat.status, 201, JSON.stringify(historyChat.body));
+  const chatHistory = await first(`/api/rooms/${historyChat.body.room.id}/messages/user`, 'POST', {
+    content: 'QA chat history that must return after sign-in.', agentIds: [agent.body.agent.id]
+  });
+  assert.equal(chatHistory.status, 200, JSON.stringify(chatHistory.body));
   if (process.platform === 'win32') {
     const signin = '/api/providers/chatgpt-signin';
     const signInWorkspace = async (name, providerId) => {
@@ -285,7 +326,14 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
     assert.equal(hfProvider.apiStyle, 'huggingface-oauth');
     assert.equal(hfProvider.hasKey, true);
     const hfModel = `provider:${hfProvider.id}:${hfProvider.modelMeta.find(model => model.lowestCost).id}`;
-    const hfAgent = (await first('/api/agents', 'POST', { name: 'QA Hugging Face model agent by Codex', model: hfModel, modelReasoningEffort: 'high' })).body.agent;
+    const hfProfile = { name: 'QA Hugging Face model agent by Codex', model: hfModel, modelReasoningEffort: 'high' };
+    const restricted = await first('/api/agents', 'POST', hfProfile);
+    assert.equal(restricted.status, 400);
+    assert.match(restricted.body.error, /selected model is unavailable/);
+    assert.equal((await first('/api/settings', 'PATCH', { modelPolicy: 'all-models' })).status, 200);
+    const created = await first('/api/agents', 'POST', hfProfile);
+    assert.equal(created.status, 201, created.body.error);
+    const hfAgent = created.body.agent;
     assert.equal(hfAgent.model, hfModel);
     assert.equal(hfAgent.modelReasoningEffort, 'high');
     const hfProfileRoute = `/api/agents/${hfAgent.id}`;
@@ -314,9 +362,15 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
       if (!checkStarted) await delay(25);
     }
     assert.equal(checkStarted, 'ready');
-    const hfDisconnected = await first(`/api/providers/${hfProvider.id}`, 'DELETE');
+    const busyDisconnect = await first(`/api/providers/${hfProvider.id}`, 'DELETE');
     await writeFile(catalogMarker, 'release');
-    assert.equal((await lateCatalog).status, 409);
+    const refreshed = await lateCatalog;
+    assert.equal(busyDisconnect.status, 409);
+    assert.match(busyDisconnect.body.error, /Wait for the account update/);
+    assert.equal(refreshed.status, 200, refreshed.body.error);
+    assert.equal(refreshed.body.provider.hasKey, true);
+    const hfDisconnected = await first(`/api/providers/${hfProvider.id}`, 'DELETE');
+    assert.equal(hfDisconnected.status, 200, hfDisconnected.body.error);
     assert.equal(hfDisconnected.body.remoteRevoked, true);
     assert.equal(hfDisconnected.body.provider.hasKey, false);
     assert.equal((await first('/api/agents')).body.agents.find(item => item.id === hfAgent.id).model, hfModel);
@@ -365,13 +419,17 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
     assert.equal(authorization.searchParams.get('code_challenge_method'), 'S256');
     const redirect = new URL(authorization.searchParams.get('redirect_uri'));
     redirect.search = new URLSearchParams({ state: 'unrelated-fixture-state', code: 'fixture-drive-code' });
-    assert.equal((await fetch(redirect)).status, 400);
+    const invalidCallback = await fetch(redirect, { redirect: 'manual' });
+    assert.equal(invalidCallback.status, 303);
+    assert.equal(invalidCallback.headers.get('location'), '/oauth/google/agent-sync/received');
+    assert.equal((await first(drivePath, 'POST', { action: 'status', challenge: started.body.challenge }, syncHeaders)).body.status, 'waiting');
     redirect.searchParams.set('state', started.body.challenge);
     const callback = await fetch(redirect);
     assert.equal(callback.status, 200);
     assert.equal(callback.headers.get('cache-control'), 'no-store');
+    assert.equal(new URL(callback.url).search, '');
     assert.equal((await first(drivePath, 'POST', { action: 'status', challenge: started.body.challenge }, syncHeaders)).body.status, 'ready');
-    assert.equal((await fetch(redirect)).status, 400);
+    assert.equal((await fetch(redirect, { redirect: 'manual' })).headers.get('location'), '/oauth/google/agent-sync/received');
     first = await launch('first');
     assert.equal((await first('/api/auth/google/firebase', 'POST', { idToken: token('fixture-owner') })).status, 200);
     const resumed = await first(drivePath, 'POST', { action: 'listRevisions' }, syncHeaders);
@@ -382,17 +440,31 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   }
   const backup = await first('/api/backup/export', 'POST', { passphrase: backupPassword });
   assert.equal(backup.status, 200);
-  const { envelope } = backup.body;
-  assert.doesNotMatch(JSON.stringify(envelope), /QA Google workspace|QA original workspace/);
+  assert.doesNotMatch(JSON.stringify(backup.body.envelope), /QA Google workspace|QA original workspace/);
+  const googleWorkspacePassphrase = 'f'.repeat(64);
+  const googleBackup = await first('/api/backup/export', 'POST', { passphrase: googleWorkspacePassphrase, googleWorkspace: true, approved: true });
+  assert.equal(googleBackup.status, 200, JSON.stringify(googleBackup.body));
+  const workspaceCrypto = globalThis.HexiGridBrowserCrypto;
+  const payload = await workspaceCrypto.decryptWithPassphrase(googleBackup.body.envelope, googleWorkspacePassphrase, 'google-workspace');
+  const pendingLinkId = 'link-pending-restore-fixture';
+  payload.agentLinks.push({ ...payload.agentLinks[0], id: pendingLinkId, status: 'revoked', revokedAt: new Date().toISOString(),
+    tokenHash: 'a'.repeat(43), restoreLinkSyncPending: true });
+  payload.backup.manifest = createWholeAppManifest(payload);
+  const envelope = await workspaceCrypto.encryptWithPassphrase(payload, googleWorkspacePassphrase, 'google-workspace');
+  assert.equal(envelope.purpose, 'google-workspace');
+  assert.doesNotMatch(JSON.stringify(envelope), /QA Google workspace|QA original workspace|fixture\.ts\.net/);
+  const liveLinkRecords = (await first('/api/workspace-sync/records')).body.records;
+  assert.equal(liveLinkRecords[`agent-link:${primaryPair.connection.id}`].status, 'connected');
+  assert.equal(liveLinkRecords[`agent-link:${secondaryPair.connection.id}`].status, 'connected');
   assert.equal((await first(syncPath, 'DELETE')).body.enabled, false);
   if (process.platform === 'win32') assert.equal((await first(`${syncPath}/drive`, 'POST', { action: 'open', approved: true }, syncHeaders)).body.code, 'GOOGLE_DRIVE_CONSENT');
   assert.equal((await first(keyPath, 'GET', undefined, syncHeaders)).body.passphrase, '');
   assert.ok((await first('/api/agents')).body.agents.some(item => item.id === 'qa-synced-agent'));
 
-  const second = await launch('second');
+  let second = await launch('second');
   assert.equal((await second('/api/auth/google/firebase', 'POST', { idToken: token('fixture-owner') })).status, 200);
   assert.deepEqual((await second('/api/bootstrap')).body.agents, []);
-  const cloudRequest = { envelope, passphrase: backupPassword, googleWorkspace: true };
+  const cloudRequest = { envelope, passphrase: googleWorkspacePassphrase, googleWorkspace: true };
   const wrongPassword = await second('/api/backup/import', 'POST', { ...cloudRequest, passphrase: 'incorrect backup password' });
   assert.equal(wrongPassword.body.code, 'GOOGLE_WORKSPACE_PASSWORD');
   const existingFile = path.join(root, 'second', 'workspace', 'existing-file.txt');
@@ -402,6 +474,17 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   await unlink(existingFile);
   assert.equal((await second('/api/auth/logout', 'POST')).status, 200);
 
+  const manual = await launch('manual', { google: false });
+  assert.equal((await manual('/api/auth/setup', 'POST', { password: localPasscode })).status, 200);
+  assert.equal((await manual('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' })).status, 200);
+  const manualImport = await manual('/api/backup/import', 'POST', { envelope: backup.body.envelope,
+    passphrase: backupPassword, confirmReplace: true, approved: true });
+  assert.equal(manualImport.status, 200, JSON.stringify(manualImport.body));
+  const manualLinks = (await manual('/api/bootstrap')).body.agentLinks;
+  assert.equal(manualLinks.length, 2);
+  assert.ok(manualLinks.every(item => item.authorizationStatus === 'revoked'));
+
+  second = await launch('second');
   const browserSource = await readFile(new URL('../public/google-backup.js', import.meta.url), 'utf8');
   const authSource = await readFile(new URL('../public/auth-ui.js', import.meta.url), 'utf8');
   const action = browserSource.slice(browserSource.indexOf('async function openGoogleWorkspace('), browserSource.indexOf('async function backupToGoogle()'));
@@ -419,7 +502,7 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   const window = {
     HexiGridGoogle: { current: () => account, listBackups: async () => { browserEvents.push('find'); return [{ id: 'latest' }]; },
       downloadBackup: async id => { assert.equal(id, 'latest'); browserEvents.push('download'); return envelope; } },
-    hexigridModal: async ({ title }) => { assert.equal(title, 'Open your workspace'); browserEvents.push('unlock'); return [backupPassword]; },
+    hexigridModal: async ({ title }) => { assert.equal(title, 'Open your workspace'); browserEvents.push('unlock'); return [googleWorkspacePassphrase]; },
     connectHexiGridGoogle: async options => {
       assert.equal(options.openWorkspace, true);
       const reply = await second('/api/auth/google/firebase', 'POST', { idToken: token('fixture-owner') });
@@ -441,14 +524,29 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   await handlers.get('#authGoogleRestore:click')();
   assert.deepEqual(browserEvents, ['sign-in', 'find', 'unlock', 'download', 'open', 'workspace']);
   const restored = (await second('/api/bootstrap')).body;
+  assert.equal(restored.agentLinks.filter(item => item.authorizationStatus === 'connected').length, 2);
+  assert.deepEqual(new Set(restored.agentLinks.map(item => item.agentId)), new Set([secondAgent.body.agent.id, thirdAgent.body.agent.id]));
+  const linkedReply = await signedLinkRequest('/agent-link/v1/messages', { token: primaryPair.token,
+    fetchFn: (route, init) => fetch(second.origin + route, init) });
+  assert.deepEqual(linkedReply.messages, []);
   assert.equal(restored.agents[0].id, agent.body.agent.id);
   assert.equal(restored.rooms[0].id, chat.body.room.id);
   assert.equal((await second(syncPath)).body.enabled, false);
   assert.equal(restored.agents.some(item => item.id === 'qa-synced-agent'), true);
-  assert.equal(restored.settings.workMode, 'converse');
+  assert.equal(restored.settings.workMode, undefined);
+  assert.equal(restored.rooms[0].workMode, 'converse');
   assert.equal((await second('/api/auth/status')).body.localPasscode, false);
   const recordsPath = '/api/workspace-sync/records';
   const beforeProviderSync = (await second(recordsPath)).body;
+  assert.equal(beforeProviderSync.records[`agent-link:${pendingLinkId}`], undefined);
+  const restoredBackup = await second('/api/backup/export', 'POST', {
+    passphrase: googleWorkspacePassphrase, googleWorkspace: true, approved: true,
+  });
+  assert.equal(restoredBackup.status, 200);
+  const restoredPayload = await workspaceCrypto.decryptWithPassphrase(restoredBackup.body.envelope, googleWorkspacePassphrase, 'google-workspace');
+  const pendingLink = restoredPayload.agentLinks.find(link => link.id === pendingLinkId);
+  assert.equal(pendingLink.restoreLinkSyncPending, true);
+  assert.equal(pendingLink.tokenHash, undefined);
   const syncedProvider = { id: 'provider-fixture-grok', name: 'QA Grok', baseUrl: 'https://api.x.ai/v1', apiStyle: 'grok-oauth', modelIds: ['grok-fixture-model'], capabilities: ['chat'] };
   const selectedModel = `provider:${syncedProvider.id}:${syncedProvider.modelIds[0]}`;
   const agentIds = [agent.body.agent.id, 'qa-synced-agent'];
@@ -498,6 +596,7 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   ] })).status, 200);
   assert.deepEqual((await second(recordsPath)).body.records[progressKey], terminalProgress);
 
+  assert.equal((await second('/api/settings', 'PATCH', { modelPolicy: 'all-models' })).status, 200);
   const fixtureProvider = await second('/api/providers', 'POST', { name: 'QA hold model', baseUrl: 'https://fixture-model.invalid/v1', apiStyle: 'openai-responses', models: 'held-model,folder-test,transfer-test,desktop-transfer-test' });
   assert.equal(fixtureProvider.status, 201);
   const heldModel = `provider:${fixtureProvider.body.provider.id}:held-model`;
@@ -527,11 +626,11 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   const stoppedRoom = (await second('/api/rooms')).body.rooms.find(item => item.id === heldRoomId);
   assert.equal(stoppedRoom.replyChain.status, 'cancelled');
   assert.deepEqual(stoppedRoom.messages.map(message => message.role), ['user']);
-  await second('/api/settings', 'PATCH', { workMode: 'build' });
   const readerModel = `provider:${fixtureProvider.body.provider.id}:folder-test`;
   const reader = await second(`/api/agents/${agentIds[0]}`, 'PATCH', { model: readerModel });
   assert.equal(reader.status, 200);
   const folderRoom = (await second('/api/rooms', 'POST', { name: 'QA folder review by Codex', agentIds: [agentIds[0]] })).body.room;
+  assert.equal((await second(`/api/rooms/${folderRoom.id}/work-mode`, 'PATCH', { mode: 'build', expectedMode: 'converse' })).status, 200);
   const folderRoomPath = `/api/rooms/${folderRoom.id}`;
   const folderTurn = await second(`${folderRoomPath}/turns`, 'POST', { requestId: 'fixture-folder-turn', content: 'Read the approved first line.' });
   assert.equal(folderTurn.status, 202);
@@ -564,6 +663,7 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   assert.equal((await second(recordsPath, 'PUT', { expectedFileId: 'fixture-valid-folder-review', fileId: 'fixture-review-replay', changes: [] })).status, 200);
   assert.equal((await getFolderRoom()).messages.filter(item => item.content === 'Read the approved fixture file.').length, 1);
   const changedRoom = (await second('/api/rooms', 'POST', { name: 'QA changed folder permission by Codex', agentIds: [agentIds[0]] })).body.room;
+  assert.equal((await second(`/api/rooms/${changedRoom.id}/work-mode`, 'PATCH', { mode: 'build', expectedMode: 'converse' })).status, 200);
   assert.equal((await second(`/api/rooms/${changedRoom.id}/turns`, 'POST', { requestId: 'fixture-changed-folder-turn', content: 'Read the first line again.' })).status, 202);
   let changedRequest;
   for (let attempt = 0; attempt < 40 && !changedRequest; attempt++) {
@@ -583,6 +683,7 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   const editedFile = path.join(root, 'second', 'workspace', 'google-workspace-edit.txt');
   await writeFile(editedFile, 'QA original edit text');
   const editRoom = (await second('/api/rooms', 'POST', { name: 'QA remote file edit by Codex', agentIds: [agentIds[0]] })).body.room;
+  assert.equal((await second(`/api/rooms/${editRoom.id}/work-mode`, 'PATCH', { mode: 'build', expectedMode: 'converse' })).status, 200);
   assert.equal((await second(`/api/rooms/${editRoom.id}/turns`, 'POST', { requestId: 'fixture-folder-edit-turn', content: 'Replace the fixture text.' })).status, 202);
   const getEditRoom = async () => (await second('/api/rooms')).body.rooms.find(item => item.id === editRoom.id);
   let editRequest;
@@ -701,6 +802,7 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   assert.equal((await second('/api/rooms')).body.rooms.find(item => item.id === desktopRoom.id).messages.filter(message => message.role === 'agent').length, 1);
   assert.equal(await readFile(path.join(root, 'second', 'workspace', 'google-workspace-test.txt'), 'utf8'), 'QA original workspace file');
   assert.equal((await second('/api/backup/import', 'POST', cloudRequest)).status, 409);
+
   const pin = '0342';
   const priorSession = (await second('/api/auth/status')).body.sessionId;
   assert.equal((await second('/api/auth/pin', 'PUT', { pin: '342' })).status, 400);
@@ -724,6 +826,71 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   const offline = await launch('second', { google: false });
   assert.equal((await offline('/api/auth/login', 'POST', { password: localPasscode })).status, 200);
   assert.equal((await offline('/api/bootstrap')).body.agents[0].id, agent.body.agent.id);
+
+  const syncRoute = '/api/workspace-sync/records';
+  const sourceAgent = (await offline('/api/bootstrap')).body.agents.find(item => item.id === agent.body.agent.id);
+  const lineage = sourceAgent.continuityLineage.id;
+  const attachment = Buffer.from([0xff, 0xd8, 0xff, 0x82, 0x00, 0xff, 0xd9]);
+  const hash = crypto.createHash('sha256').update(attachment).digest('hex');
+  const attachmentPath = `agent-files/${lineage}/${'f'.repeat(20)}/${hash}/QA portrait.jpg`;
+  const sourcePath = path.join(root, 'second', 'workspace', attachmentPath);
+  await mkdir(path.dirname(sourcePath), { recursive: true });
+  await writeFile(sourcePath, attachment);
+  const map = { id: `CUSTOM_${'A'.repeat(32)}`, label: 'QA saved project', color: '#458abe', archived: false };
+  const currentMap = (await offline('/api/bootstrap')).body.settings.neuralMapTypes;
+  assert.equal((await offline('/api/settings', 'PATCH', { neuralMapTypes: { revision: currentMap.revision, types: [...currentMap.types, map] } })).status, 200);
+  const fileKey = `agent-file:${attachmentPath}`;
+  const mapKey = `map-type:${map.id}`;
+  const sourceRecords = (await offline(syncRoute)).body.records;
+  const attachmentRecord = sourceRecords[fileKey];
+  assert.deepEqual(attachmentRecord, { path: attachmentPath, size: attachment.length, sha256: hash });
+  assert.deepEqual(sourceRecords[mapKey], map);
+  const readAttachment = await offline('/api/workspace-sync/media', 'POST', { key: fileKey, record: attachmentRecord }, syncHeaders);
+  assert.equal(readAttachment.body.data, attachment.toString('base64'));
+
+  const replacement = await launch('replacement');
+  assert.equal((await replacement('/api/auth/google/firebase', 'POST', { idToken: token('fixture-owner') })).status, 200);
+  await replacement('/api/settings', 'PATCH', { owner: { displayName: 'QA Partial Device', avatarImage: '' } });
+  const partial = await replacement('/api/agents', 'POST', { name: 'QA partial device profile' });
+  assert.equal(partial.status, 201, JSON.stringify(partial.body));
+  const opened = await replacement('/api/backup/import', 'POST', { ...cloudRequest, confirmReplace: true, approved: true });
+  assert.equal(opened.status, 200, JSON.stringify(opened.body));
+  const replaced = (await replacement('/api/bootstrap')).body;
+  assert.equal(replaced.agents.some(item => item.id === 'qa-synced-agent'), true);
+  assert.equal(replaced.agents.some(item => item.id === partial.body.agent.id), false);
+  assert.equal(replaced.settings.owner.displayName, 'QA Owner Profile');
+  assert.equal(replaced.settings.owner.avatarImage, fixtureAvatar);
+  const restoredAgent = replaced.agents.find(item => item.id === agent.body.agent.id);
+  assert.equal(restoredAgent.name, 'QA Google workspace agent by Codex');
+  assert.equal(restoredAgent.avatarImage, fixtureAvatar);
+  assert.equal(restoredAgent.personality, 'Careful and concise.');
+  assert.equal(restoredAgent.instructions, 'Keep this QA profile intact across sign-in.');
+  const restoredHistory = (await replacement('/api/rooms')).body.rooms.find(item => item.id === historyChat.body.room.id);
+  assert.equal(restoredHistory.messages.some(item => item.content === 'QA chat history that must return after sign-in.'), true);
+  const restoredSkills = await replacement(`/api/agents/${agent.body.agent.id}/skills`);
+  assert.equal(restoredSkills.body.skills.some(item => item.name === 'QA workspace recall'), true);
+  assert.equal(await readFile(path.join(root, 'replacement', 'workspace', 'google-workspace-test.txt'), 'utf8'), 'QA original workspace file');
+  const undo = await replacement('/api/backup/rollback', 'POST', { approved: true });
+  assert.equal(undo.status, 200, JSON.stringify(undo.body));
+  const rolledBack = (await replacement('/api/bootstrap')).body;
+  assert.equal(rolledBack.agents.some(item => item.id === partial.body.agent.id), true);
+  assert.equal(rolledBack.agents.some(item => item.id === 'qa-synced-agent'), false);
+  assert.equal(rolledBack.settings.owner.displayName, 'QA Partial Device');
+  assert.equal(rolledBack.settings.owner.avatarImage, '');
+  await assert.rejects(readFile(path.join(root, 'replacement', 'workspace', 'google-workspace-test.txt')), { code: 'ENOENT' });
+
+  const reimported = await replacement('/api/backup/import', 'POST', { ...cloudRequest, confirmReplace: true, approved: true });
+  assert.equal(reimported.status, 200, JSON.stringify(reimported.body));
+  const target = (await replacement(syncRoute)).body;
+  const synchronizeAttachments = data => replacement(syncRoute, 'PUT', { expectedFileId: target.fileId, fileId: 'fixture-attachment-head',
+    changes: [{ key: fileKey, before: null, after: attachmentRecord }, { key: mapKey, before: null, after: map }], mediaData: { [hash]: data } });
+  const targetPath = path.join(root, 'replacement', 'workspace', attachmentPath);
+  assert.notEqual((await synchronizeAttachments(Buffer.alloc(attachment.length).toString('base64'))).status, 200);
+  await assert.rejects(readFile(targetPath), { code: 'ENOENT' });
+  const attachmentUpdate = await synchronizeAttachments(readAttachment.body.data);
+  assert.equal(attachmentUpdate.status, 200, JSON.stringify(attachmentUpdate.body));
+  assert.deepEqual(await readFile(targetPath), attachment);
+  assert.deepEqual((await replacement('/api/bootstrap')).body.settings.neuralMapTypes.types.find(item => item.id === map.id), map);
 
   const different = await launch('different');
   assert.equal((await different('/api/auth/google/firebase', 'POST', { idToken: token('fixture-other-owner') })).status, 200);

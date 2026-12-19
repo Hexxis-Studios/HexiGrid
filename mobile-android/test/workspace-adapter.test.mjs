@@ -40,8 +40,49 @@ function editor(plugin) {
   const click = label => buttons.get(label).listeners.click();
   const draft = $('#workspaceEditor');
   function edit(value) { draft.value = value; draft.listeners.input(); }
-  return { $, context, adapter, request, click, buttons, draft, edit, notifications };
+  return { $, context, adapter, request, click, buttons, draft, edit, notifications, events };
 }
+
+test('Android sends only selected vault downloads in bounded writes and cancels if access ends', async () => {
+  const url = URL.createObjectURL(new Blob(['abcde']));
+  try {
+    const writes = [];
+    let locked = false;
+    const app = editor({
+      createDownload: async info => {
+        assert.deepEqual(info, { filename: 'asset.txt', size: 5 });
+        return { downloadId: 'selected-copy' };
+      },
+      writeDownload: async input => {
+        writes.push({ ...input });
+        return { written: input.offset + Buffer.from(input.data || '', 'base64').length };
+      },
+    });
+    app.context.window.HexiGridStandalone = {
+      isActive: () => true,
+      downloadChunk: (href, offset) => {
+        assert.equal(href, url);
+        if (offset === undefined) return { filename: 'asset.txt', size: 5 };
+        if (locked) return;
+        return offset === 0 ? 'YWJj' : 'ZGU=';
+      }
+    };
+    const download = trusted => app.events.get('click')({ isTrusted: trusted, preventDefault() {},
+      target: { closest: () => ({ href: url }) } });
+    await download(false);
+    assert.equal(writes.length, 0);
+    await download(true);
+    assert.deepEqual(writes, [
+      { downloadId: 'selected-copy', offset: 0, data: 'YWJj' },
+      { downloadId: 'selected-copy', offset: 3, data: 'ZGU=' }
+    ]);
+    assert.equal(app.notifications.at(-1), 'File saved.');
+    locked = true;
+    await download(true);
+    assert.deepEqual(writes.at(-1), { downloadId: 'selected-copy', cancel: true });
+    assert.match(app.notifications.at(-1), /workspace or file changed/);
+  } finally { URL.revokeObjectURL(url); }
+});
 
 test('Android opens a validated picker result and keeps the original selection and edit through cancellation or failure', async () => {
   let next = async () => ({ selected: true, name: 'notes.txt', selectionId: 'one', content: 'original', sha256: 'original-hash' });

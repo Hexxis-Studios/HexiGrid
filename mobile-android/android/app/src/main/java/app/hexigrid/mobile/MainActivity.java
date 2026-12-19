@@ -20,7 +20,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CallSessionPlugin.class);
         registerPlugin(ScreenPreviewPlugin.class);
         registerPlugin(AndroidSharePlugin.class);
-        registerPlugin(AndroidAgentAppBridgePlugin.class);
+        registerPlugin(ReplyReportPlugin.class);
         registerPlugin(ComputersOpenUrlPlugin.class);
         registerPlugin(NavigationPlugin.class);
         super.onCreate(savedInstanceState);

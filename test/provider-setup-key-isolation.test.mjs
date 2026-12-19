@@ -49,16 +49,52 @@ test('reselecting the same service keeps its custom endpoint and key, and a new 
   assert.equal(f.field('#providerAddress').value, 'https://b.example/v1');
 });
 
+test('reselecting Gemini preserves edits and changing providers clears the entire draft', async () => {
+  const presets = source.slice(source.indexOf('const providerPresets ='), source.indexOf('const onDeviceCatalog ='));
+  const providerPresets = vm.runInNewContext(`${presets}\nproviderPresets`);
+  const f = fixture({ providerPresets });
+  f.choose('google');
+  const values = { providerModels: 'gemini-test', providerMaxInputTokens: '4096', providerMaxOutputTokens: '512' };
+  const flags = ['providerImages', 'providerSpeech', 'providerRealtime'];
+  for (const [id, value] of Object.entries(values)) f.field('#' + id).value = value;
+  for (const id of flags) f.field('#' + id).checked = true;
+  f.typeKey();
+  f.choose('google');
+  assert.equal(f.field('#providerKey').value, 'synthetic-key');
+  for (const [id, value] of Object.entries(values)) assert.equal(f.field('#' + id).value, value, id);
+  for (const id of flags) assert.equal(f.field('#' + id).checked, true, id);
+
+  f.choose('anthropic');
+  assert.equal(f.field('#providerKey').value, '');
+  for (const id of Object.keys(values)) assert.equal(f.field('#' + id).value, '', id);
+  for (const id of flags) assert.equal(f.field('#' + id).checked, false, id);
+  f.typeKey('new-key');
+  await f.submit();
+  const { name, address, style } = providerPresets.anthropic;
+  assert.deepEqual(JSON.parse(f.calls[0].request.body), {
+    name, baseUrl: address, apiStyle: style, apiKey: 'new-key', models: '', capabilities: ['chat']
+  });
+});
+
+test('switching presets clears the previous credential even if the edited endpoint matches', () => {
+  const f = fixture();
+  f.choose('a');
+  f.field('#providerAddress').value = 'https://b.example/v1';
+  f.typeKey();
+  f.choose('b');
+  assert.equal(f.field('#providerKey').value, '');
+});
+
 test('an unselected service clears prior details and stays inert on submit', async () => {
   const f = fixture();
   f.choose('a');
   f.typeKey();
-  f.field('.advanced-settings').open = true;
+  f.field('#providerForm .advanced-settings').open = true;
   f.choose('');
   for (const selector of ['#providerKey', '#providerName', '#providerAddress']) assert.equal(f.field(selector).value, '');
   assert.equal(f.field('#providerForm button[type="submit"]').disabled, true);
   assert.match(f.field('#providerHint').textContent, /Choose a service/);
-  assert.equal(f.field('.advanced-settings').open, false);
+  assert.equal(f.field('#providerForm .advanced-settings').open, false);
   await f.submit();
   assert.equal(f.field('#providerFeedback').textContent, 'Choose a service before connecting.');
   assert.deepEqual(f.calls, []);

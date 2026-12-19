@@ -1,14 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { evaluatePolicy } from '../lib/policy.mjs';
+import { chatApprovalPolicy } from '../public/chat-work-mode.mjs';
 
 const source = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
 const begin = source.indexOf("  if (pathname === '/api/live/realtime/call' && method === 'POST') {");
 const end = source.indexOf("  if (pathname === '/api/live/custom-voice'", begin);
 assert.ok(begin >= 0 && end > begin);
 const route = source.slice(begin, end);
+const policyStart = source.indexOf('function effectiveWorkMode(');
+const policyEnd = source.indexOf('function requestConnectorPolicy(', policyStart);
+assert.ok(policyStart >= 0 && policyEnd > policyStart);
+const policySource = source.slice(policyStart, policyEnd);
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function fixture({ key = async () => 'synthetic-key', handshake } = {}) {
@@ -16,11 +23,13 @@ function fixture({ key = async () => 'synthetic-key', handshake } = {}) {
   const receipts = [], responses = [], calls = [];
   const provider = { id: 'synthetic', enabled: true, hasKey: true, name: 'Synthetic', capabilities: ['realtime'], modelIds: ['model'] };
   const state = { providers: [provider], settings: { approvalPolicy: 'full', workMode: 'converse' }, receipts };
-  const run = vm.runInNewContext(`(async () => { ${route} })`, { pathname: '/api/live/realtime/call', method: 'POST', req: {}, res, state, AbortController,
+  const run = vm.runInNewContext(`(async () => { ${policySource} ${route} })`, { pathname: '/api/live/realtime/call', method: 'POST', req: {}, res, state, AbortController,
+    activeChatPolicy: new AsyncLocalStorage(), chatApprovalPolicy, evaluatePolicy,
+    authenticatedMemoryOwner: () => ({ sessionId: 'owner' }),
     assertUsageBudgetRouteSupported() {},
     compileCommunicationPrompt: () => '',
     readBody: async () => ({ providerId: provider.id, model: 'model', agentId: 'agent', sdp: 'offer' }), cleanString: value => String(value || ''),
-    findAgent: () => ({ name: 'Synthetic agent', useGlobalCommunication: false }), agentSpecialtiesPrompt: () => '', evaluatePolicy: () => ({ decision: 'allow' }),
+    findAgent: () => ({ name: 'Synthetic agent', useGlobalCommunication: false }), agentSpecialtiesPrompt: () => '',
     credentialVault: { get: key }, createRealtimeCall: async (...args) => { calls.push(args); return handshake ? handshake(...args) : { answerSdp: 'answer' }; },
     addReceipt: receipt => receipts.unshift(receipt), addActivity() {}, saveState: async () => {},
     json: (_res, status, body) => { res.writableEnded = true; responses.push({ status, body }); }

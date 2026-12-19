@@ -1,5 +1,8 @@
 function harnessStateMessage(item) {
-  if (!item.installed) return item.connected ? 'Saved connection · tool not found' : 'Not found on this computer';
+  if (!item.installed) return item.managedUpdates ? 'Installs when you connect' : item.connected ? 'Saved connection · tool not found' : 'Not found on this computer';
+  if (item.id === 'opencode' && /^(?:opencode\s+)?v?1\./i.test(item.version || '')) {
+    return 'OpenCode 1 detected · use OpenCode 2 for current Console sign-in';
+  }
   if (item.id === 'opencode' && !item.authenticated) return item.connected ? 'Connected · local models need no sign-in' : 'Ready to connect · local models need no sign-in';
   if (item.id === 'opencode' && item.authenticated) return item.connected
     ? 'Connected · uses the sign-in saved in OpenCode'
@@ -9,7 +12,7 @@ function harnessStateMessage(item) {
 }
 
 const harnessOfficialGuides = Object.freeze({
-  opencode: 'https://opencode.ai/docs/cli/',
+  opencode: 'https://opencode.ai/terminal',
   'claude-code': 'https://docs.anthropic.com/en/docs/claude-code/getting-started',
   codex: 'https://learn.chatgpt.com/docs/codex/cli',
   grok: 'https://docs.x.ai/build/overview'
@@ -18,22 +21,27 @@ const harnessSimpleGuides = Object.freeze({ opencode: 'opencode', 'claude-code':
 
 function harnessConnectionDisabled(item) {
   if (!isHostBrowser()) return true;
+  if (item.id === 'opencode' && item.managedUpdates) return false;
   return !item.connected && (!item.installed || (item.id !== 'opencode' && !item.authenticated));
 }
 
 function renderHarnessOption(item) {
+  const issue = item.connected && item.installed && Array.isArray(state.data?.modelCatalog)
+    ? window.HexiGridConnections.tool(item, state.data.modelCatalog, modelAllowedByPreference) : null;
+  const status = issue && issue.kind !== 'ready' ? `${issue.label} · ${issue.detail}` : harnessStateMessage(item);
   const id = escapeHtml(item.id);
   const simpleGuide = harnessSimpleGuides[item.id];
   const officialGuide = harnessOfficialGuides[item.id];
   const action = item.connected ? 'Disconnect' : 'Connect';
-  const login = item.installed && ['claude-code', 'grok'].includes(item.id)
-    ? `<button class="secondary-button" type="button" data-harness-login="${id}" ${isHostBrowser() ? '' : 'disabled'}>${item.authenticated ? 'Sign in again' : 'Sign in'}</button>`
+  const openCodeLogin = item.id === 'opencode' && /^(?:opencode\s+)?v?2\./i.test(item.version || '');
+  const login = item.installed && (openCodeLogin || ['claude-code', 'grok'].includes(item.id))
+    ? `<button class="secondary-button" type="button" data-harness-login="${id}" ${isHostBrowser() ? '' : 'disabled'}>${openCodeLogin ? item.consoleAuthenticated ? 'Reconnect OpenCode account' : 'Sign in to OpenCode' : item.authenticated ? 'Sign in again' : 'Sign in'}</button>`
     : '';
   return `<article class="harness-option ${item.connected ? 'connected' : ''}" data-harness-id="${id}" tabindex="-1">
     <div class="connection-title">
       ${window.HexiGridProviderMarks.render(window.HexiGridProviderMarks.forHarness(item.id))}
       <div><strong>${escapeHtml(item.label)}</strong>
-        <small>${item.id === 'codex' ? 'Direct CLI · ' : ''}${escapeHtml(harnessStateMessage(item))}${item.version ? ` · ${escapeHtml(item.version)}` : ''}</small>
+        <small>${item.id === 'codex' ? 'Direct CLI · ' : ''}${escapeHtml(status)}${item.version ? ` · ${escapeHtml(item.version)}` : ''}</small>
         <div class="integration-help-links">
           ${simpleGuide ? `<button class="text-button" type="button" data-action="open-guide-topic" data-guide="${simpleGuide}">Simple steps</button>` : ''}
           ${officialGuide ? `<a class="external-link" href="${officialGuide}" target="_blank" rel="noopener noreferrer">${item.installed ? 'Official guide' : 'Install from official source'}</a>` : ''}
@@ -41,6 +49,7 @@ function renderHarnessOption(item) {
       </div>
     </div>
     <div class="harness-actions">
+      ${issue ? window.HexiGridConnections.recoveryButton(issue) : ''}
       ${login}
       <button type="button" class="${item.connected ? 'ghost-button' : 'primary-button'}" data-harness-${action.toLowerCase()}="${id}"
         aria-label="${action} ${escapeHtml(item.label)}" ${harnessConnectionDisabled(item) ? 'disabled' : ''}>${action}</button>
@@ -74,7 +83,8 @@ function scanHarnesses() {
     const result = await api('/api/harnesses', { reportConnectivity: false, signal: AbortSignal.timeout(30000) });
     if (!Array.isArray(result.harnesses)) throw new Error('Tool status is unavailable.');
     state.data.harnesses = result.harnesses;
-    renderHarnesses();
+    renderProviders();
+    renderAgents();
     if (feedback) feedback.textContent = 'Tool status updated.';
   })().catch(() => {
     if (feedback) feedback.textContent = 'Couldn’t scan tools. Showing the last known status.';
@@ -94,7 +104,7 @@ function watchHarnessLogin(harnessId, feedback, cancel) {
       if (stopped) return;
       if (progress.url && feedback) {
         const message = document.createElement('span');
-        message.textContent = progress.code ? `Confirm code ${progress.code} on the sign-in page.` : 'Complete sign-in on the provider page.';
+        message.textContent = progress.code ? `Device code: ${progress.code}. Approve only if the browser shows the same code.` : 'Complete sign-in on the provider page.';
         const link = document.createElement('a');
         link.href = progress.url;
         link.target = '_blank';
@@ -127,8 +137,7 @@ document.addEventListener('click',async(event)=>{
   button.disabled=true;const feedback=document.querySelector('#harnessFeedback');
   try {
     if(button.hasAttribute('data-harness-scan'))return await scanHarnesses();
-    if (button.dataset.harnessLogin) {
-      const harnessId = button.dataset.harnessLogin;
+    const finishLogin = async harnessId => {
       const abort = new AbortController();
       const cancel = document.createElement('button');
       cancel.type = 'button';
@@ -149,12 +158,18 @@ document.addEventListener('click',async(event)=>{
       finally { stopWatching(); }
       await api(`/api/harnesses/${harnessId}`, { method: 'POST', body: JSON.stringify({ connectionVersion: login.connectionVersion }) });
       await refresh();
-      if (feedback) { feedback.classList.remove('simple-callout'); feedback.textContent = 'Signed in and connected.'; }
-      return;
-    }
+      if (feedback) { feedback.classList.remove('simple-callout'); feedback.textContent = login.accountLabel ? `Connected as ${login.accountLabel}.` : 'Signed in and connected.'; }
+    };
+    if (button.dataset.harnessLogin) return await finishLogin(button.dataset.harnessLogin);
     const harnessId=button.dataset.harnessConnect||button.dataset.harnessDisconnect;
     const method=button.dataset.harnessConnect?'POST':'DELETE';
-    await api(`/api/harnesses/${harnessId}`,{method});await refresh();
+    if (method === 'POST' && harnessId === 'opencode' && feedback) feedback.textContent = 'Setting up OpenCode…';
+    const result = await api(`/api/harnesses/${harnessId}`,{method});
+    if (method === 'POST' && harnessId === 'opencode' && /^\s*(?:opencode\s+)?v?2\./i.test(result.harness?.version || '') &&
+        !result.harness?.consoleAuthenticated && !result.models?.some(model => model.harnessId === 'opencode')) {
+      return await finishLogin(harnessId);
+    }
+    await refresh();
     if(feedback)feedback.textContent=method==='POST'?'Connected. Its current models are now available.':'Disconnected.';
   }catch(error){if(feedback){feedback.classList.remove('simple-callout');feedback.textContent=error.message;}}finally{button.disabled=false;}
 });

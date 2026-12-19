@@ -10,7 +10,7 @@ The live Link skill and agent interface describe the installed version's actions
 
 | Owner's request | Correct path |
 | --- | --- |
-| Connect the agent already used in iLands, Muse or another app | Existing-agent Link invitation; retain its provider and identity. |
+| Connect the agent already used in iLands, Muse or another app | Keep its provider and identity. Use the existing signed Agent Link flow. Android can host it without a PC. |
 | Use installed Codex, Claude Code or OpenCode for replies inside HexiGrid | Open its page under Connections → Models & providers, choose its computer tool, and check ready status and returned models. |
 | Run a model through Ollama, LM Studio or another local server | Connections → Local models. Use the server's actual address and discovered models. |
 | Run a browser model | Connections → Local models → On-device models. Check WebGPU and whether the model can load. |
@@ -55,15 +55,20 @@ default or confuse a website subscription with API credit.
 
 ## Permissions
 
-For an agent in Chat, use the work mode assigned to that agent in that chat.
-The room message supplies the current mode and how to request a change. A mode
-change that adds capabilities takes effect after the owner selects it in Chat.
-Outside Chat, actions use the workspace mode.
+Use the mode and approval setting supplied with each chat turn. A chat override
+applies to that conversation. Plan allows reading and planning only. For edits
+in a Plan chat, ask the owner to switch that chat to Build.
 
-Work mode, approval profile, agent grants, connector, plugin and device scopes
-are checked together. **Full access** skips prompts inside existing scopes;
-it does not widen them. Plan is read/plan only. Tasks may require an action mode
-such as Build even when connection setup is allowed in Connect mode.
+For independent Link actions and tasks, read the signed orientation policy.
+The agent’s profile inherits the workspace default unless the owner sets an
+agent override. The delivery room does not determine the task’s permissions.
+Full access skips prompts within existing agent, connector, plugin and device
+grants. It cannot grant additional permissions.
+
+For a worker request use a stable clientJobId. If the job reports
+`waiting_approval`, the owner can review it once on the host within five minutes.
+Check that job ID for the outcome. Never submit the same job again as a new
+request while it is pending.
 
 Self-management changes the complete active-capability list, not an add/remove
 delta. Preserve unrelated grants and verify the result. Owner-granted scopes
@@ -86,10 +91,10 @@ Continuous runtime and message-driven delivery are both valid; use one path per
 utterance. The responder must be the paired agent, not a substitute model.
 
 Muse can use the Chrome Call Chat adapter pinned to the owner's chosen chat
-and browser profile. Native iLands automatic wake-up needs a configured adapter;
-the experimental Windows Android path is not installed by pairing. A message
-queue or status daemon does not wake every platform. Report that boundary rather
-than telling the owner to re-pair.
+and browser profile. For iLander chat wake, use the approved email sender.
+Calls need their own responder. Never automate another Android app or send
+a native DM for delivery. Report a missing responder without asking the owner
+to pair again.
 
 For each present-tense camera request, capture a new frame, inspect that exact
 image and delete temporary files in finally. Do not use an old frame as a live

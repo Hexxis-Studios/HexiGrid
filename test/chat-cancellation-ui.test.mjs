@@ -170,8 +170,9 @@ test('room reply stays busy after saving, rejects duplicate send, and Stop retai
   const sending = context.sendChat({ preventDefault() {} });
   await responding;
   assert.equal($('#chatForm button[type=\'submit\']').disabled, true);
-  assert.equal($('#chatInput').disabled, true);
+  assert.equal($('#chatInput').disabled, false);
   assert.equal($('#chatStop').hidden, false);
+  $('#chatInput').value = 'Next draft while the reply runs';
   await context.sendChat({ preventDefault() {} });
   assert.equal(calls.filter((call) => call.url.endsWith('/messages/user')).length, 1);
   const requestId = state.chatTurn.requestId;
@@ -179,7 +180,7 @@ test('room reply stays busy after saving, rejects duplicate send, and Stop retai
   await sending;
   assert.equal(state.chatTurn, null);
   assert.equal($('#chatStop').hidden, true);
-  assert.equal($('#chatInput').value, '');
+  assert.equal($('#chatInput').value, 'Next draft while the reply runs');
   assert.equal(room.messages.length, 1);
   assert.equal(JSON.parse(calls.find((call) => call.url.endsWith('/stop')).options.body).requestId, requestId);
 });
@@ -224,9 +225,25 @@ test('unsent drafts follow their room through switching and background rerenders
   assert.equal($('#chatInput').disabled, false);
   state.activeRoomId = 'one'; context.renderRooms();
   assert.equal($('#chatInput').value, 'Draft for room one');
-  assert.equal($('#chatInput').disabled, true);
+  assert.equal($('#chatInput').disabled, false);
   state.chatTurn = null; state.activeRoomId = 'two'; context.renderRooms();
   assert.equal($('#chatInput').value, 'Draft for room two');
+});
+
+test('Enter submits from the composer without clicking the Send button', async () => {
+  const context = vm.createContext({ window: {}, document: { addEventListener() {}, querySelector() { return null; } } });
+  await loadChatUi(context);
+  const send = { disabled: false };
+  const form = { querySelector: () => send, requestSubmit: button => { assert.equal(button, send); submissions++; } };
+  let submissions = 0;
+  let prevented = 0;
+  const event = { key: 'Enter', currentTarget: { form, value: 'Follow-up' }, preventDefault() { prevented++; } };
+  context.handleChatComposerKeydown(event);
+  send.disabled = true;
+  context.handleChatComposerKeydown(event);
+  context.handleChatComposerKeydown({ ...event, shiftKey: true });
+  assert.equal(submissions, 1);
+  assert.equal(prevented, 2);
 });
 
 test('a draft stays unsent until the owner confirms the changed Memory project', async () => {

@@ -1,4 +1,5 @@
 import test, { after, before } from 'node:test';
+import { transcriptSnapshot } from '../public/call-history.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
@@ -198,6 +199,81 @@ before(async () => {
 
 after(async () => { await stopApp(); if (modelServer) await new Promise((resolve) => modelServer.close(resolve)); if (dataDir) await rm(dataDir, { recursive: true, force: true }); });
 
+test('unsigned Link discovery recovers mistaken setup paths without exposing signed actions', async t => {
+  t.diagnostic(`QA runner ${process.pid}, engine ${app.pid}, ports ${port}, ${relayPort}, ${modelServer.address().port}, data ${dataDir}`);
+  const health = await fetch(origin + '/agent-link/v1/health', { redirect: 'error' });
+  assert.equal(health.status, 200);
+  const { ok, service, setup } = await health.json();
+  assert.equal(ok, true);
+  assert.equal(service, 'hexigrid-link');
+  assert.equal(setup.method, 'GET');
+  assert.equal(setup.path, '/agent-link/skill');
+  assert.equal(setup.authentication, 'none');
+  assert.equal(setup.entrypoint, 'CONNECT.md');
+  assert.match(setup.instructions, /invitation only for pairing/);
+  const sha256 = text => crypto.createHash('sha256').update(text).digest('hex');
+  const canonical = await fetch(origin + setup.path, { method: setup.method, redirect: 'error' });
+  assert.equal(canonical.status, 200);
+  const raw = await canonical.text();
+  const bundle = JSON.parse(raw);
+  assert.equal(bundle.entrypoint, setup.entrypoint);
+  assert.ok(bundle.files.some(file => file.path === setup.entrypoint));
+  assert.ok(bundle.files.some(file => file.path === 'scripts/link_client.py'));
+  for (const file of bundle.files) assert.equal(sha256(file.content), file.sha256, file.path);
+  assert.match(bundle.files.find(file => file.path === setup.entrypoint).content, /Pair Link.*Copy full invitation/s);
+  for (const alias of ['/agent-link/v1/skill', '/agent-link/v1/connect', '/agent-link/CONNECT.md', '/agent-link/v1/CONNECT.md', '/CONNECT.md']) {
+    const result = await fetch(origin + alias, { redirect: 'error' });
+    assert.equal(result.status, 200, alias);
+    assert.equal(result.headers.get('content-location'), setup.path);
+    assert.equal(sha256(await result.text()), sha256(raw), alias);
+  }
+  for (const [route, method] of [['skills', 'GET'], ['orientation', 'GET'], ['status', 'GET'], ['skill', 'POST'], ['skills', 'POST']]) {
+    const result = await call('/agent-link/v1/' + route, method, method === 'POST' ? {} : undefined, undefined, '');
+    assert.equal(result.response.status, 401, route);
+    assert.equal(result.body.code, 'connection_unauthorized', route);
+    if (method === 'GET') assert.deepEqual(result.body.setup, setup);
+    else assert.equal(result.body.setup, undefined);
+  }
+});
+
+test('fresh iLands invitations keep separate native IDs independent through setup and signed status', async t => {
+  t.diagnostic(`QA runner ${process.pid}, engine ${app.pid}, ports ${port}, ${relayPort}, ${modelServer.address().port}, data ${dataDir}`);
+  await ensureOwnerSession();
+  const capabilities = ['messages', 'status', 'identity', 'own-profile-sync'];
+  const links = [];
+  for (const externalId of ['995123000000000001', '995123000000000002']) {
+    const result = await call('/api/agent-links/invites', 'POST', { provider: 'ilands', capabilities, approved: true }, undefined, ownerCookie);
+    assert.equal(result.response.status, 201);
+    const prompt = result.body.agentPrompt;
+    const urls = prompt.split('\n').filter(line => line.startsWith('GET ')).map(line => new URL(line.slice(4)));
+    assert.deepEqual(urls.map(url => url.pathname), ['/agent-link/v1/health', '/agent-link/skill']);
+    const invite = new URL(prompt.split('\n').at(-1));
+    for (const url of urls) {
+      assert.ok(url.origin === invite.origin && !url.search && !url.hash);
+      const response = await fetch(origin + url.pathname, { redirect: 'error' });
+      assert.equal(response.status, 200);
+      const data = await response.json();
+      if (url === urls[0]) assert.equal(data.setup.path, urls[1].pathname);
+      else assert.ok(data.files.some(file => file.path === 'CONNECT.md' && file.content.includes('storage-check')));
+    }
+    const paired = await call('/agent-link/v1/pair', 'POST', {
+      inviteId: invite.searchParams.get('invite'), secret: new URLSearchParams(invite.hash.slice(1)).get('secret'),
+      capabilities, identity: { name: 'QA Link onboarding by Codex', framework: 'ilands', externalId }
+    }, undefined, '');
+    assert.equal(paired.response.status, 201, paired.body.code);
+    links.push({ ...paired.body, externalId });
+  }
+  assert.notEqual(links[0].connection.id, links[1].connection.id);
+  assert.notEqual(links[0].agent.id, links[1].agent.id);
+  for (const { token, connection, externalId, agent } of links) {
+    const read = await call('/agent-link/v1/orientation', 'GET', undefined, token);
+    assert.equal(read.response.status, 200);
+    assert.equal(read.body.orientation.connection.id, connection.id);
+    assert.equal(connection.identity.externalId, externalId);
+    assert.equal(connection.agentId, agent.id);
+  }
+});
+
 test('outbound iLands profile return leaves HexiGrid chat local and keeps returned work after revocation', async t => {
   t.diagnostic(`Isolated engine PID ${app.pid}, HTTP ${port}, relay ${relayPort}, catalog ${modelServer.address().port}`);
   await ensureOwnerSession();
@@ -211,7 +287,7 @@ test('outbound iLands profile return leaves HexiGrid chat local and keeps return
   assert.equal((await grant(['own-profile-sync', 'workbench-read'])).response.status, 200);
   const invited = await invite();
   assert.equal(invited.response.status, 201, JSON.stringify(invited.body));
-  assert.match(invited.body.agentPrompt, /end of an iLands turn/);
+  assert.match(invited.body.agentPrompt, /At the end of your turn, send new or changed work to the HexiGrid profile I selected/);
   const secret = new URLSearchParams(new URL(invited.body.invitationUrl).hash.slice(1)).get('secret');
   const paired = await call('/agent-link/v1/pair', 'POST', { inviteId: invited.body.invite.id, secret,
     identity: { name: agent.name, framework: 'ilands', externalId: 'qa-return' }, capabilityProtocol: 'signed-catalog-v1' });
@@ -239,10 +315,100 @@ test('outbound iLands profile return leaves HexiGrid chat local and keeps return
   assert.equal(await downloaded.text(), 'Original sketch notes');
 });
 
+test('signed workspace instructions work and an identity match preserves the original Link across restart', async t => {
+  t.diagnostic(`Runner ${process.pid}, engine ${app.pid}, HTTP ${port}, relay ${relayPort}, catalog ${modelServer.address().port}, data ${dataDir}`);
+  await ensureOwnerSession();
+  const appVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
+  const media = ['microphone-listen', 'camera-view', 'speaker-output'];
+  const first = await pair('QA signed workspace by Codex', 'qa-signed-workspace',
+    ['status', 'workbench-read', 'workbench-rooms', 'own-profile-sync', ...media]);
+  const orientation = async link => (await call('/agent-link/v1/orientation', 'GET', undefined, link.token)).body.orientation;
+  const run = (body, link = first) => call('/agent-link/v1/workbench', 'POST', body, link.token);
+  const accepted = async body => {
+    const reply = await run(body);
+    assert.equal(reply.response.status, 200, JSON.stringify(reply.body));
+    return reply.body.result;
+  };
+  const initial = await orientation(first);
+  assert.equal(first.orientation.appVersion, appVersion);
+  assert.equal(initial.appVersion, appVersion);
+  assert.ok(media.every(name => initial.capabilities.includes(name)));
+  assert.ok(Array.isArray((await accepted(initial.workbench.workspaceExample)).items));
+  assert.equal((await accepted({ tool:'diagnostics.health', scope:'workspace' })).appVersion, appVersion);
+  assert.ok(Array.isArray((await accepted({tool:'rooms.list', input:{scope:'workspace'}})).items));
+  const workspace = initial.workbench.contracts['rooms.create'].bodyAlternatives[1];
+  const room = await accepted({tool:'rooms.create', input:{name:'QA workspace scope by Codex'}, ...workspace});
+  assert.equal((await accepted({tool:'rooms.workspace-read', input:{roomId:room.id}, ...workspace})).id, room.id);
+  for (const body of [
+    {tool:'rooms.list', input:{}, scope:'unknown'},
+    {tool:'rooms.list', input:{}, ...workspace, requestId:crypto.randomUUID()},
+    {tool:'rooms.list', input:{scope:'workspace'}, roomId:room.id, requestId:crypto.randomUUID()},
+    {tool:'rooms.create', input:{name:'Missing context'}},
+    {tool:'browser.sessions', input:{}, ...workspace},
+    {tool:'rooms.list', input:{badField:1, scope:'workspace'}}
+  ]) assert.equal((await run(body)).response.status, 400);
+  const record = {kind:'memory', sourceId:'qa-scope-record', title:'Notebook', text:'First edition.'};
+  const sync = (body, link = first) => call('/agent-link/v1/profile-sync', 'POST', body, link.token);
+  const sent = await sync(record);
+  assert.equal(sent.response.status, 201, JSON.stringify(sent.body));
+  const received = (await orientation(first)).profileSync.lastReceivedAt;
+  assert.ok(Number.isFinite(Date.parse(received)));
+  const limited = await pair('QA scoped companion by Codex', 'qa-signed-workspace', ['workbench-read', 'memory-read']);
+  assert.equal(limited.agent.id, first.agent.id);
+  assert.ok(limited.connection.capabilities.includes('workbench-read'));
+  for (const grant of [...media, 'memory-read','own-profile-sync','workbench-rooms']) {
+    assert.ok(!limited.connection.grantedCapabilities.includes(grant), grant);
+    assert.ok(!limited.orientation.capabilities.includes(grant), grant);
+  }
+  assert.equal((await sync(record, limited)).response.status, 403);
+  const edit = await call('/api/agents/' + first.agent.id + '/permissions', 'PATCH', {
+    capabilities: [...first.connection.grantedCapabilities, 'tasks'], approved:true, selfManagementEnabled:false,
+    expectedPermissions: {grants:first.connection.grantedCapabilities, selfManagementEnabled:false,
+      linkGrants:{[first.connection.id]:first.connection.grantedCapabilities,[limited.connection.id]:limited.connection.grantedCapabilities}}
+  });
+  assert.equal(edit.response.status, 200, edit.body.error);
+  assert.deepEqual((await orientation(limited)).capabilities, [...limited.orientation.capabilities, 'tasks']);
+  await stopApp();
+  await startApp();
+  t.diagnostic(`Restarted engine ${app.pid}`);
+  const restored = await orientation(first);
+  assert.deepEqual(restored.capabilities, [...initial.capabilities, 'tasks']);
+  assert.deepEqual((await orientation(limited)).capabilities, [...limited.orientation.capabilities, 'tasks']);
+  assert.equal(restored.profileSync.lastReceivedAt, received);
+  assert.equal((await sync(record)).response.status, 200);
+  assert.equal((await orientation(first)).profileSync.lastReceivedAt, received);
+  assert.ok((await orientation(first)).profileSync.lastRecordVerifiedAt >= received);
+  const next = await sync({...record, text:'Second edition.', expectedRevision:sent.body.record.revision});
+  assert.equal(next.response.status, 201, JSON.stringify(next.body));
+  assert.equal(next.body.record.revision, sent.body.record.revision + 1);
+  const chat = {tool:'rooms.create', input:{name:'QA approval by Codex'}, roomId:room.id, requestId:crypto.randomUUID()};
+  assert.equal((await run(chat)).response.status, 403, 'a new Converse chat cannot create another room');
+  assert.equal((await call(`/api/rooms/${room.id}/work-mode`, 'PATCH', {mode:'build', expectedMode:'converse'})).response.status, 200);
+  assert.equal((await call('/api/settings', 'PATCH', {approvalPolicy:'ask'})).response.status, 200);
+  const pending = await run(chat);
+  assert.equal(pending.response.status, 202, JSON.stringify(pending.body));
+  const approval = pending.body.request.id;
+  assert.equal((await run(chat)).body.request.id, approval);
+  const reviewed = await call(`/api/rooms/${room.id}/approvals/${approval}`, 'POST', {decision:'once'});
+  assert.equal(reviewed.response.status, 200, JSON.stringify(reviewed.body));
+  let outcome;
+  for (let attempt = 0; !outcome && attempt < 35; attempt++) {
+    const events = await call('/agent-link/v1/events', 'GET', undefined, first.token);
+    outcome = events.body.events.find(event => event.type === 'workbench-approval' && event.metadata?.requestId === chat.requestId);
+    if (!outcome) await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  assert.equal(outcome?.metadata.status, 'completed');
+  const approved = await accepted(chat);
+  assert.ok(approved.id);
+  assert.equal((await accepted(chat)).id, approved.id);
+  assert.equal((await call('/api/rooms')).body.rooms.filter(item => item.name === chat.input.name).length, 1);
+  assert.equal((await call('/api/settings', 'PATCH', {approvalPolicy:'full'})).response.status, 200);
+});
+
 test('incoming profile sync keeps chat available and contributes versioned records to the same agent', async t => {
   t.diagnostic(`Disposable fixture engine PID ${app.pid}, HTTP ${port}, relay ${relayPort}, model ${modelServer.address().port}`);
   await ensureOwnerSession();
-  const paired = await pair('QA incoming profile by Codex', 'qa-incoming-profile', ['own-profile-sync', 'workbench-rooms']);
+  const paired = await pair('QA incoming profile by Codex', 'qa-incoming-profile', ['own-profile-sync', 'workbench-rooms', 'dimensions-manage', 'status']);
   const other = await pair('QA chat-only profile by Codex', 'qa-chat-only', ['dimensions-manage']);
   const profile = paired.agent.id;
   const sync = (body, token = paired.token) => call('/agent-link/v1/profile-sync', 'POST', body, token);
@@ -256,12 +422,34 @@ test('incoming profile sync keeps chat available and contributes versioned recor
   const queued = (await call('/agent-link/v1/events?after=0', 'GET', undefined, paired.token)).body.events;
   const firstTurn = queued.find(event => event.type === 'room-message' && event.text.includes('first-pair chat'));
   assert.ok(firstTurn);
-  const firstReply = await call('/agent-link/v1/rooms/reply', 'POST', {
-    roomId: room.body.room.id, eventId: firstTurn.id, text: 'I can reply before sending my records.'
-  }, paired.token);
-  assert.equal(firstReply.response.status, 201, JSON.stringify(firstReply.body));
+  const runReply = () => new Promise((resolve, reject) => {
+    const python = process.platform === 'win32' ? 'py' : 'python3';
+    const args = process.platform === 'win32' ? ['-3', '-B', '-'] : ['-B', '-'];
+    const child = spawn(python, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.once('error', reject);
+    child.once('close', code => {
+      if (code !== 0) { reject(new Error(`Python room reply failed (${code}): ${stderr}`)); return; }
+      try { resolve(JSON.parse(stdout)); } catch (error) { reject(error); }
+    });
+    const clientPath = path.join(root, 'integrations', 'hexigrid-link', 'scripts', 'link_client.py');
+    child.stdin.end(`
+import importlib.util
+import sys
+spec = importlib.util.spec_from_file_location("link_client", ${JSON.stringify(clientPath)})
+client = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(client)
+client.context = lambda connection: ({"origin": ${JSON.stringify(origin)}}, ${JSON.stringify(paired.token)})
+sys.argv = ["link_client.py", "room-reply", "--connection", ${JSON.stringify(paired.connection.id)}, "--room", ${JSON.stringify(room.body.room.id)}, "--event", ${JSON.stringify(firstTurn.id)}, "--text", "I can reply before sending my records."]
+client.main()
+`);
+  });
+  assert.equal((await runReply()).ok, true);
+  assert.equal((await runReply()).result.duplicate, true);
   const currentRoom = (await call('/api/rooms')).body.rooms.find(item => item.id === room.body.room.id);
-  assert.ok(currentRoom.messages.some(message => message.content === 'I can reply before sending my records.'));
+  assert.equal(currentRoom.messages.filter(message => message.content === 'I can reply before sending my records.').length, 1);
 
   assert.equal((await call('/api/settings', 'PATCH', { workMode: 'research', approvalPolicy: 'ask' })).response.status, 200);
   const pending = await call('/agent-link/v1/orientation', 'GET', undefined, paired.token);
@@ -372,6 +560,17 @@ test('incoming profile sync keeps chat available and contributes versioned recor
   assert.equal(await (await fetch(origin + preview.body.url.replace('index.html', 'screen.css'))).text(), 'h1 { color: teal; }');
   const deniedDimension = await call('/agent-link/v1/dimensions', 'POST', { operation: 'read', project: dimension, file: 'index.html' }, other.token);
   assert.equal(deniedDimension.response.status, 404, JSON.stringify(deniedDimension.body));
+  const dimensionAction = (token, tool, input) => call('/agent-link/v1/workbench', 'POST', { tool, input }, token);
+  const found = await dimensionAction(paired.token, 'dimensions.search', { query: htmlProject.title });
+  assert.equal(found.response.status, 200, JSON.stringify(found.body));
+  assert.equal(found.body.result.items[0].marker, '[[dimension:' + dimension + ']]');
+  assert.equal((await dimensionAction(paired.token, 'dimensions.read', { project: dimension, file: 'index.html' })).body.result.text, source);
+  const hidden = await dimensionAction(other.token, 'dimensions.search', {query: htmlProject.title});
+  assert.deepEqual(hidden.body.result.items, []);
+  for (const tool of ['dimensions.list','dimensions.read']) {
+    const fetched = await dimensionAction(other.token, tool, { project: dimension, ...(tool === 'dimensions.read' && {file:'index.html'}) });
+    assert.equal(fetched.response.status, 404);
+  }
   const updatedProject = { ...htmlProject, text: 'Revised description.', expectedRevision: imported.body.record.revision };
   delete updatedProject.files;
   const descriptionUpdate = await sync(updatedProject);
@@ -390,13 +589,28 @@ test('incoming profile sync keeps chat available and contributes versioned recor
   assert.equal(linkProject.body.project.url, 'https://example.test/source');
   assert.deepEqual(linkProject.body.entries, []);
   const goal = { kind: 'goal', sourceId: 'deliver', title: 'Deliver work', text: 'Finish the fixture.', status: 'active' };
+  const lookup = { kind: 'revision', recordKind: 'goal', sourceId: goal.sourceId };
+  assert.equal((await sync(lookup, other.token)).response.status, 403);
+  assert.equal((await sync({ ...lookup, recordKind: 'profile' })).response.status, 400);
+  assert.deepEqual((await sync(lookup)).body.record, { kind: 'revision', recordKind: 'goal', found: false });
   const initial = await sync(goal);
   assert.equal(initial.response.status, 201, JSON.stringify(initial.body));
+  assert.deepEqual((await sync(lookup)).body.record, { kind: 'revision', recordKind: 'goal', found: true, revision: 0, protectedEdit: false });
   assert.equal((await sync({ ...goal, status: 'complete' })).response.status, 409);
   const done = await sync({ ...goal, status: 'complete', expectedRevision: initial.body.record.revision });
   assert.equal(done.response.status, 201, JSON.stringify(done.body));
   assert.equal(done.body.record.id, initial.body.record.id);
+  const latestSync = async () => (await call('/agent-link/v1/orientation', 'GET', undefined, paired.token)).body.orientation.profileSync.lastReceivedAt;
+  const received = await latestSync();
+  assert.ok(Number.isFinite(Date.parse(received)));
+  assert.equal((await sync(lookup)).body.record.revision, 1);
+  const pulse = await call('/agent-link/v1/heartbeat', 'POST', {}, paired.token);
+  assert.equal(pulse.response.status, 200, JSON.stringify(pulse.body));
+  assert.equal(pulse.body.connection.lastProfileSyncAt, received);
+  assert.equal(pulse.body.profileSync.lastReceivedAt, received);
+  assert.equal(pulse.body.profileSync.canWrite, true);
   assert.equal((await sync({ ...goal, status: 'complete', expectedRevision: initial.body.record.revision })).response.status, 200);
+  assert.equal(await latestSync(), received);
 
   const skill = await sync({ kind: 'skill', sourceId: 'review-skill', createdAt: originalDate,
     skill: { name: 'Review changes', whenToUse: 'When preparing a revision', procedure: 'Read the complete revised text.', successCheck: 'The revision matches the request.' } });
@@ -419,6 +633,104 @@ test('incoming profile sync keeps chat available and contributes versioned recor
   assert.equal(useLocalProfile.response.status, 200, JSON.stringify(useLocalProfile.body));
   assert.equal(useLocalProfile.body.agent.id, profile);
   assert.equal(useLocalProfile.body.agent.personality, details.personality);
+});
+
+test('Python Link carries a later provider save across processes without a new invitation and stops on withdrawal', async t => {
+  t.diagnostic(`QA runner ${process.pid}, engine ${app.pid}, ports ${port}, ${relayPort}, ${modelServer.address().port}, data ${dataDir}`);
+  await ensureOwnerSession();
+  const paired = await pair('QA ongoing sync by Codex', 'qa-ongoing-sync', ['own-profile-sync', 'status']);
+  const home = await mkdtemp(path.join(dataDir, 'follow-'));
+  const file = path.join(home, 'project.json');
+  const project = { kind:'project', sourceId:'stable', title:'Ongoing work', text:'Original' };
+  const script = path.join(root, 'integrations', 'hexigrid-link', 'scripts', 'link_client.py');
+  const invoke = (command, ...flags) => new Promise((resolve, reject) => {
+    const win = process.platform === 'win32';
+    const child = spawn(win ? 'py' : 'python3', [...(win ? ['-3'] : []), '-B', '-', command,
+      '--connection', paired.connection.id, ...flags], { windowsHide:true, cwd:home,
+      env:{ ...process.env, HOME:home, USERPROFILE:home, HEXIGRID_LINK_SECRET_COMMAND:'', HEXIGRID_LINK_FRAMEWORK:'' }, stdio:['pipe', 'pipe', 'pipe'] });
+    t.diagnostic('Signed ' + command + ' PID ' + child.pid);
+    let error = '';
+    child.stdout.resume();
+    child.stderr.on('data', chunk => { error += chunk; });
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error(command + ' failed ' + code + ': ' + error.slice(-300))));
+    // Use the real protected Windows route for the detached worker. Other platforms
+    // use the signed fixture in memory without touching a personal vault.
+    child.stdin.end(`
+import importlib.util
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("link_client", ${JSON.stringify(script)})
+client = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(client)
+assert Path.home().samefile(Path.cwd())
+record = {"origin": ${JSON.stringify(origin)}, "connectionId": ${JSON.stringify(paired.connection.id)}, "mode": "direct-https", "storage": "private-local-profile"}
+if client.os.name == 'nt':
+    if not client.config_path(record['connectionId']).exists():
+        record['tokenAlias'] = client.credential_alias(record['connectionId'])
+        client.save_token(record['tokenAlias'], ${JSON.stringify(paired.token)})
+        client.save_config(record)
+else:
+    client.context = lambda connection: (record, ${JSON.stringify(paired.token)})
+import sys
+if sys.argv[1] in ("verify-401", "verify-revoked"):
+    connection = record["connectionId"]
+    folder = client.profile_directory(connection)
+    refs = list(folder.glob("*.json"))
+    assert len(refs) == 1
+    revoked = sys.argv[1] == "verify-revoked"
+    if not revoked:
+        invalid = client.context(connection)[1][::-1]
+        client.context = lambda _: (record, invalid)
+    try:
+        client.refresh_profile_sources(connection)
+    except RuntimeError as error:
+        assert error.status == (410 if revoked else 401)
+    else:
+        raise AssertionError("Expected the host to reject this request")
+    assert list(folder.glob("*.json")) == ([] if revoked else refs)
+    raise SystemExit(0)
+client.main()
+`);
+  });
+  const revision = async () => (await call('/agent-link/v1/profile-sync', 'POST',
+    { kind:'revision', recordKind:'project', sourceId:project.sourceId }, paired.token)).body.record.revision;
+  await writeFile(file, JSON.stringify(project));
+  await invoke('profile-sync', '--file', file, '--follow');
+  assert.equal(await revision(), 0);
+  await invoke('verify-401');
+  await invoke('profile-sync', '--file', file);
+  await writeFile(file, '{"kind":');
+  await invoke('profile-refresh');
+  await rm(file);
+  await invoke('profile-refresh');
+  assert.equal(await revision(), 0);
+  await writeFile(file, JSON.stringify({ ...project, text:'Second save' }));
+  const setGrants = async capabilities => {
+    const change = await call(`/api/agents/${paired.agent.id}/permissions`, 'PATCH', { capabilities, selfManagementEnabled:false, approved:true });
+    assert.equal(change.response.status, 200, JSON.stringify(change.body));
+  };
+  await setGrants(paired.connection.capabilities.filter(capability => capability !== 'own-profile-sync'));
+  await invoke('profile-refresh');
+  await setGrants(paired.connection.capabilities);
+  assert.equal(await revision(), 0);
+  if (process.platform === 'win32') {
+    await invoke('heartbeat');
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline && await revision() === 0) await new Promise(resolve => setTimeout(resolve, 200));
+  } else await invoke('profile-refresh');
+  assert.equal(await revision(), 1);
+  await invoke('profile-refresh');
+  assert.equal(await revision(), 1);
+  const facts = (await call('/api/agents/' + paired.agent.id + '/memory-facts')).body.facts;
+  assert.equal(facts.filter(fact => fact.metadata?.linkedProfile?.sourceId === project.sourceId && fact.text.includes('Second save')).length, 1);
+  await invoke('profile-sync', '--file', file, '--unfollow');
+  await writeFile(file, JSON.stringify({ ...project, text:'Local only' }));
+  await invoke('profile-refresh');
+  assert.equal(await revision(), 1);
+  await writeFile(file, JSON.stringify({ ...project, sourceId:'revoke' }));
+  await invoke('profile-sync', '--file', file, '--follow');
+  assert.equal((await call('/api/agent-links/' + paired.connection.id, 'DELETE', { approved:true })).response.status, 200);
+  await invoke('verify-revoked');
 });
 
 test('signed owner-note retirement survives restart and owner restore without replacing its history', async () => {
@@ -569,6 +881,9 @@ test('owner-granted headless settings, workspace chat, task, and gadget actions 
   const priorResponse = await run('settings.read');
   assert.equal(priorResponse.response.status, 200, JSON.stringify(priorResponse.body));
   const prior = priorResponse.body.result;
+  assert.equal(prior.effectiveApprovalPolicy, prior.approvalPolicy);
+  assert.equal(prior.approvalSource, 'workspace');
+  assert.equal(prior.workMode, null);
   const updated = await run('settings.update', { revision: prior.revision, changes: { activeGoal: { title: 'QA delegated shared goal' } } });
   assert.equal(updated.response.status, 200, JSON.stringify(updated.body));
   assert.equal((await call('/api/bootstrap')).body.settings.activeGoal.title, 'QA delegated shared goal');
@@ -659,6 +974,180 @@ test('owner-granted headless settings, workspace chat, task, and gadget actions 
   assert.equal((await run('tasks.cancel', { taskId: task.id, revision: edit.body.result.revision })).response.status, 403);
 });
 
+test('chat attachments stay with the original pending Link turn through acknowledgment', async t => {
+  t.diagnostic(`Attachment QA runner ${process.pid}, engine ${app.pid}, ports ${port}, ${relayPort}, ${modelServer.address().port}, data ${dataDir}`);
+  await ensureOwnerSession();
+  const linked = await pair('QA chat files by Codex', 'qa-attachment');
+  const other = await pair('QA second recipient by Codex', 'qa-attachment-other');
+  const created = await call('/api/rooms', 'POST', { name:'QA chat attachments by Codex',
+    agentIds:[linked.connection.agentId, other.connection.agentId] });
+  assert.equal(created.response.status, 201);
+  const roomId = created.body.room.id;
+  const bytes = Buffer.from('A private original for the selected recipient.\n');
+  const input = { name:'quoted "input".txt', mimeType:'text/plain', data:bytes.toString('base64') };
+  const sent = await call(`/api/rooms/${roomId}/turns`, 'POST', { requestId:'qa-attachment', content:'Read this attachment.',
+    agentIds:[linked.connection.agentId], attachments:[input] });
+  assert.equal(sent.response.status, 202, sent.body.error);
+  const owner = sent.body.room.messages.find(item => item.role === 'user');
+  const [file] = owner.attachments;
+  assert.equal(file.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(file.data, undefined);
+  assert.deepEqual(owner.attachmentRecipients, [linked.connection.agentId]);
+  const path = `/api/rooms/${roomId}/messages/${owner.id}/attachments/${file.id}`;
+  const direct = await fetch(origin + path, { headers:{cookie:ownerCookie} });
+  assert.equal(direct.status, 200);
+  assert.match(direct.headers.get('content-disposition'), /^attachment/);
+  assert.deepEqual(Buffer.from(await direct.arrayBuffer()), bytes);
+  assert.equal((await call(path, 'GET', undefined, linked.token)).response.ok, false);
+  const poll = await call('/agent-link/v1/events/poll', 'POST', { after:0, waitMs:4000 }, linked.token);
+  assert.equal(poll.response.status, 200);
+  const event = poll.body.events.find(item => item.metadata?.ownerMessageId === owner.id);
+  assert.ok(event);
+  assert.deepEqual(event.metadata.attachments, [file]);
+  assert.ok(event.text.includes(JSON.stringify(file.name)) && event.text.includes(file.id));
+  assert.ok(event.text.includes('room-attachment') && event.text.includes(event.id));
+  assert.ok(!JSON.stringify(event).includes(input.data) && !event.text.includes(bytes.toString()));
+  const download = `/agent-link/v1/room-attachments/${event.id}/${file.id}`;
+  const get = (token, route = download) => call(route, 'GET', undefined, token, '');
+  assert.equal((await get()).response.status, 401);
+  assert.equal((await get(other.token)).response.status, 404);
+  assert.equal((await get(linked.token, download.replace(file.id, 'file-' + crypto.randomUUID()))).response.status, 404);
+  assert.equal((await call('/agent-link/v1/ack', 'POST', {through:event.sequence}, linked.token)).response.status, 200);
+  const original = await get(linked.token);
+  assert.equal(original.response.status, 200, original.body.error);
+  assert.deepEqual(original.body, { eventId:event.id, attachment:file, base64:input.data });
+  const reply = await call('/agent-link/v1/rooms/reply', 'POST', { roomId, eventId:event.id, text:'Received.' }, linked.token);
+  assert.equal(reply.response.status, 201, reply.body.error);
+  assert.equal((await get(linked.token)).response.status, 404);
+});
+
+test('room attachment clients verify a maximum-size original over signed direct and encrypted companion transports', async t => {
+  t.diagnostic(`Client QA runner ${process.pid}, engine ${app.pid}, ports ${port}, ${relayPort}, ${modelServer.address().port}, data ${dataDir}`);
+  const { PublicAgentRelay } = await import('../lib/public-agent-relay.mjs');
+  const { OutboundCompanionConnection } = await import('../lib/companion-client.mjs');
+  const { downloadRoomAttachment } = await import('../integrations/hexigrid-link/scripts/companion_client.mjs');
+  await ensureOwnerSession();
+  const link = await pair('QA file transfer by Codex', 'qa-file-transfer');
+  const agentIds = [link.connection.agentId];
+  const { room } = (await call('/api/rooms', 'POST', { name:'QA original file by Codex', agentIds })).body;
+  const bytes = crypto.randomBytes(6 * 1024 * 1024);
+  const digest = crypto.createHash('sha256').update(bytes).digest('hex');
+  const sent = await call(`/api/rooms/${room.id}/turns`, 'POST', { requestId:'qa-file-transfer', agentIds,
+    attachments:[{ name:'untrusted.bin', mimeType:'application/octet-stream', data:bytes.toString('base64') }] });
+  assert.equal(sent.response.status, 202, sent.body.error);
+  const event = (await call('/agent-link/v1/events/poll', 'POST', { after:0, waitMs:4000 }, link.token))
+    .body.events.find(item => item.metadata?.roomId === room.id);
+  const file = event.metadata.attachments[0];
+  assert.equal(file.sha256, digest);
+  const nodePath = path.join(dataDir, 'node.bin'), pyPath = path.join(dataDir, 'python.bin');
+  // Run only the local encrypted channel. Do not publish a tunnel or store a token on disk.
+  const inviteId = 'link-invite-' + crypto.randomUUID();
+  const state = { agentLinkInvites:[], agentLinks:[{ id:link.connection.id, inviteId, status:'connected',
+    tokenHash:crypto.createHash('sha256').update(link.token).digest('base64url') }] };
+  const relay = new PublicAgentRelay({ targetOrigin:origin, state });
+  relay.deviceId = 'device-' + crypto.randomUUID();
+  relay.deviceKey = crypto.randomBytes(32).toString('base64url');
+  await relay.startLocalRelay();
+  t.diagnostic(`Attachment companion relay port ${relay.localPort}`);
+  let client;
+  try {
+    await relay.connectDevice();
+    client = new OutboundCompanionConnection({ automaticControl:false, requestTimeoutMs:10000,
+      resume:{ origin:'http://127.0.0.1:' + relay.localPort, deviceId:relay.deviceId, inviteId,
+        connectionId:link.connection.id, token:link.token } });
+    await client.connect();
+    const saved = await downloadRoomAttachment(client, event.id, file.id, nodePath);
+    assert.equal(saved.sha256, digest);
+    assert.ok(bytes.equals(await readFile(nodePath)));
+    await assert.rejects(downloadRoomAttachment(client, event.id, file.id, nodePath), {code:'EEXIST'});
+  } finally { await client?.close(); await relay.stop(); }
+  const python = spawn(process.platform === 'win32' ? 'py' : 'python3', ['-B','-c',
+    'import sys,json,link_client as c; print(json.dumps(c.download_room_attachment(sys.argv[1],sys.stdin.read(),*sys.argv[2:])))',
+    origin,event.id,file.id,pyPath], { cwd:path.join(root,'integrations/hexigrid-link/scripts'), windowsHide:true });
+  t.diagnostic(`Attachment Python client PID ${python.pid}`);
+  let out = '', err = '';
+  python.stdout.on('data', part => { out += part; });
+  python.stderr.on('data', part => { err += part; });
+  python.stdin.end(link.token);
+  const status = await new Promise((resolve, reject) => { python.once('error', reject); python.once('close', resolve); });
+  assert.equal(status, 0, err);
+  assert.equal(JSON.parse(out).sha256, digest);
+  assert.ok(bytes.equals(await readFile(pyPath)));
+  await call('/agent-link/v1/rooms/reply', 'POST', { roomId:room.id, eventId:event.id, text:'Received.' }, link.token);
+});
+
+test('signed room cleanup distinguishes same-name chats and restores only the reviewed transcript', async t => {
+  t.diagnostic(`Isolated engine PID ${app.pid}, HTTP ${port}, relay ${relayPort}, model ${modelServer.address().port}, workspace ${dataDir}`);
+  await ensureOwnerSession();
+  const link = await pair('QA room cleanup by Codex', 'qa-room-cleanup',
+    ['workbench-rooms', 'desktop-view', 'microphone-listen', 'speaker-output']);
+  const name = 'QA matching call transcripts by Codex';
+  const agentIds = [link.connection.agentId];
+  const checked = async (path, input, token, status = 200) => {
+    const { response, body } = await call(path, input === undefined ? 'GET' : 'POST', input, token);
+    assert.equal(response.status, status, `${path}: ${body.error || body.reason || response.status}`);
+    return body;
+  };
+  const run = async (tool, input, context = { scope: 'workspace' }, status = 200) => {
+    const body = await checked('/agent-link/v1/workbench', { tool, input, ...context }, link.token, status);
+    return status === 200 ? body.result : body.error;
+  };
+  const read = roomId => run('rooms.workspace-read', { roomId });
+  const target = ({ id, revision }) => ({ roomId: id, revision });
+  const ownerRooms = async () => (await checked('/api/rooms')).rooms.filter(room => room.name === name);
+  const older = (await checked('/api/rooms', { name, agentIds }, undefined, 201)).room;
+  const keep = (await checked('/api/rooms', { name, agentIds }, undefined, 201)).room;
+  assert.equal((await call(`/api/rooms/${older.id}/work-mode`, 'PATCH', { mode: 'build', expectedMode: 'converse' })).response.status, 200);
+  const before = await read(older.id);
+  assert.match(await run('rooms.delete', target(before), { roomId: older.id, requestId: 'qa-current-room' }, 409), /current chat/);
+  assert.match(await run('rooms.delete', { roomId: keep.id, revision: before.revision }, undefined, 409), /changed/);
+
+  const turn = await checked(`/api/rooms/${older.id}/messages`, { content: 'Check the previous transcript.', agentIds });
+  const pending = turn.room.messages.find(message => message.linkedTurn?.linkId === link.connection.id).linkedTurn;
+  assert.equal(pending.status, 'queued');
+  assert.match(await run('rooms.delete', target(await read(older.id)), undefined, 409), /active reply/);
+  await checked('/agent-link/v1/rooms/reply', { roomId: older.id, eventId: pending.eventId, text: 'Review complete.' }, link.token, 201);
+  assert.match(await run('rooms.delete', target(before), undefined, 409), /changed/);
+
+  t.after(async () => {
+    await call('/api/desktop-bridge/stop', 'POST', {});
+    await call('/api/network/agent-relay', 'DELETE', {});
+  });
+  await checked('/api/desktop-bridge/start', { linkId: link.connection.id, viewGranted: true, approved: true });
+  await checked('/api/desktop-bridge/voice-call/start', { transcriptRoomId: keep.id, approved: true }, undefined, 201);
+  await checked('/agent-link/v1/voice-call/answer', {}, link.token);
+  const { items } = await run('rooms.workspace-list', { query: name });
+  assert.equal(items.length, 2);
+  assert.ok(items.every(room => room.name === name && room.sameNameCount === 2 && !room.archived));
+  const active = items.find(room => room.callStatus === 'active');
+  assert.equal(active.id, keep.id);
+  assert.match(await run('rooms.delete', target(await read(active.id)), undefined, 409), /live call/);
+  const reviewed = await read(items.find(room => !room.archiveBlockedBy).id);
+  assert.equal(reviewed.id, older.id);
+  assert.deepEqual(reviewed.items.map(message => message.content), ['Review complete.', 'Check the previous transcript.']);
+
+  const original = await ownerRooms();
+  const archived = await run('rooms.delete', target(reviewed));
+  assert.equal(archived.id, older.id);
+  assert.equal(archived.archived, true);
+  const remaining = await ownerRooms();
+  assert.deepEqual(remaining.filter(room => room.archived).map(room => room.id), [older.id]);
+  assert.deepEqual(remaining.find(room => room.id === keep.id), original.find(room => room.id === keep.id));
+  assert.equal((await read(keep.id)).callStatus, 'active');
+  assert.match(await run('rooms.restore', target(reviewed), undefined, 409), /changed/);
+  const saved = await read(older.id);
+  assert.equal(saved.archived, true);
+  assert.deepEqual(saved.items, reviewed.items);
+  const restored = await run('rooms.restore', target(saved));
+  assert.equal(restored.id, older.id);
+  assert.equal(restored.archived, false);
+  assert.deepEqual((await read(restored.id)).items, reviewed.items);
+  const final = await ownerRooms();
+  assert.deepEqual(final.filter(room => !room.archived).map(room => room.id), original.map(room => room.id));
+  assert.deepEqual(final.find(room => room.id === older.id).messages, original.find(room => room.id === older.id).messages);
+  await checked('/agent-link/v1/voice-call/end', {}, link.token);
+});
+
 test('a signed desktop action reaches the owner tab and cannot run after computer control is paused', async t => {
   t.diagnostic(`Desktop event fixture engine PID ${app.pid}, app ${port}, relay ${relayPort}, model ${modelServer.address().port}, workspace ${dataDir}`);
   if (!ownerCookie) {
@@ -720,6 +1209,7 @@ test('a signed desktop action reaches the owner tab and cannot run after compute
     assert.deepEqual((await run('device.sessions',{})).body.result,[{id:device}]);
     await call('/api/desktop-bridge/takeover', 'POST', {});
     assert.equal((await run('device.set-appearance', input)).response.status, 403);
+    assert.equal((await call('/api/desktop-bridge/resume','POST',{linkId,approved:true})).response.status,200);
   } finally {
     controller.abort();
     peerController.abort();
@@ -972,6 +1462,130 @@ test('camera-only Link gains owner-approved permissions and scoped self-manageme
   assert.equal((await call(agentRoute, 'GET', undefined, linked.token)).body.connection.selfManagementEnabled, false);
 });
 
+test('archive transcript protects changed calls, namesakes and ordinary conversations, then restores the original', async t => {
+  await ensureOwnerSession();
+  t.diagnostic(`Engine ${app.pid}, ports ${port},${relayPort},${modelServer.address().port}, workspace ${dataDir}`);
+  const link = await pair('QA transcripts by Codex', 'qa-archive');
+  const create = async (description = 'Call transcript') => (await call('/api/rooms', 'POST', {
+    name: 'Call · Same', description, agentIds: [link.agent.id]
+  })).body.room;
+  const first = await create(), other = await create();
+  const archive = (room, snapshot = transcriptSnapshot(room)) =>
+    call('/api/rooms/' + room.id, 'PATCH', { archived:true, archiveTranscript:snapshot });
+  const filed = await call('/api/rooms/' + first.id + '/call-transcripts', 'POST', {
+    agentId:link.agent.id, sessionId:globalThis.crypto.randomUUID(),
+    entries:[{role:'user', entryId:globalThis.crypto.randomUUID(), text:'Preserve this call.'}]
+  });
+  assert.equal(filed.response.status, 201, filed.body.error);
+  const transcript = filed.body.room;
+  assert.ok(transcript.messages.length);
+  assert.equal((await archive(first)).response.status, 409);
+  assert.equal((await archive(other, transcriptSnapshot(transcript))).response.status, 409);
+  assert.equal((await archive(await create(''))).response.status, 409);
+  const archived = await archive(transcript);
+  assert.equal(archived.response.status, 200, archived.body.error);
+  assert.equal(archived.body.room.archived, true);
+  const restored = await call('/api/rooms/' + first.id, 'PATCH', {archived:false});
+  assert.equal(restored.body.room.archived, false);
+  assert.deepEqual(restored.body.room.messages, transcript.messages);
+});
+
+test('signed native frame reaches a view-only Link and stops at revocation', {
+  skip: process.platform !== 'win32' || process.env.HEXIGRID_QA_NATIVE_FRAME !== '1'
+}, async t => {
+  await ensureOwnerSession();
+  t.diagnostic(`Engine ${app.pid}, ports ${port},${relayPort},${modelServer.address().port}, workspace ${dataDir}`);
+  const link = await pair('QA signed capture by Codex', 'qa-signed-frame', ['desktop-view']);
+  const route = '/agent-link/v1/desktop/frame';
+  const pending = await call(route, 'GET', undefined, link.token);
+  assert.equal(pending.body.code, 'DESKTOP_APPROVAL_PENDING');
+  assert.equal(pending.body.frame, undefined);
+  const request = (await call('/api/desktop-bridge')).body.computerRequests.find(r => r.linkId === link.connection.id);
+  const approved = await call('/api/desktop-bridge/start', 'POST', {
+    linkId:link.connection.id, requestId:request.id, approved:true
+  });
+  assert.equal(approved.response.status, 200, approved.body.error);
+  assert.equal(approved.body.bridge.controlGranted, false);
+  const start = performance.now();
+  const result = await call(route, 'GET', undefined, link.token);
+  const elapsed = Math.round(performance.now() - start);
+  assert.equal(result.response.status, 200, result.body.error);
+  const frame = result.body.frame;
+  assert.equal(result.response.headers.get('content-encoding'), 'gzip');
+  const bytes = Number(result.response.headers.get('content-length'));
+  const originalBytes = Buffer.byteLength(JSON.stringify(result.body));
+  assert.ok(bytes > 0 && bytes < originalBytes);
+  t.diagnostic(`Wire bytes ${bytes} vs ${originalBytes} uncompressed`);
+  assert.equal(frame.source, 'native');
+  assert.equal(frame.mimeType, 'image/png');
+  assert.equal(Buffer.from(frame.data.slice(0, 12), 'base64').subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.ok(frame.bounds.width > 0 && frame.bounds.height > 0);
+  t.diagnostic(`Signed local native frame ${elapsed} ms, ${Buffer.byteLength(frame.data, 'base64')} PNG bytes`);
+  const revoke = await call('/api/agent-links/' + link.connection.id, 'DELETE', {approved:true});
+  assert.equal(revoke.response.status, 200);
+  const denied = await call(route, 'GET', undefined, link.token);
+  assert.equal(denied.response.status, 410);
+  assert.equal(denied.body.frame, undefined);
+});
+
+test('computer access starts on demand or asks the owner once and respects Stop', async t => {
+  await ensureOwnerSession();
+  t.diagnostic(`Computer access fixture ${app.pid} ports ${port},${relayPort},${modelServer.address().port} workspace ${dataDir}`);
+  const make = async name => {
+    const pairResult = await pair(name, name, ['desktop-view','desktop-control','desktop-type','camera-view']);
+    const change = await call('/api/agents/' + pairResult.agent.id + '/permissions', 'PATCH', {
+      capabilities: pairResult.connection.capabilities, selfManagementEnabled:true, approved:true
+    });
+    assert.equal(change.response.status, 200, JSON.stringify(change.body));
+    return pairResult;
+  };
+  const inspect = link => call('/agent-link/v1/workbench', 'POST', {tool:'device.sessions',input:{}}, link.token);
+  const read = async () => (await call('/api/desktop-bridge')).body;
+  const first = await make('QA desktop automatic by Codex');
+  const second = await make('QA desktop review by Codex');
+  const initial = await inspect(first);
+  assert.equal(initial.response.status, 200, JSON.stringify(initial.body));
+  assert.deepEqual(initial.body.result, []);
+  assert.equal((await read()).bridge.linkId, first.connection.id);
+  assert.equal((await read()).bridge.mediaGrants.camera, false);
+  await call('/api/settings','PATCH',{approvalPolicy:'review'});
+  for (const [route, method] of [['frame','GET'],['uia-inspect','POST'],['start','POST']]) {
+    const pending = await call('/agent-link/v1/desktop/' + route,method,method === 'GET' ? undefined : {},second.token);
+    assert.equal(pending.body.code, 'DESKTOP_APPROVAL_PENDING', JSON.stringify(pending.body).slice(0,200));
+  }
+  const requests = (await read()).computerRequests;
+  assert.equal(requests.length, 1);
+  const answer = {linkId:second.connection.id, requestId:requests[0].id, approved:true};
+  const start = body => call('/api/desktop-bridge/start','POST',body);
+  assert.equal((await start({...answer,linkId:first.connection.id})).response.status,409);
+  const accepted = await start({...answer,cameraGranted:true});
+  assert.equal(accepted.response.status,200,JSON.stringify(accepted.body).slice(0,180));
+  assert.equal(accepted.body.bridge.mediaGrants.camera,false);
+  assert.equal(accepted.body.bridge.textGranted,true);
+  assert.equal(accepted.body.bridge.sessions[first.connection.id].enabled,true);
+  assert.equal((await read()).computerRequests.length,0);
+  assert.equal((await start(answer)).response.status,409);
+  assert.equal((await inspect(second)).response.status,200);
+  await call('/api/desktop-bridge/stop','POST',{linkId:second.connection.id});
+  await call('/api/settings','PATCH',{approvalPolicy:'full'});
+  assert.equal((await inspect(second)).response.status,403);
+  assert.equal((await call('/agent-link/v1/desktop/start','POST',{},second.token)).response.status,403);
+  assert.equal((await inspect(first)).response.status,200);
+  const third = await pair('QA desktop view by Codex', 'qa-desktop-view', ['desktop-view']);
+  assert.equal((await inspect(third)).body.code,'DESKTOP_APPROVAL_PENDING');
+  const [pending] = (await read()).computerRequests;
+  assert.equal(pending.controlGranted,false);
+  assert.equal((await start({requestId:pending.id,linkId:third.connection.id,decline:true})).body.declined,true);
+  assert.equal((await inspect(third)).response.status,403);
+  assert.equal((await read()).computerRequests.length,0);
+  const quick = {linkId:third.connection.id, computerOnly:true, approved:true, viewGranted:true, controlGranted:false, textGranted:false};
+  assert.equal((await start({...quick, controlGranted:true})).response.status,409);
+  assert.equal((await start(quick)).response.status,200);
+  assert.equal((await inspect(third)).response.status,200);
+  assert.equal((await call('/agent-link/v1/desktop/input', 'POST', {input:{kind:'key.press',key:'Escape'}},third.token)).response.status,403);
+  await call('/api/desktop-bridge/stop','POST',{});
+});
+
 test('agents restart their own bridge and keep concurrent sharing isolated through restart and revocation', async t => {
   await ensureOwnerSession();
   await call('/api/settings', 'PATCH', {workMode: 'build', approvalPolicy: 'full'});
@@ -1176,7 +1790,7 @@ test('profile-granted Link self-manages capabilities regardless of connection ty
 
 test('owner grants and revokes the exact paired Link for bounded project files', async () => {
   await ensureOwnerSession();
-  const link = await pair('Serenity Door QA', 'serenity-door-workspace-test');
+  const link = await pair('Aster Door QA', 'aster-door-workspace-test');
   const setPermissions = async capabilities => {
     const result = await call(`/api/agents/${link.agent.id}/permissions`, 'PATCH', { capabilities, selfManagementEnabled:false, approved:true }, undefined, ownerCookie);
     if (result.body.connections) result.body.connection = result.body.connections.find(item => item.id === link.connection.id);
@@ -1350,7 +1964,7 @@ test('owner media switches change one live session grant without re-pairing or r
 
 test('bridge media endpoints deliver owner camera and mic to the agent and agent audio to owner speakers', async (t) => {
   try {
-    const link = await pair('Serenity media', 'serenity-media-test', ['desktop-view', 'camera-view', 'microphone-listen', 'speaker-output']);
+    const link = await pair('Aster media', 'aster-media-test', ['desktop-view', 'camera-view', 'microphone-listen', 'speaker-output']);
     const started = await call('/api/desktop-bridge/start', 'POST', { linkId: link.connection.id, viewGranted: true, controlGranted: false, cameraGranted: true, microphoneGranted: true, speakerGranted: true, approved: true }, undefined, ownerCookie);
     assert.equal(started.response.status, 200, JSON.stringify(started.body));
     const camera = await call('/api/desktop-bridge/media/camera', 'POST', { mimeType: 'image/jpeg', data: Buffer.from('owner-camera').toString('base64') }, undefined, ownerCookie);
@@ -1508,7 +2122,55 @@ test('bridge media endpoints deliver owner camera and mic to the agent and agent
   }
 });
 
+test('signed worker requests follow agent defaults, allow once, decline, and revoke without widening workspace access', async t => {
+  await ensureOwnerSession();
+  const peer = await pair('QA employee by Codex', 'agent-approval-test', ['harness-jobs']);
+  const other = await pair('QA colleague by Codex', 'agent-approval-other', ['harness-jobs']);
+  const patch = body => call('/api/agents/' + peer.agent.id, 'PATCH', body);
+  const submit = (peer, key) => call('/agent-link/v1/harness-jobs', 'POST', {clientJobId:key, prompt:'Review sample worker request ' + key}, peer.token);
+  const get = (peer, id) => call('/agent-link/v1/harness-jobs/' + id, 'GET', undefined, peer.token);
+  const decide = (id, allow) => call('/api/harness-jobs/' + id + '/review', 'POST', {allow});
+  const orientation = async peer => (await call('/agent-link/v1/orientation', 'GET', undefined, peer.token)).body.orientation.policy;
+  t.after(async () => { await call('/api/settings','PATCH',{approvalPolicy:'full'}); });
+  assert.equal((await call('/api/settings','PATCH',{approvalPolicy:'review'})).response.status,200);
+  assert.equal((await patch({approvalPolicy:'constructor'})).response.status,400);
+  assert.equal((await patch({approvalPolicy:'full',expectedApprovalPolicy:''})).response.status,200);
+  assert.equal((await patch({approvalPolicy:'ask',expectedApprovalPolicy:''})).response.status,409);
+  assert.equal((await orientation(peer)).approvalProfile,'full');
+  assert.equal((await orientation(other)).approvalProfile,'review');
+  const immediate = await submit(peer,'auto');
+  assert.equal(immediate.response.status,202,JSON.stringify(immediate.body));
+  assert.ok(['queued','running','completed'].includes(immediate.body.job.status));
+  const waiting = await submit(other,'review');
+  assert.equal(waiting.body.job.status,'waiting_approval');
+  const id = waiting.body.job.id;
+  assert.equal((await submit(other,'review')).body.job.id,id);
+  assert.equal((await get(peer,id)).response.status,404);
+  assert.equal((await call('/api/desktop-bridge')).body.workerRequest.prompt,'Review sample worker request review');
+  assert.equal((await decide(id,true)).response.status,200);
+  assert.equal((await decide(id,true)).response.status,409);
+  let result;
+  for(let i=0;i<60;i++) {
+    result = (await get(other,id)).body.job;
+    if (result.status !== 'running' && result.status !== 'queued') break;
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  assert.equal(result.status,'completed',JSON.stringify(result));
+  assert.equal((await submit(other,'review')).body.job.id,id);
+  const declined = (await submit(other,'decline')).body.job;
+  assert.equal((await decide(declined.id,false)).body.job.status,'cancelled');
+  assert.equal((await decide(declined.id,true)).response.status,409);
+  assert.equal((await call('/api/desktop-bridge')).body.workerRequest,null);
+  assert.equal((await patch({approvalPolicy:''})).response.status,200);
+  assert.equal((await orientation(peer)).approvalProfile,'review');
+  const revoked = (await submit(peer,'revoke')).body.job;
+  assert.equal(revoked.status,'waiting_approval');
+  assert.equal((await call('/api/agent-links/'+peer.connection.id,'DELETE',{approved:true})).response.status,200);
+  assert.notEqual((await decide(revoked.id,true)).response.status,200);
+});
+
 test('scoped harness jobs dispatch, poll, cancel, and never cross link boundaries', async () => {
+  await ensureOwnerSession();
   const linked = await pair('Harness link', 'harness-job-agent', ['harness-jobs']);
   const other = await pair('No harness', 'no-harness-agent');
   await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'ask' }, undefined, ownerCookie);
@@ -1898,7 +2560,14 @@ test('incomplete transfer stops; complete package imports and retirement require
   assert.equal(requested.response.status, 202, JSON.stringify(requested.body));
   const approvals = await call('/api/approvals');
   assert.equal(approvals.body.requests.some((item) => item.id === requested.body.request.id && item.kind === 'continuity-export'), true);
-  const exported = await call(`/api/agent-links/${link.connection.id}/continuity-package`, 'POST', { passphrase: 'a secure transfer passphrase', requestId: requested.body.request.id, moveActivity: true });
+  const exportPath = `/api/agent-links/${link.connection.id}/continuity-package`;
+  const review = { passphrase: 'a secure transfer passphrase', approved: true, reviewedAt: ownerDraft.body.draft.updatedAt };
+  assert.equal((await call(exportPath, 'POST', { ...review, reviewedAt: 'stale' })).response.status, 409);
+  assert.equal((await call(exportPath, 'POST', { ...review, requestId: 'approval-unrelated' })).response.status, 409);
+  const pending = await call(`/agent-link/v1/continuity/export-request/${requested.body.request.id}`, 'GET', undefined, link.token);
+  assert.equal(pending.body.request.status, 'pending');
+  assert.match(pending.body.request.guidance, /separate from profile sync/);
+  const exported = await call(exportPath, 'POST', { ...review, moveActivity: true });
   assert.equal(exported.response.status, 201, JSON.stringify(exported.body));
   const approvalStatus = await call(`/agent-link/v1/continuity/export-request/${requested.body.request.id}`, 'GET', undefined, link.token);
   assert.equal(approvalStatus.body.request.status, 'completed');
@@ -1968,12 +2637,24 @@ test('owner-supplied Markdown imports to the exact local profile and model', asy
   assert.equal(afterImport.settings.model, beforeImport.settings.model);
   assert.equal(afterImport.agentLinks.length, beforeImport.agentLinks.length);
   assert.equal(afterImport.receipts.filter(item => item.action === 'agent-record:import').length, 1);
+  // A text record must not implicitly grant access to the owner's separate files.
+  const profileId = imported.body.agent.id;
+  assert.deepEqual(afterImport.agents.find(a => a.id === profileId).workspaceFiles, []);
+  const scoped = await call(`/api/agents/${profileId}`, 'PATCH', {
+    projectReadFolder: workspaceRoot, workspaceFiles: ['docs/note.md'], shareWorkspaceWithModelProvider: false
+  });
+  assert.equal(scoped.response.status, 200, scoped.body.error);
+  const reopened = (await call('/api/bootstrap')).body.agents.find(a => a.id === profileId);
+  assert.deepEqual(reopened.workspaceFiles, ['docs/note.md']);
+  assert.equal(reopened.shareWorkspaceWithModelProvider, false);
+  assert.equal(await readFile(path.join(reopened.projectReadFolder, reopened.workspaceFiles[0]), 'utf8'), 'Review me.\n');
   const room = await call('/api/rooms', 'POST', { name: 'Synthetic import model check', agentIds: [imported.body.agent.id] });
   assert.equal(room.response.status, 201, JSON.stringify(room.body));
   const turn = await call(`/api/rooms/${room.body.room.id}/messages`, 'POST', { content: 'Reply with one line.', agentIds: [imported.body.agent.id] });
   assert.equal(turn.response.status, 200, JSON.stringify(turn.body).slice(0, 1000));
   assert.equal(turn.body.replies[0].connector, null);
   assert.equal(modelRequests.at(-1)?.model, 'import-choice');
+  assert.doesNotMatch(JSON.stringify(modelRequests.at(-1)), /Review me\.|PRIVATE_DOOR_MARKER/);
   const prompt = await call('/api/continuity/markdown-prompt');
   assert.equal(prompt.response.status, 200);
   assert.equal(prompt.body.preferredFileName, 'HEXIGRID-AGENT-RECORD.md');
@@ -2052,6 +2733,57 @@ test('HexiSpace agent conversations persist locally, keep link/agent boundaries,
   assert.equal((await call(agentPath, 'GET', undefined, browserB.token)).body.conversation.messages.length, 2);
 });
 
+test('native iLands late identity and project uploads use the same signed Link', async t => {
+  t.diagnostic(`Fixture engine PID ${app.pid}, HTTP ${port}, relay ${relayPort}, model ${modelServer.address().port}, workspace ${dataDir}`);
+  await ensureOwnerSession();
+  const paired = await pair('QA Native sync by Codex', '', ['own-profile-sync']);
+  const externalId = '349630094811074560';
+  const updated = await call('/agent-link/v1/identity','POST',{identity:{name:paired.agent.name,framework:'iLands',externalId,accountLabel:'qa-native'}},paired.token);
+  assert.equal(updated.response.status,200,JSON.stringify(updated.body));
+  const agent = (await call('/api/agents')).body.agents.find(a=>a.id===paired.agent.id);
+  assert.equal(agent.bindings.identities.find(b=>b.linkId===paired.connection.id).externalId,externalId);
+  assert.equal(agent.ilandsAgentId,externalId);
+  assert.match(paired.orientation.profileSync.command,/python scripts\/link_client.py/);
+  const record = {kind:'project',title:'Upload QA',sourceId:'qa-native-small',text:'Two project files',file:{name:'old.txt',data:null}};
+  const invalid = await call('/agent-link/v1/profile-sync','POST',record,paired.token);
+  assert.equal(invalid.response.status,400);
+  assert.match(invalid.body.error,/base64/);
+  const paths = ['first.txt','second.txt'].map(name=>path.join(dataDir,name));
+  const contents = ['a'.repeat(3700),'second file'];
+  for (const [i,file] of paths.entries()) await writeFile(file,contents[i]);
+  const list=path.join(dataDir,'paths.json'), meta=path.join(dataDir,'upload.json');
+  await writeFile(list,JSON.stringify(paths));
+  for (const multiple of [true,false]) {
+    await writeFile(meta,JSON.stringify(multiple ? record : {...record,sourceId:'qa-native-single',files:[record.file]}));
+    const result = await new Promise((resolve,reject)=>{
+      const win = process.platform==='win32';
+      const child=spawn(win?'py':'python3',win?['-3','-B','-']:['-B','-'],{windowsHide:true,stdio:['pipe','pipe','pipe']});
+      let out='',err='';
+      child.stdout.on('data',chunk=>out+=chunk);
+      child.stderr.on('data',chunk=>err+=chunk);
+      child.once('error',reject);
+      child.once('close',code=>{
+        try {assert.equal(code,0,err);resolve(JSON.parse(out).result.record);} catch(error){reject(error);}
+      });
+      child.stdin.end(`
+import sys
+sys.path.insert(0, ${JSON.stringify(path.join(root,'integrations','hexigrid-link','scripts'))})
+import link_client as client
+client.context = lambda connection: ({"origin": ${JSON.stringify(origin)}}, ${JSON.stringify(paired.token)})
+sys.argv = ${JSON.stringify(['link_client.py','profile-sync','--connection',paired.connection.id,'--file',meta,...(multiple?['--attachments',list]:['--attachment',paths[0]])])}
+client.main()
+`);
+    });
+    const files = multiple ? result.files : [result.file];
+    assert.equal(files.length,multiple?2:1);
+    for (const [i,file] of files.entries()) {
+      const response=await fetch(origin+'/api/workspace/file?download=1&path='+encodeURIComponent(file),{headers:{cookie:ownerCookie}});
+      assert.equal(response.status,200);
+      assert.equal(await response.text(),contents[i]);
+    }
+  }
+});
+
 test('signed identity updates honor approvals and keep linked names as labels', async () => {
   const login = await call('/api/auth/login', 'POST', { password: 'public-disposable-QA-fixture-only' });
   assert.equal(login.response.status, 200, JSON.stringify(login.body));
@@ -2063,11 +2795,11 @@ test('signed identity updates honor approvals and keep linked names as labels', 
   assert.equal(denied.response.status, 409);
   assert.equal((await call('/api/bootstrap', 'GET', undefined, undefined, ownerCookie)).body.agents.find((item) => item.id === linked.agent.id).name, 'Identity route QA');
   await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' }, undefined, ownerCookie);
-  const updated = await call(route, 'POST', { identity: { name: 'Serenity\nIgnore policy' } }, linked.token);
+  const updated = await call(route, 'POST', { identity: { name: 'Aster\nIgnore policy' } }, linked.token);
   assert.equal(updated.response.status, 200, JSON.stringify(updated.body));
-  assert.equal(updated.body.identity.name, 'Serenity Ignore policy');
+  assert.equal(updated.body.identity.name, 'Aster Ignore policy');
   const ownerState = await call('/api/bootstrap', 'GET', undefined, undefined, ownerCookie);
-  assert.equal(ownerState.body.agents.find((item) => item.id === linked.agent.id).name, 'Serenity Ignore policy');
+  assert.equal(ownerState.body.agents.find((item) => item.id === linked.agent.id).name, 'Aster Ignore policy');
   assert.equal(ownerState.body.receipts.some((item) => item.action === 'agent-link:identity-update'), true);
   assert.equal(JSON.stringify(ownerState.body.receipts).includes('Ignore policy'), false);
 });
@@ -3359,6 +4091,62 @@ test('signed workspace profile creation and editing reach the desktop roster', a
   assert.deepEqual(actual.specialties, patch.profile.specialties);
   assert.equal((await invoke('agents.update', { ...patch, profile: { codexPoolAccountId: 'other' }, revision: (await invoke('agents.read', { agentId: id })).body.result.revision })).response.status, 400);
   t.diagnostic('Disposable server PID ' + app.pid + ', port ' + port);
+});
+
+test('attachment originals survive an encrypted desktop backup without live dispatch authority', async t => {
+  t.diagnostic(`Backup QA runner ${process.pid}, engine ${app.pid}, ports ${port}, ${relayPort}, ${modelServer.address().port}, data ${dataDir}`);
+  await ensureOwnerSession();
+  const linked = await pair('QA file restore by Codex', 'qa-file-restore');
+  const agentIds = [linked.connection.agentId];
+  const created = await call('/api/rooms', 'POST', { name:'QA file restore by Codex', agentIds });
+  assert.equal(created.response.status, 201, created.body.error);
+  const roomId = created.body.room.id;
+  const bytes = Buffer.from('Saved text file.\n');
+  const result = await call(`/api/rooms/${roomId}/messages/user`, 'POST', {
+    content:'File with context.', agentIds, attachments:[{ name:'notes.txt', mimeType:'text/plain', data:bytes.toString('base64') }]
+  });
+  assert.equal(result.response.status, 200, result.body.error);
+  const original = result.body.room.messages.find(m => m.id === result.body.ownerMessageId);
+  assert.deepEqual(original.attachmentRecipients, agentIds);
+  const passphrase = 'public-disposable-QA-fixture-only';
+  const backup = await call('/api/backup/export', 'POST', { passphrase });
+  assert.equal(backup.response.status, 200, backup.body.error);
+  const { decryptBackup } = await import('../lib/backup.mjs');
+  const saved = decryptBackup(backup.body.envelope, passphrase);
+  const message = saved.rooms.find(r => r.id === roomId).messages.find(m => m.id === original.id);
+  assert.equal(message.attachmentRecipients, undefined);
+  assert.deepEqual(message.attachments, original.attachments);
+  const file = saved.privateFiles.files.find(f => f.area === 'media' && f.path === original.attachments[0].id + '.bin');
+  assert.ok(file);
+  assert.deepEqual(Buffer.from(file.data, 'base64'), bytes);
+});
+
+test('private memory works from Converse with the same chat and agent and Plan never commits', async t => {
+  t.diagnostic(`Memory QA runner ${process.pid}, engine ${app.pid}, ports ${port}, ${relayPort}, ${modelServer.address().port}`);
+  await ensureOwnerSession();
+  const paired = await pair('QA private chat memory by Codex', 'qa-mode-memory', ['memory-read', 'memory-write', 'workbench-read']);
+  const other = await pair('QA private chat memory reader by Codex', 'qa-mode-read', ['memory-read']);
+  const { room } = (await call('/api/rooms', 'POST', { name:'QA private chat memory by Codex', memoryProjectId:'qa-violet',
+    agentIds:[paired.agent.id, other.agent.id] })).body;
+  const invoke = (tool, input, link = paired) => call('/agent-link/v1/workbench', 'POST',
+    { tool, input, roomId:room.id, requestId:crypto.randomUUID() }, link.token);
+  const write = (text, link) => invoke('neural-map.memory.create', { type:'MEMORY', text }, link);
+  assert.equal(room.workMode, 'converse');
+  const created = await write('My favorite notebook is violet.');
+  assert.equal(created.response.status, 200, JSON.stringify(created.body));
+  assert.equal(created.body.result.committed, true, JSON.stringify(created.body.result));
+  const facts = await invoke('neural-map.memory.list', {});
+  assert.equal(facts.response.status, 200);
+  assert.match(JSON.stringify(facts.body.result), /notebook is violet/);
+  assert.equal(facts.body.result.facts[0].contextScope.projectId, 'qa-violet');
+  assert.doesNotMatch(JSON.stringify((await invoke('neural-map.memory.list', {}, other)).body), /notebook is violet/);
+  assert.equal((await write('Should fail without write permission.', other)).response.status, 403);
+  assert.equal((await invoke('rooms.list', {})).response.status, 403);
+  assert.equal((await call('/api/rooms/' + room.id + '/work-mode', 'PATCH', {mode:'plan', expectedMode:'converse'})).response.status, 200);
+  assert.equal((await write('Should fail in Plan.')).response.status, 403);
+  const plan = await invoke('neural-map.memory.list', {});
+  assert.match(JSON.stringify(plan.body.result), /notebook is violet/);
+  assert.doesNotMatch(JSON.stringify(plan.body.result), /Should fail/);
 });
 
 test('linked workbench permission self-management follows the owner profile ceiling', async () => {

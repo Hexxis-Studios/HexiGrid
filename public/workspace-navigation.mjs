@@ -1,3 +1,6 @@
+export const DOT_PAIRING_ENABLED = false;
+const phoneLink = Boolean(globalThis.window?.HexiGridAndroidProviderHttp);
+
 export const connectionProviderGroups = [
   { id: 'providers', label: 'Models & providers', icon: 'models', views: [
     { view: 'connect-openai', label: 'ChatGPT / OpenAI', mark: 'chatgpt', preset: 'openai', harness: 'codex' },
@@ -16,10 +19,13 @@ export const connectionProviderGroups = [
     { view: 'connect-local-server', label: 'Local model servers', preset: 'localcustom', local: true }
   ] },
   { id: 'external', label: 'External agents', icon: 'agents', views: [
-    { view: 'connect-muse', label: 'Muse / Meta AI', mark: 'muse', kind: 'phone-app' },
-    { view: 'connect-dots', label: 'ChatGPT Dots', mark: 'chatgpt' },
-    { view: 'connect-hermes', label: 'Hermes', mark: 'hermes' },
-    { view: 'connect-cursor', label: 'Cursor', mark: 'cursor' },
+    { view: 'connect-muse', label: 'Muse / Meta AI', mark: 'muse', privatePairing: 'muse' },
+    { view: 'connect-ilanders', label: 'Native iLands agents', mark: 'ilands', privatePairing: 'ilands' },
+    ...(phoneLink ? [] : [
+      ...(DOT_PAIRING_ENABLED ? [{ view: 'connect-dots', label: 'ChatGPT Dots', mark: 'chatgpt', privatePairing: 'dot' }] : []),
+      { view: 'connect-hermes', label: 'Hermes', mark: 'hermes', privatePairing: 'hermes' },
+      { view: 'connect-cursor', label: 'Cursor', mark: 'cursor', privatePairing: 'cursor' }
+    ]),
     { view: 'integrations', label: 'Paired agents', icon: 'link' },
     { view: 'ilands-runner', label: 'iLands Runner', mark: 'ilands', icon: 'runner' }
   ] },
@@ -31,6 +37,13 @@ export const connectionProviderGroups = [
     { view: 'tailscale', label: 'Tailscale', mark: 'tailscale', icon: 'link' },
     { view: 'google-drive', label: 'Google Drive', mark: 'google-drive', icon: 'folder' }
   ] }
+];
+
+export const agentPairingOptions = [
+  ...connectionProviderGroups.filter(group => group.id === 'external').flatMap(group => group.views)
+    .filter(item => item.privatePairing),
+  { view: 'connect-gemini', label: 'Gemini app (setup information)' },
+  { view: 'other-agent', label: 'Other agent that can run a Link client', privatePairing: 'generic' }
 ];
 
 export const navigationGroups = [

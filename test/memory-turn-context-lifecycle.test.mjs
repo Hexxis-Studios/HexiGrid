@@ -28,7 +28,7 @@ function parseFacts(text, label) {
 }
 
 function context(store, options = {}) {
-  return buildMemoryTurnContext({ store, rag: makeRanker(), lineageId, agentId: 'agent-serenity', scope,
+  return buildMemoryTurnContext({ store, rag: makeRanker(), lineageId, agentId: 'agent-aster', scope,
     latestMessage: 'bridge route memory', currentTask: 'bridge recovery', now: () => Date.parse(asOf('06')),
     ...options });
 }
@@ -43,7 +43,7 @@ test('lifecycle recall needs explicit disputed or as-of options and keeps snapsh
   const rejectedId = memoryId('5');
   const foreignAgentId = memoryId('6');
   const foreignProjectId = memoryId('7');
-  const append = (id, text, overrides = {}) => store.append({ id, lineageId, agentId: 'agent-serenity',
+  const append = (id, text, overrides = {}) => store.append({ id, lineageId, agentId: 'agent-aster',
     createdAt: asOf('01', '10'), text, contextScope: scope, evidence_excerpt: `Source for ${id}.`, ...overrides });
   const revise = (id, expectedRevision, day, changes, why = 'Recorded lifecycle review') =>
     store.appendRevision({ lineageId, id, expectedRevision, createdAt: asOf(day),
@@ -61,7 +61,7 @@ test('lifecycle recall needs explicit disputed or as-of options and keeps snapsh
     await revise(rejectedId, 0, '05', { status: 'rejected' });
     await append(foreignAgentId, 'PRIVATE_AGENT bridge route.', { agentId: 'agent-other' });
     await append(foreignProjectId, 'PRIVATE_PROJECT bridge route.', { contextScope: { projectId: 'private-project', topicId: scope.topicId } });
-    await store.append({ id: memoryId('8'), lineageId: foreignLineageId, agentId: 'agent-serenity',
+    await store.append({ id: memoryId('8'), lineageId: foreignLineageId, agentId: 'agent-aster',
       createdAt: asOf('01', '10'), text: 'PRIVATE_LINEAGE bridge route.', contextScope: scope });
 
     const currentDefault = await context(store);
@@ -119,7 +119,7 @@ test('as-of reconstruction follows append order and rejects a non-monotonic revi
   const store = new DatedMemoryStore({ root });
   const id = memoryId('8');
   try {
-    await store.append({ id, lineageId, agentId: 'agent-serenity', createdAt: asOf('01', '10'),
+    await store.append({ id, lineageId, agentId: 'agent-aster', createdAt: asOf('01', '10'),
       text: 'The initial bridge fact.', contextScope: scope });
     await store.appendRevision({ lineageId, id, expectedRevision: 0, createdAt: asOf('03'), by: 'owner:qa',
       why: 'Append a later correction', changes: { text: 'The corrected bridge fact.' } });
@@ -146,7 +146,7 @@ test('historical context keeps scoped UTF-8 fact output inside its byte budget',
   const store = new DatedMemoryStore({ root });
   const id = memoryId('9');
   try {
-    await store.append({ id, lineageId, agentId: 'agent-serenity', createdAt: asOf('01', '10'),
+    await store.append({ id, lineageId, agentId: 'agent-aster', createdAt: asOf('01', '10'),
       text: `Bridge route ${'東京🙂'.repeat(200)}`, evidence_excerpt: `Source ${'証拠'.repeat(100)}`,
       status: 'active', valid_while: 'the selected topic remains active', contextScope: scope });
     const maxFactBytes = 760;

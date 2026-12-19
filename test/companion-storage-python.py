@@ -17,6 +17,16 @@ spec = importlib.util.spec_from_file_location("hexigrid_link", source)
 client = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(client)
 native_secret_cli = client.secret_cli
+post_command = client.post_command
+room_commands = []
+client.post_command = lambda args, path, payload: room_commands.append((args.connection, path, payload))
+for command in ("room-reply", "room-skip"):
+    client.room_reply(SimpleNamespace(command=command, connection="link-qa", room="room-qa", event="event-qa", text="Reply"))
+client.post_command = post_command
+assert room_commands == [
+    ("link-qa", "/agent-link/v1/rooms/reply", {"roomId": "room-qa", "eventId": "event-qa", "text": "Reply"}),
+    ("link-qa", "/agent-link/v1/rooms/reply", {"roomId": "room-qa", "eventId": "event-qa", "abstain": True}),
+]
 token = "p" * 43
 assert client.alias_label('link-11111111-2222-4333-8444-555555555555') == 'he.in.of.an.an.if.me.my.of.do.an.is.he.me.is.by.my.is.be.is.an.my.in.it.me.go.it.be.it.no.go.on'
 vault = {}
@@ -45,10 +55,18 @@ with tempfile.TemporaryDirectory(prefix="hexigrid-python-storage-") as root:
     client.request = request
     args = SimpleNamespace(invite="http://127.0.0.1/agent-link/connect?invite=qa#secret=public-fixture", name="QA", framework="custom", external_id="qa", ephemeral=True)
     output = io.StringIO()
-    with contextlib.redirect_stdout(output): client.pair(args)
+    original_stdin = sys.stdin
+    try:
+        sys.stdin = io.StringIO(args.invite + "\n")
+        with contextlib.redirect_stdout(output):
+            client.pair(SimpleNamespace(**{**vars(args), "invite": None}))
+    finally:
+        sys.stdin = original_stdin
     report = json.loads(output.getvalue())
     assert report["saved"] and report["storage"] == "platform-vault"
     assert token not in output.getvalue()
+    assert "public-fixture" not in output.getvalue()
+    assert requests[0][1]["payload"]["secret"] == "public-fixture"
     diagnostic = io.StringIO()
     with contextlib.redirect_stdout(diagnostic): client.storage_status(SimpleNamespace(connection="link-python-qa"))
     assert json.loads(diagnostic.getvalue())["code"] == "SAVED_CONNECTION_READABLE"

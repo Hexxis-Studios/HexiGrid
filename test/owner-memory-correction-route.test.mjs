@@ -492,11 +492,14 @@ test('Link with profile memory grants recovers a pending capture without exposin
   assert.equal(foreignList.body.result.structuredContent.total, 0,
     'another owner-trusted Link for the same agent cannot discover this exact Link’s capture');
 
-  const blockedPolicy = await call('/api/settings', 'PATCH', { workMode: 'converse' }, undefined, ownerCookie);
+  const blockedPolicy = await call(`/api/agents/${reviewed.agent.id}`, 'PATCH', { approvalPolicy: 'ask' }, undefined, ownerCookie);
   assert.equal(blockedPolicy.response.status, 200, JSON.stringify(blockedPolicy.body));
   const policyDenied = await listOwnerNoteCaptureRetries(reviewed.token);
-  assert.equal(policyDenied.response.status, 403, 'a conversation-only policy blocks private capture discovery');
-  const restoredPolicy = await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' }, undefined, ownerCookie);
+  assert.equal(policyDenied.response.status, 409, 'an external Link cannot self-approve private capture discovery');
+  assert.equal(policyDenied.body.approvalRequired, true);
+  assert.equal(policyDenied.body.policy.approvalPolicy, 'ask');
+  assert.equal(policyDenied.body.result, undefined);
+  const restoredPolicy = await call(`/api/agents/${reviewed.agent.id}`, 'PATCH', { approvalPolicy: '' }, undefined, ownerCookie);
   assert.equal(restoredPolicy.response.status, 200, JSON.stringify(restoredPolicy.body));
 
   const noRead = reviewed.connection.capabilities.filter(capability => capability !== 'memory-read');
@@ -559,11 +562,13 @@ test('owner and profile-granted Link discard stale captures without changing not
     { kind: 'agent-link-message', id: reviewed.source.id, linkId: reviewed.connection.id,
       text: reviewed.source.text, createdAt: reviewed.source.createdAt }, 'the original signed source remains in append-only note history');
 
-  const deniedPolicy = await call('/api/settings', 'PATCH', { workMode: 'plan' }, undefined, ownerCookie);
+  const deniedPolicy = await call(`/api/agents/${reviewed.agent.id}`, 'PATCH', { approvalPolicy: 'ask' }, undefined, ownerCookie);
   assert.equal(deniedPolicy.response.status, 200, JSON.stringify(deniedPolicy.body));
   const policyBlocked = await discardOwnerNoteCapture(reviewed.token, reviewed.proposalId);
-  assert.equal(policyBlocked.response.status, 403, 'the signed discard still passes current read/write policy checks');
-  const restoredPolicy = await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' }, undefined, ownerCookie);
+  assert.equal(policyBlocked.response.status, 409, 'the signed discard still passes current read/write policy checks');
+  assert.equal(policyBlocked.body.approvalRequired, true);
+  assert.equal(policyBlocked.body.policy.approvalPolicy, 'ask');
+  const restoredPolicy = await call(`/api/agents/${reviewed.agent.id}`, 'PATCH', { approvalPolicy: '' }, undefined, ownerCookie);
   assert.equal(restoredPolicy.response.status, 200, JSON.stringify(restoredPolicy.body));
 
   const discarded = await call(`/api/memory-proposals/${reviewed.proposalId}/decision`, 'POST',
@@ -708,16 +713,17 @@ test('owner memory checkpoints require approval, reject stale restore requests, 
   assert.equal(currentFact.body.memory.text, 'Synthetic memory after the second edit.');
 
   const head = (await call(base, 'GET', undefined, undefined, ownerCookie)).body.current;
-  await call('/api/settings', 'PATCH', { workMode: 'plan' }, undefined, ownerCookie);
-  const denied = await call(`${base}/${checkpoint.body.checkpoint.id}/restore`, 'POST', {
-    approved: true, expectedCurrent: head, why: 'Plan-mode denial QA.'
-  }, undefined, ownerCookie);
-  assert.equal(denied.response.status, 403, JSON.stringify(denied.body));
-  await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' }, undefined, ownerCookie);
+  const restorePath = `${base}/${checkpoint.body.checkpoint.id}/restore`;
+  const restoreRequest = { approved: true, expectedCurrent: head, why: 'Test owner authorization and approval.' };
+  assert.equal((await call(restorePath, 'POST', restoreRequest)).response.status, 401,
+    'a valid checkpoint and approval cannot replace the local owner session');
+  const denied = await call(restorePath, 'POST', { ...restoreRequest, approved: false }, undefined, ownerCookie);
+  assert.equal(denied.response.status, 400, JSON.stringify(denied.body));
   currentFact = await call(`/api/agents/${linked.agent.id}/memory-facts/${memoryId}?depth=0`, 'GET', undefined, undefined, ownerCookie);
-  assert.equal(currentFact.body.memory.text, 'Synthetic memory after the second edit.', 'policy denial leaves the memory unchanged');
+  assert.equal(currentFact.body.memory.text, 'Synthetic memory after the second edit.', 'missing authority or approval leaves the memory unchanged');
 
   const allowedHead = (await call(base, 'GET', undefined, undefined, ownerCookie)).body.current;
+  assert.deepEqual(allowedHead, head, 'denied requests append no revisions');
   const restored = await call(`${base}/${checkpoint.body.checkpoint.id}/restore`, 'POST', {
     approved: true, expectedCurrent: allowedHead, why: 'Restore the reviewed synthetic checkpoint.'
   }, undefined, ownerCookie);

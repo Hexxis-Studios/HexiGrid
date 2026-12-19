@@ -1,3 +1,5 @@
+import './android-content-policy.js';
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const CONTEXT = 'hexigrid-agent-relay-v1';
@@ -112,6 +114,7 @@ function publicConnection(connection) {
 function defaultOrientation(connection) {
   return {
     schemaVersion: 1,
+    ...(globalThis.window?.HexiGridAppVersion && { appVersion: globalThis.window.HexiGridAppVersion }),
     connection: { id: connection.id, agentId: connection.agentId || null, name: connection.identity.name, status: connection.status, trustLevel: 'scoped' },
     policy: { workMode: 'unknown', approvalProfile: 'unknown', rule: 'Every action is checked against current work mode, approvals, grants, connector and device scopes. This orientation grants nothing.' },
     capabilities: [...connection.capabilities],
@@ -142,12 +145,13 @@ function error(status, code, message) { return Object.assign(new Error(message),
 export class AndroidAgentLinkHost {
   #tail = Promise.resolve();
 
-  constructor({ state, saveState = async () => {}, getOrientation = defaultOrientation, onRoomReply = null, now = () => Date.now(), cryptoApi = globalThis.crypto, randomUUID = () => cryptoApi.randomUUID() } = {}) {
+  constructor({ state, saveState = async () => {}, getOrientation = defaultOrientation, onRoomReply = null, onReplaced = null, now = () => Date.now(), cryptoApi = globalThis.crypto, randomUUID = () => cryptoApi.randomUUID() } = {}) {
     if (!state || typeof state !== 'object') throw new TypeError('Phone-local owner state is required.');
     this.state = state;
     this.saveState = saveState;
     this.getOrientation = getOrientation;
     this.onRoomReply = onRoomReply;
+    this.onReplaced = onReplaced;
     this.now = now;
     this.crypto = cryptoApi;
     this.randomUUID = randomUUID;
@@ -166,7 +170,43 @@ export class AndroidAgentLinkHost {
 
   createInvite(options = {}) { return this.#serialize(() => this.#createInvite(options)); }
 
-  async #createInvite({ baseUrl, deviceId, agentId = '', ttlMs, requestedCapabilities = ['messages', 'status'] } = {}) {
+  setMailSender(sender, authorize) {
+    return this.#serialize(async () => {
+      authorize?.();
+      const previous = this.state.mailSender;
+      this.state.mailSender = sender;
+      try { await this.saveState(this.state); }
+      catch (error) { this.state.mailSender = previous; throw error; }
+    });
+  }
+
+  discardInvite(inviteId) {
+    return this.#serialize(async () => {
+      const previous = this.state.agentLinkInvites;
+      const remaining = previous.filter(item => item.id !== inviteId || item.usedAt);
+      if (remaining.length === previous.length) return;
+      await this.saveState({ ...this.state, agentLinkInvites: remaining });
+      this.state.agentLinkInvites = remaining;
+    });
+  }
+
+  // Check both when issuing and when consuming an invitation. Another phone
+  // client may have paired, disconnected or changed permissions in between.
+  #pairingSource({ agentId, replaceFromLinkId, repairFromLinkId }) {
+    const sourceId = replaceFromLinkId || repairFromLinkId;
+    const source = sourceId && this.state.agentLinks.find(item => item.id === sourceId && item.agentId === agentId &&
+      item.purpose !== 'profile-return' && item.status === (replaceFromLinkId ? 'connected' : 'revoked'));
+    if (sourceId && (!agentId || !source || (replaceFromLinkId && repairFromLinkId))) {
+      throw error(409, 'connection_changed', 'The selected connection changed. Refresh before creating a new invitation.');
+    }
+    if (agentId && this.state.agentLinks.some(item => item.agentId === agentId && item !== source &&
+        item.purpose !== 'profile-return' && item.status === 'connected')) {
+      throw error(409, 'profile_already_paired', 'This profile already has a connection. Use its saved Link or choose Replace connection.');
+    }
+    return source;
+  }
+
+  async #createInvite({ baseUrl, deviceId, agentId = '', replaceFromLinkId, repairFromLinkId, ttlMs, requestedCapabilities = ['messages', 'status'] } = {}) {
     const origin = safeOrigin(baseUrl);
     const relayDeviceId = safeString(deviceId, 160);
     if (!/^device-[a-f0-9-]{36}$/i.test(relayDeviceId)) throw new Error('An active relay device ID is required.');
@@ -174,10 +214,11 @@ export class AndroidAgentLinkHost {
     const id = `link-invite-${this.randomUUID()}`;
     const createdAt = new Date(this.now()).toISOString();
     const expiresAt = new Date(this.now() + clampTtl(ttlMs)).toISOString();
-    const requested = [...new Set((Array.isArray(requestedCapabilities) ? requestedCapabilities : []).filter((value) => CAPABILITIES.has(value)))];
-    if (!requested.includes('messages')) requested.unshift('messages');
-    if (!requested.includes('status')) requested.push('status');
-    const invite = { id, agentId: safeString(agentId, 160), secretHash: await agentLinkDigest(secret, this.crypto), requestedCapabilities: requested, createdAt, expiresAt, usedAt: null };
+    const target = { agentId: safeString(agentId, 160), replaceFromLinkId, repairFromLinkId };
+    const source = this.#pairingSource(target);
+    const requested = [...CAPABILITIES].filter(value => Array.isArray(requestedCapabilities) && requestedCapabilities.includes(value) &&
+      (!source || source.capabilities.includes(value)));
+    const invite = { id, ...target, secretHash: await agentLinkDigest(secret, this.crypto), requestedCapabilities: requested, createdAt, expiresAt, usedAt: null };
     const previousInvites = this.state.agentLinkInvites;
     this.state.agentLinkInvites = [...previousInvites.filter((item) => Date.parse(item.expiresAt || '') > this.now() - MAX_INVITE_TTL_MS).slice(-199), invite];
     try { await this.saveState(this.state); } catch (caught) { this.state.agentLinkInvites = previousInvites; throw caught; }
@@ -222,6 +263,7 @@ export class AndroidAgentLinkHost {
       const connection = this.state.agentLinks.find(item => item.id === connectionId && item.status === 'connected');
       if (!connection?.capabilities.includes('messages')) throw error(403, 'capability_required', 'This connection cannot receive messages.');
       if (typeof text !== 'string' || !text.trim() || text.length > 50000) throw error(400, 'invalid_message', 'Provide a message of at most 50,000 characters.');
+      globalThis.HexiGridAndroidContent.check(text);
       const event = { id: `link-event-${this.randomUUID()}`, sequence: connection.nextSequence, type: 'message', text: text.trim(), metadata: { sender: 'owner' }, createdAt: new Date(this.now()).toISOString(), acknowledgedAt: null };
       const previous = connection.events;
       connection.events = [...previous, event].slice(-500);
@@ -285,14 +327,14 @@ export class AndroidAgentLinkHost {
     const invite = this.state.agentLinkInvites.find((item) => item.id === inviteId);
     let response;
     try {
-      if (!invite || invite.usedAt || Date.parse(invite.expiresAt) <= this.now() || request.method !== 'POST' || request.pathname !== '/agent-link/v1/pair' || request.body?.inviteId !== inviteId || await agentLinkDigest(request.body?.secret || '', this.crypto) !== invite.secretHash) throw error(401, 'invitation_unavailable', 'This invitation is invalid, expired, or already used.');
+      if (!invite || invite.usedAt || invite.revokedAt || Date.parse(invite.expiresAt) <= this.now() || request.method !== 'POST' || request.pathname !== '/agent-link/v1/pair' || request.body?.inviteId !== inviteId || await agentLinkDigest(request.body?.secret || '', this.crypto) !== invite.secretHash) throw error(401, 'invitation_unavailable', 'This invitation is invalid, expired, or already used.');
+      const source = this.#pairingSource(invite);
+      const replaced = invite.replaceFromLinkId && source;
       const deviceId = safeString(request.body?.clientDeviceId, 160);
-      if (deviceId && this.state.agentLinks.some((item) => item.status === 'connected' && item.clientDeviceId === deviceId)) throw error(409, 'device_already_paired', 'This device already has an active connection.');
+      if (deviceId && this.state.agentLinks.some((item) => item !== replaced && item.status === 'connected' && item.clientDeviceId === deviceId)) throw error(409, 'device_already_paired', 'This device already has an active connection.');
       const identity = safeIdentity(request.body?.identity);
       const advertised = new Set((Array.isArray(request.body?.capabilities) ? request.body.capabilities : []).filter((item) => CAPABILITIES.has(item)));
-      const capabilities = invite.requestedCapabilities.filter((item) => advertised.has(item));
-      if (!capabilities.includes('messages')) capabilities.unshift('messages');
-      if (!capabilities.includes('status')) capabilities.push('status');
+      const capabilities = invite.requestedCapabilities.filter(item => advertised.has(item) && (!source || source.capabilities.includes(item)));
       const token = base64url(this.crypto.getRandomValues(new Uint8Array(32)));
       const connectedAt = new Date(this.now()).toISOString();
       const connection = {
@@ -300,22 +342,42 @@ export class AndroidAgentLinkHost {
         status: 'connected', identity, capabilities, ownerGrantedCapabilities: [...capabilities], trustLevel: 'scoped', selfManagementEnabled: false,
         clientDeviceId: deviceId, connectedAt, lastSeenAt: connectedAt, revokedAt: null, nextSequence: 1, events: [], messages: [], nonces: []
       };
-      invite.usedAt = connectedAt;
-      this.state.agentLinks.push(connection);
+      // Save the new credential and retire the previous one in one vault write.
+      const siblings = invite.agentId ? this.state.agentLinkInvites.filter(other =>
+        other !== invite && other.agentId === invite.agentId && !other.usedAt && !other.revokedAt) : [];
+      const retired = replaced && { ...replaced };
+      if (retired) this.#stageRevocation(retired);
+      // Keep the existing session visible to local peers and relay recovery
+      // until the protected write succeeds.
+      const next = {
+        ...this.state,
+        agentLinks: [...this.state.agentLinks.map(item => item === replaced ? retired : item), connection],
+        agentLinkInvites: this.state.agentLinkInvites.map(item => item === invite ? { ...item, usedAt: connectedAt } :
+          siblings.includes(item) ? { ...item, revokedAt: connectedAt } : item)
+      };
       try {
-        const orientation = await this.getOrientation(connection, this.state);
-        await this.saveState(this.state);
-        this.peersByConnection.set(connection.id, new Set([peerId]));
+        const orientation = await this.getOrientation(connection, next);
+        await this.saveState(next);
         response = { status: 201, body: { connection: publicConnection(connection), agent: null, orientation, token, relayResponseKey: connection.tokenHash, tokenNotice: 'Store this token in a protected secret vault. It is shown only once.' } };
       } catch {
-        invite.usedAt = null;
-        this.state.agentLinks = this.state.agentLinks.filter((item) => item !== connection);
         throw error(503, 'pairing_save_failed', 'Pairing could not be saved on the phone. Retry the invitation.');
+      }
+      this.state.agentLinks.push(connection);
+      this.peersByConnection.set(connection.id, new Set([peerId]));
+      invite.usedAt = connectedAt;
+      for (const other of siblings) other.revokedAt = connectedAt;
+      if (replaced) {
+        Object.assign(replaced, retired);
+        this.#wake(replaced.id);
+        this.peersByConnection.delete(replaced.id);
+        this.onReplaced?.(replaced);
       }
     } catch (caught) {
       response = { status: caught.status || 401, body: { error: caught.message || 'This invitation cannot be used.', ...(caught.code ? { code: caught.code } : {}) } };
     }
-    return this.#reply({ peerId, payload, keyMaterial, response });
+    const result = await this.#reply({ peerId, payload, keyMaterial, response });
+    if (response.status === 201) result.pairedConnectionId = response.body.connection.id;
+    return result;
   }
 
   async #signedRequest({ peerId, connection, payload, keyMaterial, request }) {
@@ -350,6 +412,7 @@ export class AndroidAgentLinkHost {
         if (typeof clientMessageId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,159}$/.test(clientMessageId)) throw error(400, 'invalid_message', 'Messages require a stable client message ID.');
         if (type !== 'message' || !metadata || typeof metadata !== 'object' || Array.isArray(metadata) || Object.keys(metadata).length) throw error(400, 'unsupported_message', 'Only plain conversation messages are supported on this phone Link.');
         if (typeof text !== 'string' || !text.trim() || text.length > 50000) throw error(400, 'invalid_message', 'Provide a message of at most 50,000 characters.');
+        if (globalThis.HexiGridAndroidContent.filter(text) !== text) throw error(422, 'restricted_reply', 'Provide a safe reply without harmful instructions.');
         const existing = connection.messages.find(item => item.clientMessageId === clientMessageId);
         if (existing && existing.text !== text.trim()) throw error(409, 'message_conflict', 'That message ID already belongs to a different message.');
         const message = existing || { id: `link-message-${this.randomUUID()}`, clientMessageId, direction: 'from-agent', type: 'message', text: text.trim(), metadata: {}, createdAt: at };
@@ -357,7 +420,11 @@ export class AndroidAgentLinkHost {
         response = { status: existing ? 200 : 201, body: { message, duplicate: Boolean(existing), codexDelivery: { state: 'not-routed' }, memoryContext: { state: 'not-requested' } } };
       } else if (method === 'POST' && pathname === '/agent-link/v1/rooms/reply' && request.body && typeof request.body === 'object' && !Array.isArray(request.body)) {
         if (!connection.capabilities.includes('messages')) throw error(403, 'capability_required', 'This connection was not granted messages.');
+        if (Object.hasOwn(request.body, 'connectionId') && request.body.connectionId !== connection.id) {
+          throw error(403, 'connection_mismatch', 'Send this reply using the Link that received the room message.');
+        }
         if (typeof this.onRoomReply !== 'function') throw error(503, 'room_reply_unavailable', 'This phone cannot route room replies right now.');
+        if (globalThis.HexiGridAndroidContent.filter(request.body.text) !== request.body.text) throw error(422, 'restricted_reply', 'Provide a safe reply without harmful instructions.');
         const result = await this.onRoomReply({ connection, body: request.body });
         response = { status: result?.duplicate ? 200 : 201, body: result };
       } else if (method === 'POST' && pathname === '/agent-link/v1/events/poll' && request.body && typeof request.body === 'object') {
@@ -441,9 +508,7 @@ export class AndroidAgentLinkHost {
     });
   }
 
-  async #revoke(connectionId) {
-    const connection = this.state.agentLinks.find((item) => item.id === connectionId);
-    if (!connection || connection.status !== 'connected') throw error(404, 'connection_not_found', 'Active Agent Link not found.');
+  #stageRevocation(connection) {
     const previous = { status: connection.status, revokedAt: connection.revokedAt, nonces: connection.nonces, events: connection.events, nextSequence: connection.nextSequence, relayRevocationPending: connection.relayRevocationPending };
     const revokedAt = new Date(this.now()).toISOString();
     connection.status = 'revoked';
@@ -453,6 +518,13 @@ export class AndroidAgentLinkHost {
     connection.events = [...(connection.events || []), { id: `link-event-${this.randomUUID()}`, sequence: connection.nextSequence || 1, type: 'connection.revoked', text: 'The owner revoked this HexiGrid connection.', metadata: {}, createdAt: revokedAt, acknowledgedAt: null }];
     connection.nextSequence = (connection.nextSequence || 1) + 1;
     connection.events = connection.events.slice(-500);
+    return previous;
+  }
+
+  async #revoke(connectionId) {
+    const connection = this.state.agentLinks.find((item) => item.id === connectionId);
+    if (!connection || connection.status !== 'connected') throw error(404, 'connection_not_found', 'Active Agent Link not found.');
+    const previous = this.#stageRevocation(connection);
     try { await this.saveState(this.state); } catch (caught) { Object.assign(connection, previous); throw caught; }
     this.#wake(connection.id);
     const peers = this.peersByConnection.get(connection.id) || new Set();

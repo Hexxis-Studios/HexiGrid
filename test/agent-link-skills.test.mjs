@@ -10,6 +10,41 @@ import { evaluatePolicy } from '../lib/policy.mjs';
 const lineageId = 'lineage-11111111-1111-4111-8111-111111111111';
 const draft = { name: 'Check sources', whenToUse: 'Before answering', procedure: 'Read the current source.', successCheck: 'The answer cites that source.' };
 
+test('signed first-use skill and worker discovery is read-only, scoped and searchable', async () => {
+  const qa = harness({ grants: ['workbench-read'] });
+  const run = (tool, input = {}) => qa.invoke({ tool, input }, { pathname: '/agent-link/v1/workbench' });
+  const agentId = qa.state.agents[0].id;
+  qa.state.agents[0].specialties = ['Audio editing'];
+  const result = await run('skills.starters', {query:'dimensions'});
+  assert.equal(result.status, 200);
+  assert.equal(result.body.result.items.length, 1);
+  assert.match(result.body.result.items[0].procedure, /dimensions\.search/);
+  assert.equal(qa.state.agentSkills.length, 0);
+  assert.equal((await run('agents.list', {query:'audio'})).body.result.items[0].id, agentId);
+  assert.equal((await run('agents.list', {query:'other'})).body.result.items.length, 0);
+  qa.state.agentSkills.push(createAgentSkill(draft, {agentId, lineageId, by:'owner:test', why:'Review', at:new Date().toISOString()}));
+  assert.equal((await run('skills.list', {agentId, query:'sources'})).body.result.items[0].verification, 'owner-confirmed');
+  assert.equal((await run('skills.list', {agentId, query:'other'})).body.result.items.length, 0);
+  const own = (await run('skills.list', {agentId})).body.result;
+  assert.deepEqual((await run('skills.list')).body.result, own);
+  assert.deepEqual((await qa.invoke({tool:'skills.list'}, {pathname:'/agent-link/v1/workbench'})).body.result, own);
+  assert.deepEqual((await run('skills.list', {query:'sources', offset:0})).body.result, own);
+  for (const [tool, input, field] of [
+    ['skills.list', {agentId:null}, 'agentId'], ['skills.list', {agentId:' '}, 'agentId'],
+    ['skills.list', {offset:-1}, 'offset'], ['skills.list', {query:123}, 'query'],
+    ['skills.list', {agentID:'private-value'}, 'agentID'], ['skills.read', {agentId}, 'skillId'],
+    ['skills.list', [], 'input'], ['skills.list', null, 'input']
+  ]) {
+    const result = await run(tool, input);
+    assert.equal(result.status, 400);
+    assert.ok(result.body.error.includes(tool) && result.body.error.includes(field), result.body.error);
+    assert.doesNotMatch(result.body.error, /private-value/);
+  }
+  qa.link.capabilities = [];
+  assert.equal((await run('skills.list')).status, 403);
+  assert.equal((await run('skills.starters')).status, 403);
+});
+
 function harness({ trust = 'owner', grants = ['workbench-read', 'workbench-skills-edit'], workMode = 'build', approvalPolicy = 'full' } = {}) {
   const state = { settings: { workMode, approvalPolicy }, agentSkills: [] };
   const agent = { id: 'agent-skill-qa', continuityLineage: { id: lineageId } };

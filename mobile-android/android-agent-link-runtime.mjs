@@ -1,6 +1,5 @@
 import { openAndroidAgentLinkHost } from './android-link-vault.js';
 import { AndroidCompanionEndpoint } from './android-companion-endpoint.mjs';
-import { ilandsRoomMessage, isIlandsAgent } from './android-ilands-room.mjs';
 import { acceptLinkedRoomReply, isLinkedRoomAgent, queueLinkedRoomTurnAsync, selectLinkedRoomConnection } from './linked-room-chat-core.mjs';
 
 const plugin = globalThis.window?.Capacitor?.Plugins?.HexiAgentLinkRelay;
@@ -12,22 +11,30 @@ const publicConnection = (link) => ({
   trustLevel: 'scoped', clientDeviceId: link.clientDeviceId,
   connectedAt: link.connectedAt, lastSeenAt: link.lastSeenAt,
   lastHeartbeatAt: link.lastHeartbeatAt || null, revokedAt: link.revokedAt || null,
+  heartbeat: Number.isFinite(Date.parse(link.lastHeartbeatAt)) ? {
+    state: 'online', delayedAt: Date.parse(link.lastHeartbeatAt) + 15000, offlineAt: Date.parse(link.lastHeartbeatAt) + 45000
+  } : { state:'offline' },
   messages: (link.messages || []).map((message) => ({ ...message }))
 });
 
 let hostPromise;
 let listenerPromise;
 let localListenerPromise;
-let eventTail = Promise.resolve();
+let pairingTail = Promise.resolve();
+const reportLinkError = error => globalThis.window.dispatchEvent(new CustomEvent('hexigrid:agent-link-error', { detail: { message: error.message } }));
 let localEndpoint;
+const revoking = new Set();
 const ready = () => {
   if (!plugin) throw new Error('Android Agent Link is unavailable in this build.');
-  hostPromise ||= openAndroidAgentLinkHost({ onRoomReply: async ({ connection, body }) => {
-    if (!globalThis.window.HexiGridStandalone?.request) throw new Error('The phone conversation vault is unavailable.');
-    return globalThis.window.HexiGridStandalone.request('/api/agent-links/room-reply', {
-      method: 'POST', body: JSON.stringify({ connectionId: connection.id, ...body })
-    });
-  } });
+  hostPromise ||= openAndroidAgentLinkHost({
+    onReplaced: connection => localEndpoint?.closeConnection(connection.id),
+    onRoomReply: async ({ connection, body }) => {
+      if (!globalThis.window.HexiGridStandalone?.request) throw new Error('The phone conversation vault is unavailable.');
+      return globalThis.window.HexiGridStandalone.request('/api/agent-links/room-reply', {
+        method: 'POST', body: JSON.stringify({ ...body, connectionId: connection.id })
+      });
+    }
+  });
   listenerPromise ||= plugin.addListener('relayEvent', event => {
     if (event.kind !== 'relay' || !event.message) {
       if (event.kind === 'status' && event.status === 'stopped') {
@@ -39,22 +46,35 @@ const ready = () => {
       return;
     }
     if (event.message.type !== 'relay' || !event.message.peerId || !event.message.payload) return;
-    eventTail = eventTail.then(async () => {
+    const dispatch = async () => {
       const { host } = await hostPromise;
       const incoming = event.message;
+      if (incoming.inviteId !== incoming.payload.inviteId) return;
       const result = await host.processRelayMessage({ peerId: incoming.peerId, channel: 'companion', payload: incoming.payload });
       if (result.kind !== 'reply') return;
-      if (incoming.payload?.phase === 'pair') {
+      if (result.pairedConnectionId) {
         const invite = host.state.agentLinkInvites.find(item => item.id === incoming.inviteId);
-        const connection = host.state.agentLinks.find(item => item.inviteId === incoming.inviteId && item.status === 'connected');
-        if (connection) {
+        const connection = host.state.agentLinks.find(item => item.id === result.pairedConnectionId);
+        const replaced = invite?.replaceFromLinkId && host.state.agentLinks.find(item => item.id === invite.replaceFromLinkId && item.relayRevocationPending);
+        const revoked = !replaced || await notifyRelayRevocation(host, replaced);
+        try {
+          if (connection?.status === 'connected') await plugin.registerConnection({ connection: { id: connection.id, inviteId: connection.inviteId, status: connection.status, tokenHash: connection.tokenHash } });
           if (invite) await plugin.registerInvite({ invite: { id: invite.id, expiresAt: invite.expiresAt, usedAt: invite.usedAt } });
-          await plugin.registerConnection({ connection: { id: connection.id, inviteId: connection.inviteId, status: connection.status, tokenHash: connection.tokenHash } });
+          if (!revoked) throw new Error('Phone Link could not confirm the old connection’s revocation.');
+        } catch (error) {
+          // Retry registration on the next status check. The encrypted reply
+          // contains the only copy of the new credential available to the peer.
+          registrationRefresh = undefined;
+          reportLinkError(error);
         }
       }
       await plugin.send({ message: { ...result.message, peerId: incoming.peerId, inviteId: incoming.inviteId } });
       globalThis.window.dispatchEvent(new CustomEvent('hexigrid:agent-link-updated', { detail: { peerId: incoming.peerId, inviteId: incoming.inviteId } }));
-    }).catch(error => globalThis.window.dispatchEvent(new CustomEvent('hexigrid:agent-link-error', { detail: { message: error.message } })));
+    };
+    // The host serializes signed mutations and releases its queue while a poll
+    // waits. Only pairing also needs ordered relay registration and delivery.
+    if (event.message.payload.phase === 'pair') pairingTail = pairingTail.then(dispatch).catch(reportLinkError);
+    else void dispatch().catch(reportLinkError);
   });
   localListenerPromise ||= plugin.addListener('localRequest', event => {
     void (async () => {
@@ -62,7 +82,7 @@ const ready = () => {
       localEndpoint ||= new AndroidCompanionEndpoint({ host, deviceId: event.deviceId });
       const reply = await localEndpoint.handle({ method: event.method, path: event.path, authorization: event.authorization, body: event.body ? JSON.parse(event.body) : null });
       await plugin.localResponse({ id: event.id, response: reply });
-    })().catch(error => globalThis.window.dispatchEvent(new CustomEvent('hexigrid:agent-link-error', { detail: { message: error.message } })));
+    })().catch(reportLinkError);
   });
   return Promise.all([hostPromise, listenerPromise, localListenerPromise]).then(([opened]) => opened);
 };
@@ -71,12 +91,14 @@ async function refreshRegistrations(host) {
   for (const invite of host.state.agentLinkInvites) {
     if (!invite.usedAt && !invite.revokedAt && Date.parse(invite.expiresAt) > Date.now()) await plugin.registerInvite({ invite: { id: invite.id, expiresAt: invite.expiresAt } });
   }
+  let revocationPending = false;
   for (const link of host.state.agentLinks) {
     if (link.status === 'connected') await plugin.registerConnection({ connection: { id: link.id, inviteId: link.inviteId, status: link.status, tokenHash: link.tokenHash } });
     if (link.status === 'revoked' && link.relayRevocationPending && !await notifyRelayRevocation(host, link)) {
-      throw new Error('Phone Link could not confirm a queued revocation.');
+      revocationPending = true;
     }
   }
+  if (revocationPending) throw new Error('Phone Link could not confirm a queued revocation.');
 }
 
 let registrationRefresh;
@@ -92,7 +114,7 @@ function recoverRelayRegistrations(status) {
   const pending = ready().then(({ host }) => refreshRegistrations(host)).catch(error => {
     if (registrationRefresh !== pending) return;
     registrationRefresh = undefined;
-    globalThis.window.dispatchEvent(new CustomEvent('hexigrid:agent-link-error', { detail: { message: error.message } }));
+    reportLinkError(error);
   });
   registrationRefresh = pending;
   return pending;
@@ -108,7 +130,98 @@ async function notifyRelayRevocation(host, connection) {
   } catch { return false; }
 }
 
-async function request(pathname, method, options, appState, saveAppState = async () => {}, readWorkspace = () => appState) {
+function phoneAgentPrompt(invitationUrl, provider, agent, capabilities) {
+  const skillUrl = `${new URL(invitationUrl).origin}/agent-link/skill`;
+  if (provider === 'generic') {
+    const label = String(agent?.accountLabel || '').trim();
+    if (agent?.transport === 'ilands-link' || /^iLands(?: AI)?$/i.test(label)) provider = 'ilands';
+    else if (/^(Muse|Meta AI)$/i.test(label)) provider = 'muse';
+  }
+  const native = provider === 'ilands';
+  const platform = native ? 'iLands' : provider === 'muse' ? 'Muse' : 'your platform';
+  const flags = native ? '--framework ilands --ephemeral' : provider === 'muse' ? '--framework muse' : "--framework '<your platform>'";
+  const client = 'node scripts/companion_client.mjs';
+  const wake = native
+    ? 'Check this Link on each native wake in iLands. For email wake, confirm your own inbox with the owner and add the owner’s Gmail sender to your wake list. Wake notices contain IDs only. Fetch messages through the signed Link. Never reply by email. Do not use private iLands APIs, install iLands Runner, or create another relay.'
+    : provider === 'muse'
+      ? 'Use your existing Muse session to check this Link on each native wake, including supported Muse scheduled work.'
+      : 'If your platform supports scheduled model work, check this Link on each scheduled turn.';
+  return [
+    invitationUrl,
+    `Connect your existing identity on ${platform} to HexiGrid. Fetch the Link skill bundle at ${skillUrl}, verify its listed file hashes, and read CONNECT.md.`,
+    `Run ${client} storage-check ${flags}. ${native ? 'Require platform-vault and vault-backed routing before pairing.' : 'If your runtime resets between turns, add --ephemeral to both commands.'}`,
+    `Run ${client} pair --invite-stdin ${flags} --name '<your real name>'${native ? " --external-id '<native ID as text>'" : ''}. Pipe the complete first line privately to stdin. Keep it out of arguments, logs and replies. Pair once and reuse the saved Link.`,
+    `Phone permissions requested are ${capabilities.join(' and ') || 'none'}. Check the returned grants before each step.`,
+    capabilities.includes('status') && 'With status granted, verify the saved Link with a signed heartbeat.',
+    capabilities.includes('messages') && `With messages granted, check pending events now. ${wake} Reply once to each direct room message using room-reply through the same signed Link with its room ID and event ID.`
+  ].filter(Boolean).join('\n\n');
+}
+
+const validInbox = value => typeof value === 'string' && /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(value);
+const ilandLink = (link, id) => link?.agentId === id && link.status === 'connected' &&
+  /^ilands(?: ai)?$/i.test(link.identity?.framework) && link.capabilities.includes('messages');
+const google = () => globalThis.window?.Capacitor?.Plugins?.HexiGoogleAccount;
+
+async function sender(body, workspace, readWorkspace) {
+  const { host } = await ready();
+  const native = google();
+  const account = (await native?.status())?.account;
+  const email = account?.email?.toLowerCase();
+  const result = { phone:true, available:!!native, accountEmail:email || '', email:'' };
+  const connection = body.action === 'connect-sender' && host.state.agentLinks.find(link => ilandLink(link, body.agentId));
+  const authorize = () => {
+    const current = readWorkspace();
+    if (current.localRestoreVersion !== workspace.localRestoreVersion) throw new Error('The workspace changed.');
+    if (body.action === 'connect-sender' && (!current.agents.some(agent => agent.id === body.agentId) ||
+        !host.state.agentLinks.includes(connection) || !ilandLink(connection, body.agentId))) {
+      throw new Error('Check this iLander’s Link message permission.');
+    }
+  };
+  if (body.action === 'connect-sender') {
+    if (!account?.uid || !email) throw new Error('Sign in with Google on this phone first.');
+    authorize();
+    const grant = await native.authorizeGmail({ uid:account.uid, interactive:true });
+    if (grant.uid !== account.uid || !grant.accessToken) throw new Error('Gmail access was not confirmed.');
+  } else if (body.action && body.action !== 'disconnect') throw new Error('Phone replies use signed Link.');
+  if (body.action) {
+    await host.setMailSender(body.action === 'disconnect' ? null : { uid:account.uid, email }, authorize);
+  }
+  const saved = host.state.mailSender;
+  if (saved && saved.uid === account?.uid && saved.email === email) result.email = email;
+  return result;
+}
+
+export function wakeMail(to, roomId, eventId) {
+  if (!validInbox(to) || ![roomId,eventId].every(id => typeof id === 'string' && /^[\w.:-]{1,160}$/.test(id)))
+    throw new Error('Check the iLander inbox and signed Link event.');
+  const text = 'Read the pending message on your saved HexiGrid Link for room ' + roomId +
+    ', event ' + eventId + '. Reply once through that signed Link.';
+  return btoa('To: ' + to + '\r\nSubject: HexiGrid chat message\r\nContent-Type: text/plain; charset=us-ascii\r\n\r\n' + text)
+    .replaceAll('+','-').replaceAll('/','_').replace(/=+$/, '');
+}
+
+async function sendWake(host, agent, room, turn, readWorkspace, signal) {
+  const sender = host.state.mailSender;
+  const recipient = agent.externalEmail;
+  const raw = wakeMail(recipient, room.id, turn.eventId);
+  const grant = await google().authorizeGmail({ uid:sender.uid, interactive:false });
+  const current = readWorkspace();
+  const target = current.agents.find(item => item.id === agent.id);
+  const chat = current.rooms.find(item => item.id === room.id);
+  if (!grant.accessToken || grant.uid !== sender.uid || host.state.mailSender !== sender ||
+      !target?.ilandsChatEmail || target.ilandsChatEmailSender !== sender.email || target.externalEmail !== recipient ||
+      !host.state.agentLinks.some(link => link.id === turn.linkId && ilandLink(link, agent.id)) ||
+      !chat || chat.archived || !chat.agentIds.includes(agent.id) || !(Date.parse(turn.expiresAt) > Date.now()) ||
+      !chat.messages.some(message => message.linkedTurn?.eventId === turn.eventId && message.linkedTurn.status === 'queued')) return 'skipped';
+  const result = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    method:'POST', redirect:'error', credentials:'omit', referrerPolicy:'no-referrer',
+    headers:{ Authorization:'Bearer ' + grant.accessToken, 'Content-Type':'application/json' },
+    body:JSON.stringify({ raw }), signal:AbortSignal.any([AbortSignal.timeout(12000), ...(signal ? [signal] : [])])
+  });
+  return result.ok ? 'sent' : 'unconfirmed';
+}
+
+async function request(pathname, method, options, appState, saveAppState = async () => {}, readWorkspace = () => appState, addReceipt) {
   const body = options?.body ? JSON.parse(options.body) : {};
   const roomTurnRoute = pathname.match(/^\/api\/rooms\/([^/]+)\/turns$/);
   const roomStopRoute = pathname.match(/^\/api\/rooms\/([^/]+)\/stop$/);
@@ -148,6 +261,9 @@ async function request(pathname, method, options, appState, saveAppState = async
     }
     const existingMessage = body.includeUserMessage === false;
     const latestOwnerMessage = existingMessage ? room.messages.findLast(message => message.role === 'user') : null;
+    if (body.attachments?.length || latestOwnerMessage?.attachments?.length) {
+      throw Object.assign(new Error('Phone Link supports text only. Remove the files or choose another responder.'), { status: 422 });
+    }
     if (existingMessage && (!latestOwnerMessage?.id || latestOwnerMessage.id !== body.parentMessageId)) {
       throw Object.assign(new Error('The chat changed before this reply started.'), { status: 409 });
     }
@@ -161,6 +277,7 @@ async function request(pathname, method, options, appState, saveAppState = async
     const connections = selected.map(agent => ({ agent, connection: selectLinkedRoomConnection(agent, host.state.agentLinks) }));
     if (connections.some(({ agent, connection }) => !isLinkedRoomAgent(agent, connection ? [connection] : []))) return null;
     if (!existingMessage && room.messages.some(message => message.role === 'user' && message.roomTurnRequestId === requestId)) return { room, requestId, duplicate: true };
+    globalThis.HexiGridAndroidContent.check(content);
     const unavailable = connections.find(item => !item.connection);
     if (unavailable) {
       throw Object.assign(new Error(`${unavailable.agent.name} has no active Link with message permission on this device.`), { status: 409 });
@@ -178,6 +295,7 @@ async function request(pathname, method, options, appState, saveAppState = async
     }
     const transcript = room.messages.slice(-18).map(message => `${message.author || message.role}: ${message.content}`).join('\n');
     const replies = [];
+    const wakes = [];
     for (const { agent, connection } of connections) {
       if (options?.signal?.aborted) break;
       try {
@@ -186,26 +304,38 @@ async function request(pathname, method, options, appState, saveAppState = async
         if (previous) { replies.push(previous); continue; }
         const queued = await queueLinkedRoomTurnAsync({ room, connection, agent, requestId, transcript, ownerMessageId: ownerMessage.id,
           queueEvent: (current, event) => host.queueRoomMessage(current.id, event), createMessageId: () => crypto.randomUUID() });
-        if (isIlandsAgent(agent, connection)) {
-          try {
-            const bridge = globalThis.window.HexiGridAndroidAgentApps;
-            if (typeof bridge?.sendIlandsMessage !== 'function') throw new Error('The Android iLands chat bridge is unavailable.');
-            await bridge.sendIlandsMessage({ requestId, agentName: connection.identity?.name || agent.name,
-              message: ilandsRoomMessage({ room, content, requestId }) });
-            queued.nativeDelivery = 'confirmed';
-            queued.content = 'Message queued on the signed Companion Link and sent to the linked iLands chat; waiting for the signed reply.';
-          } catch (error) {
-            queued.nativeDelivery = 'failed';
-            queued.content = `Message remains queued on the signed Companion Link, but iLands chat delivery failed: ${String(error?.message || 'Android could not send the native chat message.').slice(0, 240)}`;
-          }
-        }
         replies.push(queued);
+        const turn = queued.linkedTurn;
+        if (agent.ilandsChatEmail && host.state.mailSender?.email && agent.ilandsChatEmailSender === host.state.mailSender.email &&
+            ilandLink(connection, agent.id) && turn?.status === 'queued' && !turn.emailDelivery) {
+          turn.emailDelivery = 'sending';
+          wakes.push({ agent, turn });
+        }
       } catch (error) {
         const failed = { id: `msg-${crypto.randomUUID()}`, role: 'system', agentId: agent.id, author: agent.name, content: `${agent.name} could not receive this room message: ${error.message}`, createdAt: new Date().toISOString() };
         room.messages.push(failed); replies.push(failed);
       }
     }
     await saveAppState();
+    if (wakes.length) {
+      const outcomes = await Promise.all(wakes.map(({agent, turn}) =>
+        sendWake(host, agent, room, turn, readWorkspace, options?.signal).catch(() => 'unconfirmed')));
+      // A signed reply may have arrived during authorization. Merge just the receipt.
+      const current = readWorkspace();
+      const active = current.rooms.find(item => item.id === room.id);
+      if (!active || current.localRestoreVersion !== appState.localRestoreVersion) return { room, replies, requestId };
+      wakes.forEach(({agent, turn}, index) => {
+        const saved = active.messages.find(item => item.linkedTurn?.eventId === turn.eventId)?.linkedTurn;
+        if (!saved || saved.linkId !== turn.linkId) return;
+        saved.emailDelivery = turn.emailDelivery = outcomes[index];
+        addReceipt?.(current, { agentId:agent.id, roomId:room.id, action:'room:ilands-email', capability:'conversation',
+          source:'agent-link', risk:'medium', status:turn.emailDelivery === 'sent' ? 'completed' : 'failed',
+          detail:turn.emailDelivery === 'sent' ? 'Gmail accepted a wake notice. The message stayed on Link.' :
+            'Wake was not confirmed. The signed message is queued. Check Gmail in the agent profile.' });
+      });
+      await saveAppState(current);
+      return { room:active, replies, requestId };
+    }
     return { room, replies, requestId };
   }
   if (roomStopRoute && method === 'POST') {
@@ -236,26 +366,29 @@ async function request(pathname, method, options, appState, saveAppState = async
   }
   if (pathname === '/api/agent-links' && method === 'GET') return { connections: host.state.agentLinks.map(publicConnection), transfers: [], approvals: [] };
   if (pathname === '/api/agent-links/invites' && method === 'POST') {
+    const provider = body.provider ?? 'generic';
+    if (!['generic', 'muse', 'ilands'].includes(provider)) throw new Error('Choose a provider that supports phone Link pairing.');
     const relay = await plugin.status();
     if (!relay.connected) throw new Error('Turn on the phone Agent Link before creating an invitation.');
     const agentId = String(body.agentId || '');
     if (agentId && !appState.agents.some(agent => agent.id === agentId)) throw new Error('Choose an agent profile on this phone first.');
-    const created = await host.createInvite({ baseUrl: relay.relayUrl, deviceId: relay.deviceId, agentId, requestedCapabilities: ['messages', 'status'] });
-    const invite = host.state.agentLinkInvites.find(item => item.id === created.invite.id);
+    const { replaceFromLinkId, repairFromLinkId } = body;
+    if (body.repair && !repairFromLinkId) throw new Error('Choose the revoked Link to reconnect.');
+    const { invite, invitationUrl } = await host.createInvite({
+      baseUrl: relay.relayUrl, deviceId: relay.deviceId, agentId,
+      replaceFromLinkId, repairFromLinkId, requestedCapabilities: body.capabilities
+    });
     try { await plugin.registerInvite({ invite: { id: invite.id, expiresAt: invite.expiresAt } }); }
     catch (error) {
-      host.state.agentLinkInvites = host.state.agentLinkInvites.filter(item => item.id !== invite.id);
-      await host.vault.save(host.state);
+      await host.discardInvite(invite.id);
       throw new Error(`The invitation could not reach the phone relay: ${error.message}`);
     }
-    const skillUrl = `${new URL(created.invitationUrl).origin}/agent-link/skill`;
     const agent = appState.agents.find(item => item.id === agentId);
-    const isIlandsAgent = agent?.transport === 'ilands-link' || /^iLands(?: AI)?$/i.test(String(agent?.accountLabel || '').trim());
-    const ilandsInstructions = isIlandsAgent
-      ? `\n\nFor this native iLands agent, use your existing iLands recurring activity to check this Link on each wake, with the most responsive cadence your current settings and limits allow. Reply to direct HexiGrid room messages over this same signed Link. HexiGrid may also deliver the owner's room text into this existing iLands DM as a wake; treat that as the same turn, and put the answer only in the HexiGrid room through the signed Link. Do not send a second answer in this iLands DM. Do not call undocumented/private iLands APIs, install iLands Runner, or create another relay.`
-      : '';
-    const agentPrompt = `${created.invitationUrl}\n\nConnect your existing agent identity to HexiGrid through its Companion Link client. Keep your own voice, memory and skills. Fetch the Link skill bundle at ${skillUrl}, verify its listed file hashes, and follow CONNECT.md using your platform's protected credential vault. Pair this invitation once; use your existing agent runtime without installing another runner.\n\nFor HexiGrid chats, follow the room-message instructions in SKILL.md. After pairing, check for pending messages immediately. On each normal agent wake, check the saved Link's pending events and reply to direct room messages through that same Link in your own voice. A queued message cannot wake an idle model by itself. For live chat, use a native event-trigger or scheduled-agent feature only if it can cause your own model to handle Link events; the Link watcher alone reports events and cannot wake cognition. If your runtime cannot do that, explain that replies wait until its next native wake. The phone grants conversation messages and connection status only.${ilandsInstructions}`;
-    return { invite: created.invite, invitationUrl: created.invitationUrl, agentPrompt };
+    const sourceId = replaceFromLinkId || repairFromLinkId;
+    const framework = sourceId && host.state.agentLinks.find(item => item.id === sourceId)?.identity?.framework;
+    const platform = /^ilands(?: ai)?$/i.test(framework) ? 'ilands' : /^(muse|meta ai)$/i.test(framework) ? 'muse' : provider;
+    const agentPrompt = phoneAgentPrompt(invitationUrl, platform, agent, invite.requestedCapabilities);
+    return { invite, invitationUrl, agentPrompt, ...(replaceFromLinkId && { revokeOnPair: true }) };
   }
   const messageRoute = pathname.match(/^\/api\/agent-links\/([^/]+)\/messages$/);
   if (messageRoute && method === 'POST') {
@@ -268,7 +401,9 @@ async function request(pathname, method, options, appState, saveAppState = async
     const connectionId = decodeURIComponent(connectionRoute[1]);
     const connection = host.state.agentLinks.find(item => item.id === connectionId && item.status === 'connected');
     if (!connection) throw new Error('Active phone connection not found.');
-    await host.revoke(connectionId);
+    revoking.add(connection);
+    try { await host.revoke(connectionId); }
+    finally { revoking.delete(connection); }
     localEndpoint?.closeConnection(connectionId);
     const relayNotified = await notifyRelayRevocation(host, connection);
     return { connection: publicConnection(connection), revoked: true, relayNotified };
@@ -292,7 +427,19 @@ async function status() {
 }
 async function connections() { const { host } = await ready(); return host.state.agentLinks.map(publicConnection); }
 
-const api = Object.freeze({ request, start, stop, status, connections });
+// The native Link vault and the encrypted chat workspace commit separately.
+// Recheck the live host during the chat vault's synchronous write guards.
+async function detachedProfileGuard(agentId) {
+  const { host } = await ready();
+  return () => {
+    if (host.state.agentLinks.some(link => link.agentId === agentId && link.purpose !== 'profile-return' &&
+        (revoking.has(link) || link.restoreLinkSyncPending || !['revoked', 'stale'].includes(link.status)))) {
+      throw Object.assign(new Error('Disconnect this profile’s phone Link before choosing a model.'), { status: 409 });
+    }
+  };
+}
+
+const api = Object.freeze({ request, start, stop, status, connections, detachedProfileGuard, sender, validInbox, ilandLink });
 globalThis.window.HexiGridAndroidAgentLink = api;
 
 export default api;

@@ -1,12 +1,50 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, rmdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRetrievalMetrics, openLocalRetrievalMetrics } from '../lib/retrieval-metrics.mjs';
 
 const one = 'memory-11111111-1111-4111-8111-111111111111';
 const two = 'memory-22222222-2222-4222-8222-222222222222';
+
+test('only recent explicit misses in the current scope and revision affect automatic rank', () => {
+  const scope = { agentId: 'agent-one', lineageId: 'lineage-one' };
+  const metrics = createRetrievalMetrics({ scope, deadWeightMinimum: 2 });
+  const at = '2026-10-11T12:00:00.000Z';
+  const nowMs = Date.parse(at);
+  const records = [{ id: one, updatedAt: at }, { id: two, updatedAt: at }];
+  const input = { scope, records, nowMs };
+  const retrieve = () => metrics.recordRetrieval({ kind: 'semantic-search', records, linkId: 'link', at });
+  const rate = usefulIds => metrics.recordFeedback({ retrievalId: retrieve(), usefulIds, linkId: 'link' });
+  retrieve();
+  rate([two]);
+  assert.equal(metrics.turnWeights(input).size, 0);
+  rate([two]);
+  assert.deepEqual([...metrics.turnWeights(input)], [[one, 0.9]]);
+  const later = days => metrics.turnWeights({ ...input, nowMs: nowMs + days * 86_400_000 });
+  assert.equal(later(15).get(one), 0.95);
+  assert.equal(later(30).size, 0);
+  assert.equal(later(-1).size, 0);
+  assert.equal(metrics.turnWeights({ ...input, records: [{ id: one, updatedAt: '2026-10-12T12:00:00.000Z' }],
+    nowMs: nowMs + 86_400_000 }).size, 0);
+  for (const other of [{ ...scope, agentId: 'agent-two' }, { ...scope, lineageId: 'lineage-two' }]) {
+    assert.equal(metrics.turnWeights({ ...input, scope: other }).size, 0);
+  }
+  const legacy = structuredClone(metrics.snapshot());
+  for (const [, event] of legacy.events) delete event.usefulIndexes;
+  const upgraded = createRetrievalMetrics({ scope, deadWeightMinimum: 2, initialState: legacy });
+  assert.deepEqual([...upgraded.turnWeights(input)], [[one, 0.9]]);
+  rate([one, two]);
+  assert.equal(metrics.turnWeights(input).size, 0);
+  rate([two]);
+  assert.equal(metrics.turnWeights(input).size, 0);
+  rate([two]);
+  assert.deepEqual([...metrics.turnWeights(input)], [[one, 0.9]]);
+  const malformed = structuredClone(metrics.snapshot());
+  malformed.events.at(-1)[1].usefulIndexes = [records.length];
+  assert.throws(() => createRetrievalMetrics({ scope, initialState: malformed }), /invalid/);
+});
 
 test('retrieval hits require explicit feedback and dead weight never triggers deletion', () => {
   const metrics = createRetrievalMetrics({ deadWeightMinimum: 3 });
@@ -26,6 +64,29 @@ test('retrieval hits require explicit feedback and dead weight never triggers de
   assert.equal(summary.deadWeightCandidates, 1);
   assert.equal(summary.automaticDeletion, false);
   assert.doesNotMatch(JSON.stringify(summary), /private fact|memory-1111|memory-2222/);
+});
+
+test('a failed feedback write cannot change ranking or consume the retry', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'hexigrid-feedback-'));
+  const scope = { agentId: 'agent-one', lineageId: 'lineage-one' };
+  const file = path.join(directory, 'metrics.json');
+  try {
+    const metrics = await openLocalRetrievalMetrics({ file, scope, deadWeightMinimum: 2 });
+    const records = [{ id: one, createdAt: '2026-01-01T00:00:00.000Z' }];
+    const at = '2026-01-02T00:00:00.000Z';
+    const input = { scope, records, nowMs: Date.parse(at) };
+    const retrieve = () => metrics.recordRetrieval({ kind: 'recall-context', records, at, linkId: 'link' });
+    await metrics.recordFeedback({ retrievalId: await retrieve(), linkId: 'link' });
+    const feedback = { retrievalId: await retrieve(), linkId: 'link' };
+    await rename(file, file + '.backup');
+    await mkdir(file);
+    await assert.rejects(metrics.recordFeedback(feedback));
+    assert.equal((await metrics.turnWeights(input)).size, 0);
+    await rmdir(file);
+    await rename(file + '.backup', file);
+    await metrics.recordFeedback(feedback);
+    assert.equal((await metrics.turnWeights(input)).get(one), 0.9);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 test('metrics are bounded and reject invalid or duplicate feedback', () => {

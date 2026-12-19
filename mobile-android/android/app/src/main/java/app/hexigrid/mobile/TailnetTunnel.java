@@ -19,6 +19,14 @@ final class TailnetTunnel {
 
     private TailnetTunnel() {}
 
+    // Android extracts only the libraries for the selected ABI. Check before
+    // touching Appctr, whose JNI initializer cannot run on other architectures.
+    static boolean isAvailable(Context context) {
+        String directory = context.getApplicationInfo().nativeLibraryDir;
+        return directory != null && new File(directory, "libgojni.so").isFile()
+            && new File(directory, "libtailscale.so").canExecute();
+    }
+
     static synchronized JSONObject start(Context context, String deviceId) throws Exception {
         Appctr.touch();
         if (!started && !Appctr.isRunning()) {

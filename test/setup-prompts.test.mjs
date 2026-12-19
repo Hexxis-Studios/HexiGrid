@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 
-async function loadPrompts(origin = 'https://hexigrid.test') {
+async function loadPrompts(origin = 'https://hexigrid.test', window = {}) {
   const source = await readFile(new URL('../public/setup-prompts.js', import.meta.url), 'utf8');
-  const context = { window: {}, location: { origin } };
+  const context = { window, location: { origin } };
   vm.runInNewContext(source, context, { filename: 'setup-prompts.js' });
   return context.window.HEXIGRID_SETUP_PROMPTS;
 }
@@ -31,4 +31,24 @@ test('setup prompt uses the current private route and explains a loopback-only f
   assert.match(fallback, /http:\/\/127\.0\.0\.1:4318\/agent-interface\.html/);
   assert.match(fallback, /works only on the HexiGrid host/);
   assert.doesNotMatch(fallback, /stale\.example/);
+});
+
+test('Android setup directs agents to signed Link without copying local or desktop addresses', async () => {
+  const window = {};
+  const prompts = await loadPrompts('https://localhost', window);
+  window.HexiGridAndroidProviderHttp = {};
+  const prompt = prompts.connectHexiGridFor({ tailnet: { running: true, url: 'https://host.example.ts.net/' } });
+  assert.match(prompt, /Android app.*\n.*signed Link.*phone invitation/);
+  assert.doesNotMatch(prompt, /localhost|host\.example|agent-interface|same tailnet/);
+});
+
+test('setup respects existing agents, model consent and chat-specific approval choices', async () => {
+  const { connectHexiGrid } = await loadPrompts();
+  assert.match(connectHexiGrid, /reuse its Link.*Pair an existing agent.*Sync my Ilander.*keep its model and identity/i);
+  assert.match(connectHexiGrid, /Pair a native iLander on Android.*signed Link for Muse and iLands.*Gmail can only send an optional iLands wake notice/);
+  assert.match(connectHexiGrid, /quota or rate limit.*prompt and context.*may charge.*Never enable a backup.*approval/);
+  assert.match(connectHexiGrid, /Plan is read-only.*Build can use tools.*own chat/);
+  assert.match(connectHexiGrid, /workspace default.*agent profile.*Chat override.*that chat only.*Follow defaults/);
+  assert.match(connectHexiGrid, /Always ask.*Review.*Full access.*never grants new access/);
+  assert.doesNotMatch(connectHexiGrid, /\bDots?\b|No prompts within grants|Approve for me/i);
 });

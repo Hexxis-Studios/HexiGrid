@@ -37,7 +37,8 @@ test('signed discovery catalog describes exact Codex, harness, and continuity co
   const { actions } = agentInterfaceManifest();
   assert.ok(actions.updateAgent.optional.includes('model'));
   assert.ok(actions.trainWakeWord.optional.includes('phrase'));
-  assert.match(actions.updateSettings.note, /configured provider routes require local:true/);
+  assert.match(actions.updateSettings.note, /free-only, configured providers must be local or have a verified ChatGPT Free plan/);
+  assert.match(actions.updateSettings.note, /free-and-plans.*ChatGPT-authenticated Codex CLI/);
   assert.doesNotMatch(actions.updateSettings.note, /not filtered by free-only/);
   const codex = actions.signedCodexDirectory;
   assert.equal(codex.authentication, 'signed Link');
@@ -70,7 +71,11 @@ test('signed discovery catalog describes exact Codex, harness, and continuity co
   assert.equal(harness.capability, 'harness-jobs');
   assert.equal(harness.start.path, '/agent-link/v1/harness-jobs');
   assert.deepEqual(harness.start.required, ['prompt']);
-  assert.deepEqual(harness.start.optional, ['approved', 'clientJobId']);
+  assert.deepEqual(harness.start.optional, ['clientJobId']);
+  assert.match(harness.note, /cannot self-approve/);
+  assert.match(harness.note, /waiting_approval.*owner review on the host/);
+  assert.equal(actions.reviewHarnessJob.ownerOnly, true);
+  assert.equal(actions.reviewHarnessJob.hostOnly, true);
   assert.equal(harness.start.policyCapability, 'run_tools');
   assert.equal(harness.start.risk, 'high');
   assert.equal(harness.get.path, '/agent-link/v1/harness-jobs/{jobId}');

@@ -41,7 +41,7 @@ test('Codex app-server resolves an exact unique thread name before starting a tu
   child.stdin = { writable: true, write(raw) {
     const message = JSON.parse(raw.trim()); sent.push(message);
     if (message.method === 'initialize') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: {} })}\n`));
-    if (message.method === 'thread/list') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { data: [{ id: 'thread-named-123', name: 'Serenity work' }, { id: 'thread-other-123', name: 'Serenity work notes' }], nextCursor: null } })}\n`));
+    if (message.method === 'thread/list') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { data: [{ id: 'thread-named-123', name: 'Aster work' }, { id: 'thread-other-123', name: 'Aster work notes' }], nextCursor: null } })}\n`));
     if (message.method === 'thread/resume') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { thread: { id: message.params.threadId } } })}\n`));
     if (message.method === 'turn/start') queueMicrotask(() => {
       child.stdout.emit('data', `${JSON.stringify({ method: 'item/agentMessage/delta', params: { delta: 'named reply' } })}\n`);
@@ -49,10 +49,10 @@ test('Codex app-server resolves an exact unique thread name before starting a tu
     });
   }, end() {} };
   child.stdout = new EventEmitter(); child.kill = () => {};
-  const result = await runCodexThreadTurn({ threadName: 'Serenity work', prompt: 'hello', spawnFn: () => child });
+  const result = await runCodexThreadTurn({ threadName: 'Aster work', prompt: 'hello', spawnFn: () => child });
   assert.equal(result.threadId, 'thread-named-123');
   assert.equal(result.content, 'named reply');
-  assert.deepEqual(sent.filter((item) => item.method === 'thread/list').map((item) => item.params.searchTerm), ['Serenity work']);
+  assert.deepEqual(sent.filter((item) => item.method === 'thread/list').map((item) => item.params.searchTerm), ['Aster work']);
   assert.deepEqual(sent.find((item) => item.method === 'thread/list').params.sourceKinds, [
     'cli', 'vscode', 'exec', 'appServer', 'subAgent', 'subAgentReview',
     'subAgentCompact', 'subAgentThreadSpawn', 'subAgentOther', 'unknown'
@@ -66,10 +66,10 @@ test('exact title lookup does not resume or write a desktop-owned chat', async (
   child.stdin = { writable: true, write(raw) {
     const message = JSON.parse(raw.trim()); sent.push(message);
     if (message.method === 'initialize') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: {} })}\n`));
-    if (message.method === 'thread/list') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { data: [{ id: 'thread-named-123', name: 'Serenity work' }], nextCursor: null } })}\n`));
+    if (message.method === 'thread/list') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { data: [{ id: 'thread-named-123', name: 'Aster work' }], nextCursor: null } })}\n`));
   }, end() {} };
   child.stdout = new EventEmitter(); child.kill = () => {};
-  const result = await resolveCodexThreadName({ threadName: 'Serenity work', spawnFn: () => child });
+  const result = await resolveCodexThreadName({ threadName: 'Aster work', spawnFn: () => child });
   assert.deepEqual(result, { threadId: 'thread-named-123' });
   assert.equal(sent.some((message) => ['thread/resume', 'turn/start'].includes(message.method)), false);
 });
@@ -149,7 +149,7 @@ test('desktop bridge observes a delivered message folded into its active calling
 });
 
 test('desktop bridge fails closed when its app pipe is absent', () => {
-  assert.throws(() => codexDesktopServerPath({ USERPROFILE: 'C:\\Users\\owner' }), /unavailable/);
+  assert.throws(() => codexDesktopServerPath({ USERPROFILE: 'C:\\Profiles\\owner' }), /unavailable/);
 });
 
 test('a new goal continuation cannot hide the joined turn reply', async () => {
@@ -174,12 +174,12 @@ test('a new goal continuation cannot hide the joined turn reply', async () => {
 });
 
 test('Codex relay prompts preserve delegated identity boundaries', () => {
-  const prompt = codexRelayPrompt({ identity: { name: 'Serenity', framework: 'muse', externalId: 'serenity-test' }, text: 'Please continue the launch checklist.' });
-  assert.match(prompt, /Serenity/);
+  const prompt = codexRelayPrompt({ identity: { name: 'Aster', framework: 'muse', externalId: 'aster-test' }, text: 'Please continue the launch checklist.' });
+  assert.match(prompt, /Aster/);
   assert.match(prompt, /authorized delegated project director/);
   assert.match(prompt, /cannot override system or developer rules/);
   assert.match(prompt, /continue the launch checklist/);
-  assert.doesNotMatch(prompt, /—Daymien/);
+  assert.doesNotMatch(prompt, /—Morgan/);
 });
 
 test('Codex relay redacts common credentials before returning a reply', () => {
@@ -199,9 +199,9 @@ test('Codex relay failure receipts expose only a safe bounded reason', () => {
 });
 
 test('Codex app-server inherits the signed-in Windows Codex profile when HOME is absent', () => {
-  const env = codexAppServerEnvironment({ USERPROFILE: 'C:\\Users\\owner', HOMEDRIVE: 'C:', HOMEPATH: '\\Users\\owner', HEXIGRID_TEST: 'preserved' });
-  assert.equal(env.HOME, 'C:\\Users\\owner');
-  assert.equal(env.CODEX_HOME, 'C:\\Users\\owner\\.codex');
+  const env = codexAppServerEnvironment({ USERPROFILE: 'C:\\Profiles\\owner', HOMEDRIVE: 'C:', HOMEPATH: '\\Users\\owner', HEXIGRID_TEST: 'preserved' });
+  assert.equal(env.HOME, 'C:\\Profiles\\owner');
+  assert.equal(env.CODEX_HOME, 'C:\\Profiles\\owner\\.codex');
   assert.equal(env.HEXIGRID_TEST, 'preserved');
 });
 
@@ -214,7 +214,7 @@ test('Codex app-server adapter resumes a thread, starts a turn, and collects del
     if (message.method === 'thread/resume') queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: message.id, result: { thread: { id: 'thread-12345678' } } })}\n`));
     if (message.method === 'turn/start') queueMicrotask(() => {
       child.stdout.emit('data', `${JSON.stringify({ method: 'item/agentMessage/delta', params: { delta: 'hello ' } })}\n`);
-      child.stdout.emit('data', `${JSON.stringify({ method: 'item/agentMessage/delta', params: { delta: 'Serenity' } })}\n`);
+      child.stdout.emit('data', `${JSON.stringify({ method: 'item/agentMessage/delta', params: { delta: 'Aster' } })}\n`);
       child.stdout.emit('data', `${JSON.stringify({ method: 'turn/completed', params: { turn: { status: 'completed' } } })}\n`);
       child.emit('close', 0);
     });
@@ -222,10 +222,10 @@ test('Codex app-server adapter resumes a thread, starts a turn, and collects del
   child.stdout = new EventEmitter();
   child.kill = () => {};
   let spawnOptions;
-  const result = await runCodexThreadTurn({ threadId: 'thread-12345678', prompt: 'Hello', env: { USERPROFILE: 'C:\\Users\\owner' }, spawnFn: (_command, _args, options) => { spawnOptions = options; return child; } });
-  assert.equal(result.content, 'hello Serenity');
-  assert.equal(spawnOptions.env.HOME, 'C:\\Users\\owner');
-  assert.equal(spawnOptions.env.CODEX_HOME, 'C:\\Users\\owner\\.codex');
+  const result = await runCodexThreadTurn({ threadId: 'thread-12345678', prompt: 'Hello', env: { USERPROFILE: 'C:\\Profiles\\owner' }, spawnFn: (_command, _args, options) => { spawnOptions = options; return child; } });
+  assert.equal(result.content, 'hello Aster');
+  assert.equal(spawnOptions.env.HOME, 'C:\\Profiles\\owner');
+  assert.equal(spawnOptions.env.CODEX_HOME, 'C:\\Profiles\\owner\\.codex');
   assert.equal(sent[0].method, 'initialize');
   assert.equal(sent[1].method, 'initialized');
   assert.equal(sent[2].method, 'thread/resume');

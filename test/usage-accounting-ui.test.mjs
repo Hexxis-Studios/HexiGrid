@@ -118,6 +118,30 @@ test('unconfirmed provider reservations are labeled and remain visible in the us
   assert.equal($('#usageTotalMetering').textContent, 'Includes unconfirmed estimates');
   assert.equal(report({ days: 1 }).unconfirmedRequests, 1);
 });
+
+test('unknown usage stays distinct from zero, failed estimates and subsequent backup successes', () => {
+  const { state, $, render, record, report } = fixture();
+  const failed = { ...record('a',1,null,null,null), unconfirmed:true, attemptStatus:'failed' };
+  const rejected = { ...record('a',1,null,null,null), attemptStatus:'rejected' };
+  state.data.usage = [failed,rejected];
+  render();
+  assert.equal($('#usageTotal').textContent, '—');
+  assert.match($('#usageTotalMetering').textContent, /unavailable · 1 failed · 1 rejected/);
+  assert.doesNotMatch($('#usageAgentBreakdown').innerHTML, /0 tokens|NaN|0%|estimates/);
+  state.data.usage.push(record('a',1,400,65,false));
+  render();
+  assert.equal($('#usageTotal').textContent,'465');
+  assert.match($('#usageTotalMetering').textContent, /Partial token count · 1 failed · 1 rejected/);
+  const result = report({days:1});
+  assert.equal(result.requests,3);
+  assert.equal(result.agents[0].rejectedRequests,1);
+  assert.equal(result.failedRequests,1);
+  const ctx = {window:{}};
+  vm.runInNewContext(script, ctx);
+  const row = ctx.window.HexiGridViewRenderers.taskHistoryHtml({id:'task'}, [{id:'run',taskId:'task',
+    status:'completed',usage:[failed,rejected,{model:'backup',inputTokens:400,outputTokens:65}]}]);
+  assert.match(row,/Request failed · Token count unavailable.*Request rejected · Token count unavailable.*backup · 400 in \/ 65 out/);
+});
 test('removed selected agent resets to all before accounting; empty known agent stays empty', () => {
   const { state, $, render, record } = fixture();
   state.data.usage = [record('a', 1, 10, 1, false)];

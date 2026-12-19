@@ -14,7 +14,7 @@ test('existing companion exchanges signed messages through the phone authority a
     await relay.start();
     const { invite, invitationUrl } = await host.createInvite({ baseUrl: `http://127.0.0.1:${relay.localPort}`, deviceId: relay.deviceId });
     relay.registerInvite(invite, { transport: 'companion' });
-    companion = new OutboundCompanionConnection({ inviteUrl: invitationUrl, automaticControl: false });
+    companion = new OutboundCompanionConnection({ inviteUrl: invitationUrl, capabilities: ['messages'], automaticControl: false });
     await companion.connect();
     const paired = await companion.pair({ name: 'QA agent' });
     const queued = await host.queueMessage(paired.connection.id, 'Hello from phone');

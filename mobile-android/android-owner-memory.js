@@ -238,8 +238,17 @@
       if (!Array.isArray(state.agentSkills)) state.agentSkills = [];
       const schema = await skillSchema();
       if (method === 'GET') {
+        if (url.searchParams.get('evaluation') === '1') {
+          return { choices: lineageId ? schema.evaluationSkillChoices(state.agentSkills, { agentId: agent.id, lineageId }) : [] };
+        }
         const skills = lineageId ? schema.listAgentSkills(state.agentSkills, { agentId: agent.id, lineageId,
           includeRetired: url.searchParams.get('includeRetired') === '1' }).sort((a, b) => a.id.localeCompare(b.id)) : [];
+        // The embedded map already receives every page. Validate the local
+        // collection once and pass just the fields its nodes display.
+        if (url.searchParams.get('view') === 'map') {
+          return { skills: skills.map(({id, name, status, whenToUse, procedure, successCheck}) =>
+            ({id, name, status, whenToUse, procedure, successCheck})) };
+        }
         const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : 10;
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) fail(400, 'Skill page size must be from 1 to 20.');
         const after = url.searchParams.get('after');
@@ -258,13 +267,9 @@
         try {
           record = schema.createAgentSkill({ name: body.name, whenToUse: body.whenToUse, procedure: body.procedure, successCheck: body.successCheck },
             { agentId: agent.id, lineageId: scopedLineage, by: 'owner:standalone-vault', why: body.why, at: new Date().toISOString() });
+          schema.assertNoActiveSkillNameCollision(state.agentSkills, record);
         } catch (error) { agent.continuityLineage = previousLineage; throw error; }
         const skill = schema.currentAgentSkill(record);
-        if (state.agentSkills.some(item => item.agentId === agent.id && item.lineageId === scopedLineage &&
-          schema.currentAgentSkill(item).status === 'active' && schema.currentAgentSkill(item).name.toLocaleLowerCase() === skill.name.toLocaleLowerCase())) {
-          agent.continuityLineage = previousLineage;
-          fail(409, 'An active skill with that name already exists for this agent.');
-        }
         const previousSkills = state.agentSkills, previousActivity = state.activity.slice(), previousReceipts = state.receipts.slice();
         state.agentSkills = [record, ...previousSkills];
         addActivity('memory', `A skill was created for ${agent.name}.`);
@@ -290,6 +295,10 @@
         if (![0, 1].includes(depth)) fail(400, 'Skill read depth must be 0 or 1.');
         const skill = schema.currentAgentSkill(record);
         if (depth === 0 && skill.status !== 'active') fail(404, 'Current agent skill is retired.');
+        if (url.searchParams.get('review') === '1') {
+          const { evaluationSkillFingerprint } = await import('/evaluation-fingerprints.mjs');
+          return { skill, reviewFingerprint: await evaluationSkillFingerprint(record, agent.continuityLineage.generation) };
+        }
         return { skill, ...(depth === 1 ? schema.pageAgentSkillRevisions(record, {
           beforeRevision: url.searchParams.has('beforeRevision') ? Number(url.searchParams.get('beforeRevision')) : undefined,
           limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : 10
@@ -302,9 +311,7 @@
         const revised = schema.reviseAgentSkill(record, body.changes, { expectedRevision: body.expectedRevision,
           agentId: agent.id, lineageId, by: 'owner:standalone-vault', why: body.why, at: new Date().toISOString() });
         const skill = schema.currentAgentSkill(revised);
-        if (skill.status === 'active' && state.agentSkills.some((item, itemIndex) => itemIndex !== index && item.agentId === agent.id &&
-          item.lineageId === lineageId && schema.currentAgentSkill(item).status === 'active' &&
-          schema.currentAgentSkill(item).name.toLocaleLowerCase() === skill.name.toLocaleLowerCase())) fail(409, 'An active skill with that name already exists for this agent.');
+        schema.assertNoActiveSkillNameCollision(state.agentSkills, revised, record.id);
         const previousSkills = state.agentSkills, previousActivity = state.activity.slice(), previousReceipts = state.receipts.slice();
         state.agentSkills = previousSkills.map((item, itemIndex) => itemIndex === index ? revised : item);
         addActivity('memory', `A skill was revised for ${agent.name}.`);
@@ -402,10 +409,14 @@
       if (/^\/api\/(?:agents\/[^/]+\/memory-(?:facts|commit)|memory-proposals)(?:\/|$)/.test(options.url.pathname)) {
         let desktopFacts, archiveWarning;
         if (options.url.pathname.startsWith('/api/agents/')) {
-          try { desktopFacts = await window.HexiGridBrowserVault?.readDesktopFacts?.(options.state); }
+          try { desktopFacts = await window.HexiGridBrowserVault?.readDesktopFacts?.(options.state, decodeURIComponent(options.url.pathname.split('/')[3])); }
           catch { archiveWarning = 'Windows backup facts could not be read. Local Android facts are still available.'; }
         }
-        return await (await factMemory()).localFactRequest({ ...options, createLineage: newLineage, desktopFacts, archiveWarning });
+        const writeMemory = (project, authorize, ...details) => options.writeMemory(project, current => {
+          if (current.settings.workMode === 'plan') fail(403, 'Planning mode cannot change memories.');
+          authorize(current);
+        }, ...details);
+        return await (await factMemory()).localFactRequest({ ...options, writeMemory, createLineage: newLineage, desktopFacts, archiveWarning });
       }
       return await dispatch(options);
     }
@@ -449,7 +460,7 @@
     createLineage: newLineage,
     normalizeRoomProject: async value => (await factMemory()).normalizeLocalMemoryProject(value),
     roomFactContext: async (state, agent, room, query) => {
-      const desktopFacts = await window.HexiGridBrowserVault?.readDesktopFacts?.(state).catch(() => []);
+      const desktopFacts = await window.HexiGridBrowserVault?.readDesktopFacts?.(state, agent.id).catch(() => []);
       return (await factMemory()).localRoomFactContext(state, agent, room, query, desktopFacts);
     },
     proposalInstruction: async (room, agent) => (await factMemory()).localProposalInstruction(room, agent),

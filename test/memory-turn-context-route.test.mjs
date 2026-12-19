@@ -343,7 +343,7 @@ test('owner agent model receives only bounded current scoped memory before dispa
       method: 'POST', headers: signedLinkHeaders(pairedBody.token, 'POST', pathname, body), body: JSON.stringify(body)
     });
   };
-  const createdTaskResponse = await linkTask({ operation: 'create', name: 'Signed peer task', prompt: 'Summarize the local model path.' });
+  const createdTaskResponse = await linkTask({ operation: 'create', name: 'Signed peer task', prompt: 'Summarize the greenhouse planting plan.' });
   const createdTask = await createdTaskResponse.json();
   assert.equal(createdTaskResponse.status, 201, JSON.stringify(createdTask));
   const taskRunResponse = await linkTask({ operation: 'run', taskId: createdTask.task.id });
@@ -351,10 +351,15 @@ test('owner agent model receives only bounded current scoped memory before dispa
   assert.equal(taskRunResponse.status, 200, JSON.stringify(taskRun));
   assert.equal(taskRun.ok, true);
   const signedTaskPrompt = captured.at(-1).messages.map((message) => message.content).join('\n');
-  assert.match(signedTaskPrompt, /SCOPED-GREENHOUSE-FACT|OWNER-NOTE-ONLY/,
+  assert.match(signedTaskPrompt, /SCOPED-GREENHOUSE-FACT/,
     'the exact Link can use its own granted memory-read scope for local tasks');
-  assert.doesNotMatch(signedTaskPrompt, /EXCLUDED-OTHER-PROJECT/,
-    'the Link-selected project scope still excludes unrelated project facts');
+  assert.doesNotMatch(signedTaskPrompt, /EXCLUDED-OTHER-PROJECT|OWNER-NOTE-ONLY/,
+    'the Link-selected project excludes other projects and private owner notes');
+  const unrelated = await (await linkTask({ operation: 'create', name: 'Unrelated task', prompt: 'Summarize the local model path.' })).json();
+  const unrelatedRun = await linkTask({ operation: 'run', taskId: unrelated.task.id });
+  assert.equal(unrelatedRun.status, 200);
+  assert.doesNotMatch(captured.at(-1).messages.map(message => message.content).join('\n'),
+    /SCOPED-GREENHOUSE-FACT|EXCLUDED-OTHER-PROJECT|OWNER-NOTE-ONLY/, 'an unrelated task does not recall greenhouse facts');
 
   const disabled = await request(`/api/agents/${encodeURIComponent(agent.id)}`, 'PATCH', { useMemories: false });
   assert.equal(disabled.status, 200, JSON.stringify(disabled.body));

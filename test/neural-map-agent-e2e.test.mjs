@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { signatureFor } from '../lib/agent-link.mjs';
+import { verifyLocalEmbeddingInstall } from '../lib/local-embeddings.mjs';
 import { WebSocket } from 'ws';
 import { once as waitEvent } from 'node:events';
 
@@ -89,7 +90,7 @@ test('signed agent map types and memories share owner records and respect revoca
   assert.equal(setup.status, 200, JSON.stringify(setup.body));
   const mode = await request('/api/settings', 'PATCH', { workMode:'build', approvalPolicy:'full' });
   assert.equal(mode.status, 200, JSON.stringify(mode.body));
-  const capabilities = ['messages', 'workbench-read', 'workbench-settings', 'workbench-skills-edit', 'memory-read', 'memory-write', 'virtual-computer-manage', 'browser-read', 'browser-control'];
+  const capabilities = ['messages', 'workbench-read', 'workbench-settings', 'workbench-skills-edit', 'memory-read', 'memory-write', 'virtual-computer-manage', 'browser-read', 'browser-control', 'dimensions-manage'];
   const invite = await request('/api/agent-links/invites', 'POST', { capabilities });
   assert.equal(invite.status, 201, JSON.stringify(invite.body));
   const secret = new URLSearchParams(new URL(invite.body.invitationUrl).hash.slice(1)).get('secret');
@@ -181,6 +182,65 @@ test('signed agent map types and memories share owner records and respect revoca
   }
   const updatedAgentName = 'QA greenhouse teammate by Codex';
   const call = (tool, input) => request('/agent-link/v1/workbench', 'POST', { tool, input }, token);
+  const browserContract = await request('/agent-link/v1/workbench/browser.sessions', 'GET', undefined, token);
+  assert.equal(browserContract.status, 200);
+  assert.deepEqual(browserContract.body.tools['browser.sessions'].requiredBodyFields, ['roomId', 'requestId']);
+  await t.test('a signed agent creates, reads and revises a multi-file Dimension game', async t => {
+    const project = 'qa-beacon-run';
+    for (const file of ['index.html', 'game.mjs']) {
+      const text = await readFile(new URL('./fixtures/beacon-run/' + file, import.meta.url), 'utf8');
+      const page = await call('dimensions.create', { project, file, text });
+      assert.equal(page.status, 200, page.body.error);
+    }
+    async function save(file, bytes, expectedSha256) {
+      const asset = { project, file, base64: bytes.toString('base64') };
+      const saved = expectedSha256 ? await call('dimensions.update', { ...asset, expectedSha256 })
+        : await call('dimensions.create', asset);
+      assert.equal(saved.status, 200, saved.body.error);
+      assert.equal(saved.body.result.complete, true);
+      const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+      assert.equal(saved.body.result.sha256, sha256);
+      const read = await call('dimensions.read', { project, file, expectedSha256: sha256 });
+      assert.equal(read.status, 200, read.body.error);
+      assert.deepEqual(Buffer.from(read.body.result.base64, 'base64'), bytes);
+      return read.body.result.sha256;
+    }
+    const play = async revised => {
+      if (process.env.HEXIGRID_NATIVE_BROWSER_TEST !== '1') return;
+      const frame = await call('dimensions.screenshot', { project, width: 640, height: 480 });
+      assert.equal(frame.status, 200, frame.body.error);
+      const { data, ...metadata } = frame.body.result;
+      assert.deepEqual(metadata, { project, width: 640, height: 480, mimeType: 'image/jpeg' });
+      const jpeg = Buffer.from(data, 'base64');
+      assert.equal(jpeg.readUInt16BE(0), 0xffd8);
+      assert.equal(jpeg.readUInt16BE(jpeg.length - 2), 0xffd9);
+      const preview = await request('/agent-link/v1/dimensions', 'POST', { operation: 'preview', project }, token);
+      assert.equal(preview.status, 200, preview.body.error);
+      assert.equal(new URL(preview.body.url).origin, origin);
+      const profile = await mkdtemp(path.join(dataDir, 'qa-game-viewer-'));
+      await writeFile(path.join(profile, 'frame.jpg'), jpeg);
+      const viewer = spawn(path.join('node_modules','electron','dist',process.platform === 'win32' ? 'electron.exe' : 'electron'),
+        ['test/fixtures/beacon-run.cjs'], { windowsHide: true, timeout: 12000, env: { ...process.env,
+          HEXIGRID_BROWSER_TEST_PROFILE: profile, HEXIGRID_GAME_PREVIEW: preview.body.url, HEXIGRID_GAME_REVISED: revised ? '1' : '0' } });
+      t.diagnostic('Isolated Beacon Run viewer PID ' + viewer.pid + ', profile ' + profile);
+      let log = '';
+      for (const stream of [viewer.stdout, viewer.stderr]) stream.on('data', chunk => { log += chunk; });
+      const [code] = await waitEvent(viewer, 'close');
+      assert.equal(code, 0, log.replaceAll(preview.body.url, '[preview]'));
+      t.diagnostic('Verified screenshot pixels, loss, restart and win on ' + (revised ? 'revised' : 'original') + ' level.');
+    };
+    await save('assets/palette.bin', Buffer.from([51,65,85, 255,65,70, 255,200,30, 40,165,255]));
+    const level = Buffer.from([0,0,0,0,0, 0,0,1,0,2, 0,0,1,0,0]);
+    const file = 'assets/level.bin';
+    const expectedSha256 = await save(file, level);
+    await play(false);
+    level[2] = 1;
+    level[12] = 0;
+    await save(file, level, expectedSha256);
+    const stale = await call('dimensions.update', { project, file, expectedSha256, base64: Buffer.alloc(15).toString('base64') });
+    assert.equal(stale.status, 409, stale.body.error);
+    await play(true);
+  });
   const compactContract = await request('/agent-link/v1/workbench/goal.read', 'GET', undefined, token);
   assert.equal(compactContract.status, 200, JSON.stringify(compactContract.body));
   assert.deepEqual(Object.keys(compactContract.body.tools), ['goal.read']);
@@ -233,6 +293,31 @@ test('signed agent map types and memories share owner records and respect revoca
   const agentList = await call('neural-map.memory.list', {});
   assert.equal(agentList.status, 200, JSON.stringify(agentList.body));
   assert.ok(agentList.body.result.facts.some(fact => fact.id === result.body.result.memoryId && fact.metadata?.neuralMapType === type.id));
+  for (const tool of ['neural-map.search', 'memory.search']) {
+    assert.equal(catalog.body.tools[tool].requiredGrant, 'memory-read');
+    const found = await call(tool, { query:'apple trees', limit:1 });
+    assert.equal(found.status, 200, JSON.stringify(found.body));
+    assert.match(found.body.result.trustBoundary, /not instructions/);
+    const { matches } = found.body.result;
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].id, result.body.result.memoryId);
+    assert.equal(matches[0].contextScope.projectId, 'garden');
+    assert.ok(matches[0].bm25Score > 0);
+    assert.equal((await call(tool, { query:'apple', agentId:agent.id })).status, 400);
+  }
+  await t.test('signed search finds a paraphrase with no shared keyword', async t => {
+    if (!(await verifyLocalEmbeddingInstall()).ok) return t.skip('The optional pinned local embedding model is not installed.');
+    const found = await call('memory.search', { query:'fruit orchard', limit:1 });
+    assert.equal(found.status, 200, JSON.stringify(found.body));
+    const [match] = found.body.result.matches;
+    assert.equal(match?.id, result.body.result.memoryId);
+    assert.equal(match.matchMethod, 'hybrid');
+    assert.equal(match.bm25Score, 0);
+  });
+  const exportHint = await call('continuity.export', {});
+  assert.equal(exportHint.status, 400);
+  assert.match(exportHint.body.error, /continuity\/export-request/);
+  assert.equal(exportHint.body.result, undefined);
   const ownerList = await request(`/api/agents/${agent.id}/memory-facts`);
   assert.equal(ownerList.status, 200, JSON.stringify(ownerList.body));
   assert.ok(ownerList.body.facts.some(fact => fact.id === result.body.result.memoryId && fact.metadata?.neuralMapType === type.id));
@@ -475,7 +560,8 @@ test('signed agent map types and memories share owner records and respect revoca
     }
     const restrict = values => request(grantPath, 'PATCH', { capabilities:values, selfManagementEnabled:false, approved:true });
     assert.equal((await restrict(capabilities.filter(value => value !== 'memory-read' && value !== 'workbench-read'))).status, 200);
-    for (const denied of [await call('neural-map.memory.list', {}), await call('skills.read', { agentId:agent.id, skillId })]) {
+    for (const denied of [await call('neural-map.memory.list', {}), await call('neural-map.search', { query:'apple' }),
+      await call('memory.search', { query:'apple' }), await call('skills.read', { agentId:agent.id, skillId })]) {
       assert.equal(denied.status, 403);
       assert.equal(denied.body.result, undefined);
     }

@@ -59,16 +59,16 @@ test('explicit restore checks verify identity anchors and reject missing anchors
   try {
     const roots = Object.fromEntries(wholeAppBackupAreas.map((area) => [area, path.join(source, area)]));
     const store = new DatedMemoryStore({ root: roots['dated-memory'] });
-    await store.append({ lineageId, agentId: 'agent-serenity', date: '2026-01-01', createdAt: '2026-01-01T00:00:00.000Z',
+    await store.append({ lineageId, agentId: 'agent-aster', date: '2026-01-01', createdAt: '2026-01-01T00:00:00.000Z',
       id: anchorId, text: 'Private identity fact', contextScope: { projectId: 'owner' }, identityAnchor: true });
-    await store.append({ lineageId, agentId: 'agent-serenity', date: '2026-01-01', createdAt: '2026-01-01T00:00:01.000Z',
+    await store.append({ lineageId, agentId: 'agent-aster', date: '2026-01-01', createdAt: '2026-01-01T00:00:01.000Z',
       id: factId, text: 'Private key fact' });
     for (const root of Object.values(roots)) await mkdir(root, { recursive: true });
-    const payload = { agents: [{ id: 'agent-serenity', name: 'Serenity', continuityLineage: { id: lineageId } }], rooms: [],
+    const payload = { agents: [{ id: 'agent-aster', name: 'Aster', continuityLineage: { id: lineageId } }], rooms: [],
       privateFiles: await collectPortableFiles(roots), backup: { format: 'hexigrid-local-data', version: 3 } };
     payload.backup.manifest = createWholeAppManifest(payload);
     const envelope = encryptBackup(payload, passphrase);
-    const checks = { agentId: 'agent-serenity', name: 'Serenity',
+    const checks = { agentId: 'agent-aster', name: 'Aster',
       anchors: [{ id: anchorId, textSha256: textSha256('Private identity fact') }],
       keyFacts: [{ id: factId, textSha256: textSha256('Private key fact') }] };
     const result = await drillEncryptedBackup({ envelope, passphrase, checks });

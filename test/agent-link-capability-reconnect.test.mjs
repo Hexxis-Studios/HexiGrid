@@ -13,7 +13,7 @@ import { OutboundCompanionConnection } from '../lib/companion-client.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const testRootPrefix = 'hexigrid-link-capability-reconnect-';
 const ownerPassword = 'synthetic-link-capability-test-passphrase';
-const capabilities = ['messages', 'status', 'token-metering'];
+const capabilities = ['messages', 'status', 'token-metering', 'own-profile-sync'];
 const privateTailnet = new URL('./fixtures/private-tailnet.mjs', import.meta.url).href;
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -277,6 +277,10 @@ test('scoped Link capabilities pause, resume, and survive owned-server restart a
     assert.equal((await tokenReport(token)).status, 201, 'signed token measurement should recover when the owner restores token metering');
 
     const withoutMessages = capabilities.filter((item) => item !== 'messages');
+    const sync = () => sendSigned(signedSpec(token, '/agent-link/v1/profile-sync', 'POST',
+      { kind: 'memory', sourceId: 'reconnect-memory', title: 'Reconnect', text: 'Keep this record through restart.' }));
+    const firstWrite = await sync();
+    assert.equal(firstWrite.status, 201, JSON.stringify(firstWrite.body));
     const paused = await ownerSetCapabilities(profileId, connectionId, withoutMessages);
     assert.deepEqual(paused.capabilities, withoutMessages);
     assert.equal((await agentMessage(token, 2)).status, 403, 'the paused messages scope must deny signed messages');
@@ -313,6 +317,12 @@ test('scoped Link capabilities pause, resume, and survive owned-server restart a
     assert.equal(resumedByToken.status, 200, 'the exact old signed token should survive the server restart');
     assert.equal(resumedByToken.body.connection.id, connectionId);
     assert.equal(resumedByToken.body.connection.authorizationStatus, 'connected');
+    const orientation = await sendSigned(signedSpec(token, '/agent-link/v1/orientation'));
+    assert.equal(orientation.body.orientation.profileSync.path, '/agent-link/v1/profile-sync');
+    const retry = await sync();
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.equal(retry.body.record.changed, false);
+    assert.equal(retry.body.record.id, firstWrite.body.record.id);
 
     const afterRestart = await ownerLink(connectionId);
     assert.equal(afterRestart.authorizationStatus, 'connected');

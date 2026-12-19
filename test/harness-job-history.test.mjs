@@ -21,7 +21,7 @@ test('bounded history retains exact result identity without prompts or credentia
 });
 
 test('restart interrupts pending jobs without retaining partial output or scheduling replay', () => {
-  for (const status of ['queued', 'running']) {
+  for (const status of ['waiting_approval', 'queued', 'running']) {
     const [record] = retainedHarnessJobs([job(status)], { recover: true, timestamp });
     assert.equal(record.status, 'interrupted'); assert.equal(record.output, '');
     assert.match(record.error, /Review before submitting/); assert.equal('nextRunAt' in record, false);

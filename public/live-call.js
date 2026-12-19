@@ -9,6 +9,7 @@
   let listeningRequested = false;
   let recognitionAttempt = 0;
   let turnController = null;
+  let selectionRevision = 0;
   let finishTurnVoice = null;
   let transcript = [];
   let pendingFrame = '';
@@ -103,6 +104,8 @@
     const ready = connected && presence.state === 'online' && bridge.enabled === true && missing.length === 0;
     let reason = '';
     if (!connected) reason = 'Reconnect this agent to call';
+    else if (presence.state === 'status-off') reason = 'Allow status updates in Manage access to check call availability';
+    else if (presence.state === 'sync-pending') reason = 'Wait for this pairing to finish syncing';
     else if (presence.state !== 'online') reason = 'Wait for the agent to reconnect';
     else if (missing.length) reason = 'Allow microphone and speaker access for this agent';
     else if (!bridge.enabled) reason = 'Turn on Computer access to call';
@@ -118,15 +121,26 @@
     return { ready: enabled, reason: enabled ? 'Ready to call' : 'Calling is off' };
   }
 
-  function renderCallDirectory() {
+  let lastDirectoryPoll = '';
+  function renderCallDirectory({ poll = false } = {}) {
+    // Incoming calls still ring in every view. Only the visible phonebook needs
+    // portraits, voice pickers and sorting when an incoming call changes.
+    if (state.activeView && state.activeView !== 'live') { lastDirectoryPoll = ''; return; }
     const root = document.querySelector('#callDirectoryList');
     if (!root || !state.data) return;
+    const participants = window.HexiGridIncomingVoiceCall?.participants?.() || [];
+    const callInProgress = Boolean(directCall || window.HexiGridIncomingVoiceCall?.hasLiveCall?.());
+    // Preserve keyboard focus even on the first unchanged poll after opening Calls.
+    const directoryLinks = callLinks();
+    const digest = JSON.stringify([callInProgress, participants.map(item => [item.linkId, item.onHold]),
+      directoryLinks.map(link => [link.id, link.agentId, callReadiness(link), link.grantedCapabilities || link.capabilities])]);
+    if (poll && digest === lastDirectoryPoll) return;
+    lastDirectoryPoll = digest;
     const profiles = state.data.agents || [];
     const profilesById = new Map(profiles.map(agent => [agent.id, agent]));
-    const allLinks = callLinks().filter(link => profilesById.has(link.agentId));
+    const allLinks = directoryLinks.filter(link => profilesById.has(link.agentId));
     const hidden = hiddenCallProfiles();
-    const participants = window.HexiGridIncomingVoiceCall?.participants?.() || [];
-    const participantIds = new Set(participants.map(item => item.linkId));
+    const participantIds = new Map(participants.map(item => [item.linkId, item]));
     const contacts = allLinks.map(link => {
       const agent = profilesById.get(link.agentId);
       return { link, agent, name: phoneBookName(agent), readiness: callReadiness(link) };
@@ -150,10 +164,9 @@
       root.innerHTML = `<li class="call-directory__empty">${removed.length ? 'Your phonebook is empty. Open Removed contacts below to restore an agent.' : 'No paired agents yet. Connect an agent in <strong>Agents</strong>, then it will appear here.'}</li>`;
       return;
     }
-    const callInProgress = Boolean(directCall || window.HexiGridIncomingVoiceCall?.hasLiveCall?.());
     const content = links.map(({ link, agent, name, readiness }) => {
       const selected = selectedCallLinkId === link.id || (!selectedCallLinkId && readiness.ready);
-      const participant = participants.find(item => item.linkId === link.id);
+      const participant = participantIds.get(link.id);
       const canCall = readiness.ready && !callStartBusy && !participant && !directCall;
       const callStatus = participant ? (participant.onHold ? 'On hold' : 'In call')
         : [readiness.label, readiness.reason].filter(Boolean).join(' · ');
@@ -181,18 +194,18 @@
     if (agentItem.voiceProfile?.voiceName?.startsWith('supertonic-3:')) window.HexiGridExpressiveVoice?.preparePlayback();
     callStartBusy = true; renderCallDirectory();
     try {
-      let callRoom = transcriptRoomId
+      const callRoom = transcriptRoomId
         ? state.data.rooms.find(room => room.id === transcriptRoomId && !room.archived && room.agentIds?.includes(agentId))
         : null;
       if (transcriptRoomId && !callRoom) throw new Error('Choose an active chat that includes this agent, or save the call in a new chat.');
-      if (!callRoom) callRoom = await createCallTranscriptRoom(agentItem);
-      renderSelectors();
-      document.querySelector('#liveAgentSelect').value = agentId;
-      document.querySelector('#liveRoomSelect').value = callRoom.id;
       stopListening();
-      directCall = { agentId, roomId: callRoom.id, muted: false, waiting: false,
+      // A new call has no transcript until the first spoken or typed message.
+      directCall = { agentId, roomId: transcriptRoomId, muted: false, waiting: false,
         sessionId: window.HexiGridAndroidCall ? crypto.randomUUID() : '',
       };
+      renderSelectors();
+      document.querySelector('#liveAgentSelect').value = agentId;
+      document.querySelector('#liveRoomSelect').value = transcriptRoomId;
       const tools = document.querySelector('.call-tools-disclosure');
       if (tools) tools.open = true;
       saveAndroidCallSnapshot();
@@ -223,7 +236,8 @@
       turnController?.abort();
       finishTurnVoice = null;
       window.HexiGridLiveVoice?.stop();
-      setStatus('Call ended. The conversation is saved in Chat.');
+      if (!call.roomId) renderSelectors();
+      setStatus(call.roomId ? 'Call ended. The conversation is saved in Chat.' : 'Call ended.');
       renderCallDirectory();
     }
     if (!serviceEnded) return window.HexiGridAndroidCall?.stop?.({ sessionId: call?.sessionId || '' }).catch?.(() => {
@@ -232,11 +246,16 @@
   }
 
   async function createCallTranscriptRoom(agentItem) {
+    const timestamp = now().slice(0, 19).replace('T', ' ') + ' UTC';
+    const base = `Call · ${agentItem.name}`;
+    let name = `${base} · ${timestamp}`;
+    for (let n = 2; state.data.rooms.some(room => room.name === name); n++) name = `${base} (${n}) · ${timestamp}`;
     const { room } = await api('/api/rooms', { method: 'POST',
-      body: JSON.stringify({ name: `Call · ${agentItem.name}`, description: 'Call transcript', agentIds: [agentItem.id] }) });
-    state.data.rooms.push(room);
-    renderSelectors();
-    return room;
+      body: JSON.stringify({ name, description: 'Call transcript', agentIds: [agentItem.id] }) });
+    // The room event can refresh the list before this POST returns.
+    const existing = state.data.rooms.find(item => item.id === room.id);
+    if (!existing) state.data.rooms.push(room);
+    return existing || room;
   }
 
   function callCanContinueInBackground() {
@@ -272,21 +291,23 @@
 
     const agent = (state.data.agents || []).find(item => item.id === snapshot?.agentId);
     const room = (state.data.rooms || []).find(item => item.id === snapshot?.roomId);
-    if (!agent || !room || room.archived || !room.agentIds?.includes(agent.id) || snapshot?.sessionId !== nativeState.sessionId || !nativeState.sessionId) {
+    const awaitingFirstMessage = snapshot?.roomId === '';
+    if (!agent || (!awaitingFirstMessage && (!room || room.archived || !room.agentIds?.includes(agent.id))) ||
+        snapshot?.sessionId !== nativeState.sessionId || !nativeState.sessionId) {
       clearAndroidCallSnapshot();
       await window.HexiGridAndroidCall.stop({ sessionId: nativeState.sessionId }).catch(() => {});
       setStatus('An interrupted call ended because its conversation could not be restored.', true);
       return;
     }
 
-    directCall = { agentId: agent.id, roomId: room.id, sessionId: nativeState.sessionId,
+    directCall = { agentId: agent.id, roomId: snapshot.roomId, sessionId: nativeState.sessionId,
       muted: nativeState.muted === true, waiting: false, background: document.hidden === true,
     };
     renderSelectors();
     const agentSelect = document.querySelector('#liveAgentSelect');
     const roomSelect = document.querySelector('#liveRoomSelect');
     if (agentSelect) agentSelect.value = agent.id;
-    if (roomSelect) roomSelect.value = room.id;
+    if (roomSelect) roomSelect.value = snapshot.roomId;
     if (typeof showView === 'function') showView('live');
     renderCallDirectory();
     saveAndroidCallSnapshot();
@@ -395,6 +416,7 @@
   }
 
   async function requestCallFromChat({ agentId, roomId, transcriptDestination = 'this-chat' } = {}) {
+    if (directCall || callStartBusy) return;
     const agentItem = (state.data?.agents || []).find(item => item.id === agentId);
     if (!agentItem) throw new Error('This agent profile is no longer available.');
     const transcriptRoomId = transcriptDestination === 'this-chat' ? String(roomId || '') : '';
@@ -462,9 +484,13 @@
     const priorRoom = roomSelect.value || selectedRoom()?.id;
     agentSelect.innerHTML = state.data.agents.length ? state.data.agents.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(agentListLabel(item))} · ${escapeHtml(item.accountLabel || 'Local profile')}</option>`).join('') : '<option value="">No agents connected yet</option>';
     const rooms = state.data.rooms.filter((item) => !item.archived);
-    roomSelect.innerHTML = rooms.length ? rooms.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join('') : '<option value="">Create a room when you send</option>';
+    const pending = directCall && !directCall.roomId;
+    const options = rooms.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(callRoomDisplayName(item))}</option>`).join('');
+    roomSelect.innerHTML = pending ? '<option value="">New call chat on first message</option>' + options
+      : options || '<option value="">Create a room when you send</option>';
     if ([...agentSelect.options].some((option) => option.value === priorAgent)) agentSelect.value = priorAgent;
-    if ([...roomSelect.options].some((option) => option.value === priorRoom)) roomSelect.value = priorRoom;
+    if (pending) roomSelect.value = '';
+    else if ([...roomSelect.options].some((option) => option.value === priorRoom)) roomSelect.value = priorRoom;
     const presence = document.querySelector('#liveAgentPresence');
     if (presence) presence.textContent = selectedAgent() ? agentListLabel(selectedAgent()) : 'Choose an agent';
     const modelStage = document.querySelector('#liveAvatarModel');
@@ -684,8 +710,9 @@
   }
 
   function captureFrame() {
-    pendingFrame = frameFromPreview();
-    if (!pendingFrame) return setStatus('Wait for the preview to appear, then try again.', true);
+    const frame = frameFromPreview();
+    if (!frame) return setStatus('Wait for the preview to appear, then try again.', true);
+    pendingFrame = frame;
     const preview = document.querySelector('#liveFramePreview'); if (preview) { preview.src = pendingFrame; preview.hidden = false; }
     const clear = document.querySelector('#liveClearFrame'); if (clear) clear.hidden = false;
     const capture = document.querySelector('#liveCaptureFrame'); if (capture) capture.textContent = 'Replace attached frame';
@@ -693,30 +720,62 @@
     updatePrivacy();
   }
 
-  async function ensureRoom(agentItem) {
-    let room = selectedRoom();
+  async function ensureRoom(agentItem, call) {
+    if (call) {
+      if (!call.roomId) {
+        // Two submissions during the first POST must share this call's room.
+        call.creatingRoom ??= createCallTranscriptRoom(agentItem);
+        let created;
+        try { created = await call.creatingRoom; }
+        finally { call.creatingRoom = null; }
+        if (directCall !== call) return null;
+        call.roomId = created.id;
+        saveAndroidCallSnapshot();
+        renderSelectors();
+        document.querySelector('#liveRoomSelect').value = created.id;
+      }
+      const destination = selectedRoom();
+      if (destination?.id !== call.roomId || !destination.agentIds.includes(agentItem.id)) return null;
+      return destination;
+    }
+    const room = selectedRoom();
     if (!room) {
-      const response = await api('/api/rooms', { method: 'POST', body: JSON.stringify({ name: `Live · ${agentItem.name}`, description: 'A local live session created by HexiGrid.' }) });
-      state.data.rooms.push(response.room); room = response.room;
-      document.querySelector('#liveRoomSelect').value = room.id;
+      const response = await api('/api/rooms', { method: 'POST', body: JSON.stringify({ name: `Live · ${agentItem.name}`, description: 'A local live session created by HexiGrid.', agentIds: [agentItem.id] }) });
+      state.data.rooms.push(response.room);
+      renderSelectors();
+      document.querySelector('#liveRoomSelect').value = response.room.id;
+      return response.room;
     }
-    if (!room.agentIds.includes(agentItem.id)) {
-      const response = await api(`/api/rooms/${room.id}`, { method: 'PATCH', body: JSON.stringify({ agentIds: [...room.agentIds, agentItem.id] }) });
-      Object.assign(room, response.room);
-    }
-    return room;
+    if (room.agentIds.includes(agentItem.id)) return room;
+
+    const revision = selectionRevision;
+    const { id, name, memoryProjectId } = room;
+    const { id: agentId, name: agentName } = agentItem;
+    const members = [...room.agentIds];
+    if (listeningRequested) stopListening();
+    if (!await userConfirm(`Add ${agentName} to “${name}”?`,
+      `Sending this message adds ${agentName} to the chat. The agent may receive earlier messages as context.`, 'Add and send')) return null;
+    const current = selectedRoom();
+    if (revision !== selectionRevision || current?.id !== id || current.name !== name ||
+        current.memoryProjectId !== memoryProjectId || current.agentIds.length !== members.length ||
+        members.some((member, i) => member !== current.agentIds[i]) ||
+        selectedAgent()?.id !== agentId || selectedAgent()?.name !== agentName) return null;
+    // Both runtimes add the selected agent when saving the message, preserving other members.
+    return current;
   }
 
-  async function sendToAgent(content) {
+  async function sendToAgent(content, input) {
     const agentItem = selectedAgent();
     if (!agentItem) return setStatus('Add an agent first, then start a live session.', true);
     const message = String(content || '').trim(); if (!message) return;
+    const autoFrame = document.querySelector('#liveAutoFrame')?.checked;
+    const turnFrame = autoFrame ? frameFromPreview() : pendingFrame;
+    if (autoFrame && !turnFrame) return setStatus('Message not sent. Wait for a fresh preview or turn off automatic frames.', true);
+    if (turnFrame && isLinkedRoomAgent(agentItem)) {
+      return setStatus('Message not sent. Paired chat accepts text only. Remove the frame or turn off automatic frames.', true);
+    }
     const activeCall = directCall?.agentId === agentItem.id ? directCall : null;
     if (activeCall) { activeCall.waiting = true; stopListening(); renderCallDirectory(); }
-    if (document.querySelector('#liveAutoFrame')?.checked) {
-      const freshFrame = frameFromPreview();
-      if (freshFrame) pendingFrame = freshFrame;
-    }
     if (turnController) turnController.abort();
     if (finishTurnVoice) {
       finishTurnVoice = null;
@@ -724,7 +783,7 @@
     }
     const turn = new AbortController();
     turnController = turn;
-    const turnFrame = pendingFrame;
+    const stagedFrame = pendingFrame;
     const current = () => turnController === turn && (!activeCall || directCall === activeCall);
     let resumed = false;
     const resume = () => {
@@ -734,12 +793,19 @@
       renderCallDirectory();
       if (!activeCall.muted && (document.visibilityState === 'visible' || callCanContinueInBackground())) startListening();
     };
-    addEntry('user', message, null, 'You');
-    setStatus(`${agentItem.name} is thinking…`);
     try {
-      const room = await ensureRoom(agentItem);
+      const room = await ensureRoom(agentItem, activeCall);
       turn.signal.throwIfAborted();
-      let response = await api(`/api/rooms/${room.id}/messages/user`, { method: 'POST', signal: turn.signal, body: JSON.stringify({ content: message, agentIds: [agentItem.id] }) });
+      if (!room || (input && input.value !== content)) {
+        resume();
+        return setStatus('Message not sent. Review the selected agent and chat before trying again.');
+      }
+      const model = modelInfo(agentItem.model);
+      if (turnFrame && model?.browser) throw new Error('Message not sent. This on-device model connection accepts text only. Choose a vision-capable API model to attach a frame.');
+      if (input) input.value = '';
+      addEntry('user', message, null, 'You');
+      setStatus(`${agentItem.name} is thinking…`);
+      let response = await api(`/api/rooms/${room.id}/messages/user`, { method: 'POST', signal: turn.signal, body: JSON.stringify({ content: message, agentIds: [agentItem.id], expectedMemoryProjectId: room.memoryProjectId || null }) });
       turn.signal.throwIfAborted();
       Object.assign(room, response.room);
       const latestUser = room.messages.findLast(item => item.role === 'user');
@@ -749,10 +815,8 @@
         throw new Error('The chat changed before the call reply started. Send your request again.');
       }
       const trace = { roomId: room.id, parentMessageId, turnRequestId: crypto.randomUUID() };
-      const previousReplies = new Set(room.messages.filter(item => item.role === 'agent').map(item => item.id));
-      const model = modelInfo(agentItem.model);
+      const previousReplies = new Set(room.messages.map(item => item.id));
       if (model?.browser) {
-        if (turnFrame) throw new Error('This on-device model connection accepts text only. Choose a vision-capable API model to attach a frame.');
         const generated = await window.HexiGridBrowserChat.completeTurn({ agent: agentItem, room, settings: state.data.settings, memories: state.data.memories, model, modelId: model.remoteModel, ...trace, signal: turn.signal, spokenReply: Boolean(activeCall && !model.androidApp) });
         turn.signal.throwIfAborted();
         response = await api(`/api/rooms/${room.id}/messages/browser`, { method: 'POST', signal: turn.signal, body: JSON.stringify({ agentId: agentItem.id, content: generated.content, inputTokens: generated.inputTokens, outputTokens: generated.outputTokens, inputText: message, outputText: generated.content, usageReservationId: generated.usageReservationId, workspaceContextTag: generated.workspaceContextTag, elapsedMs: generated.elapsedMs, ...trace }) });
@@ -762,8 +826,9 @@
       turn.signal.throwIfAborted();
       Object.assign(room, response.room);
       const replies = response.replies ?? (response.message ? [response.message] : room.messages);
-      const reply = replies.findLast(item => item.role === 'agent' && item.agentId === agentItem.id &&
-        (!item.turnRequestId || item.turnRequestId === trace.turnRequestId) && !previousReplies.has(item.id));
+      const reply = replies.findLast(item => (item.role === 'agent' || item.delivery === 'failed') &&
+        item.agentId === agentItem.id && (!item.turnRequestId || item.turnRequestId === trace.turnRequestId) && !previousReplies.has(item.id));
+      if (reply?.delivery === 'failed') throw new Error(reply.content || 'The agent could not reply. Check its connection and try again.');
       let speaking = false;
       if (reply) {
         addEntry('agent', reply.content, agentItem.id, agentItem.name);
@@ -778,7 +843,7 @@
         if (!speaking) finish();
       }
       if (!speaking) resume();
-      if (pendingFrame === turnFrame) clearFrame();
+      if (pendingFrame === stagedFrame) clearFrame();
       if (current() && !speaking) setStatus('Ready');
       if (typeof renderAll === 'function') renderAll({ preserveCommunication: true });
     } catch (error) {
@@ -889,6 +954,7 @@
         if (context.destination === 'new-chat' && !context.roomId) {
           room = await createCallTranscriptRoom(agentItem);
           context.roomId = room.id;
+          renderSelectors();
         } else {
           room = state.data.rooms.find(item => item.id === context.roomId && !item.archived && item.agentIds?.includes(agentItem.id));
           if (!room) throw new Error('The selected chat is no longer available. Choose a new call chat.');
@@ -1010,10 +1076,18 @@
       if (action === 'clear-transcript') clearTranscript();
       if (action === 'delete-transcript') deleteTranscript(button.dataset.transcriptId);
     });
-    document.addEventListener('submit', (event) => { if (event.target.id !== 'liveMessageForm') return; event.preventDefault(); const input = document.querySelector('#liveMessageInput'); const value = input.value.trim(); input.value = ''; sendToAgent(value); });
+    document.addEventListener('submit', (event) => {
+      if (event.target.id !== 'liveMessageForm') return;
+      event.preventDefault();
+      const input = document.querySelector('#liveMessageInput');
+      void sendToAgent(input.value, input);
+    });
     document.addEventListener('change', (event) => {
       if (event.target.matches('#liveAgentSelect, #liveRoomSelect, #liveRemoteSpeech')) {
-        if (directCall && event.target.matches('#liveAgentSelect, #liveRoomSelect')) endDirectCall();
+        if (event.target.matches('#liveAgentSelect, #liveRoomSelect')) {
+          ++selectionRevision;
+          if (directCall) endDirectCall();
+        }
         const listening = recognitionActive || listeningRequested;
         stopListening();
         if (listening) setStatus('Dictation stopped. Start listening again with the new selection.');
@@ -1052,6 +1126,10 @@
       }
     });
     window.addEventListener('hexigrid:view-change', event => {
+      if (event.detail?.view === 'live') {
+        renderSelectors();
+        renderSavedTranscripts();
+      }
       if (window.HexiGridAndroidProviderHttp && event.detail?.previousView === 'live' && event.detail.view !== 'live') {
         releasePreviews({ discardFrame: true });
       }
@@ -1078,7 +1156,11 @@
     });
   }
 
-  window.addEventListener('hexigrid:rendered', () => { mount(); renderSelectors(); renderSavedTranscripts(); void restoreAndroidCallAfterReload(); });
+  window.addEventListener('hexigrid:rendered', () => {
+    if (!mounted) mount();
+    else if (!state.activeView || state.activeView === 'live') { renderSelectors(); renderSavedTranscripts(); }
+    void restoreAndroidCallAfterReload();
+  });
   function editCallAvatar(linkId) {
     const item = agentForLink(linkId);
     if (!item) return;

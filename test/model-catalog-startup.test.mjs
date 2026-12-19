@@ -3,21 +3,39 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-const start = source.indexOf('function providerConnectionLabel(');
-const end = source.indexOf('\nfunction modelInfo', start);
-assert.ok(start >= 0 && end > start, 'exercise the production model catalog helper');
-
+const source = await readFile(new URL('../public/model-selection.js', import.meta.url), 'utf8');
+const costPolicy = await readFile(new URL('../public/model-cost-policy.js', import.meta.url), 'utf8');
 function getAvailableModels(data) {
-  const helper = vm.runInNewContext(`${source.slice(start, end)}; availableModels`, {
-    state: { data }, providerCanAnswer: () => true
-  });
+  const context = vm.createContext({ state: { data }, providerCanAnswer: () => true });
+  context.window = context;
+  vm.runInContext(costPolicy, context);
+  vm.runInContext(source, context);
+  const helper = context.availableModels;
   return Array.from(helper());
 }
 
 test('model catalog rendering tolerates the UI loading before bootstrap data arrives', () => {
   assert.deepEqual(getAvailableModels(null), []);
   assert.deepEqual(getAvailableModels({ modelCatalog: [], providers: [] }), []);
+});
+
+test('profile dropdown allows ChatGPT and Codex plans without enabling paid API options', () => {
+  const base = { enabled: true, name: 'Account', modelIds: ['listed'], baseUrl: 'https://api.openai.com/v1' };
+  const data = { settings: { modelPolicy: 'free-only' }, providers: [
+    { ...base, id: 'go', apiStyle: 'chatgpt-plan', chatGPTPlanAtSignIn: 'go' },
+    { ...base, id: 'key', apiStyle: 'openai-responses', chatGPTPlanLabel: 'go' }
+  ], modelCatalog: [{ id: 'cli', harnessId: 'codex', label: 'Codex', planAccess: true, free: false }] };
+  const context = vm.createContext({ state: { data }, providerCanAnswer: () => true, escapeHtml: String });
+  context.window = context;
+  vm.runInContext(costPolicy, context);
+  vm.runInContext(source, context);
+  const blocked = id => context.modelOptions('').split('<option ').find(row => row.startsWith('value="' + id + '"')).split('>')[0].includes('disabled');
+  for (const [policy, plans, keys] of [['free-only', true, true], ['free-and-plans', false, true], ['all-models', false, false]]) {
+    data.settings.modelPolicy = policy;
+    assert.equal(blocked('cli'), plans);
+    assert.equal(blocked('provider:go:listed'), plans);
+    assert.equal(blocked('provider:key:listed'), keys);
+  }
 });
 
 test('identical model names from two ChatGPT connections stay separately assignable', () => {

@@ -76,6 +76,8 @@ test('owner profile edits invalidate another owner view and stay private', {time
     section(app, 'function safeAgentColor(', 'window.HexiGridAgentProfileAvatar =') +
     section(view, '  function linkPresence(', '  function orderAgents(') +
     'window.HexiGridViewRenderers.linkPresence = linkPresence;\n' + calls +
+    section(chat, 'const roomDateTime =', 'function replyEmoji(') +
+    section(chat, 'function chatAgentNameCounts(', 'function messageAgent(') +
     section(chat, 'function isCallTranscriptRoom(', "if (typeof document !== 'undefined')") +
     'let actionRecordsRequest = null, actionRecordsFailed = false;\n' +
     section(records, '  function renderActionRecords()', '  const selectedLiveAgent'), context);
@@ -130,9 +132,8 @@ test('owner profile edits invalidate another owner view and stay private', {time
   assert.equal(await status(reviewRoute, { ...approval, approved: false }), 409);
   assert.equal(await status(`/api/agents/${other.id}/profile-draft`, approval), 409);
   assert.equal(await status(reviewRoute, { ...approval, changes: { rules: 'Changed a different field' } }), 400);
+  // A legacy global agent mode must not block this authenticated owner's edit.
   await request('/api/settings', 'PATCH', { workMode: 'plan' });
-  assert.equal(await status(reviewRoute, approval), 403);
-  await request('/api/settings', 'PATCH', { workMode: 'converse' });
 
   const reviewContext = vm.createContext({
     state: { data: { agents: [currentAgent] } }, escapeHtml: String, activeRoom: () => updatedRoom,

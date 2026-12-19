@@ -33,11 +33,13 @@
     <link rel="stylesheet" href="/styles.css" />
     <link rel="stylesheet" href="/identity.css" />
     <link rel="stylesheet" href="/brand-motion.css" />
+    <link rel="stylesheet" href="/workspace-finish.css" />
     <link rel="stylesheet" href="/interactions.css" />
     <link rel="stylesheet" href="/boot-layer.css" />
     <link rel="stylesheet" href="/boot-loader.css" />
     <link rel="stylesheet" href="/dimensions.css" />
     <link rel="stylesheet" href="/live-communication.css" />
+    <link rel="stylesheet" href="/entertainment.css" />
     <link rel="stylesheet" href="/incoming-voice-call.css" />
     <link rel="stylesheet" href="/hexispace-embed.css" />
     <script src="/hexispace-embed-mode.js"></script>
@@ -86,6 +88,7 @@
           <img src="/brand-icosahedron.svg" alt="" />
         </div>
         <strong>HexiGrid</strong>
+        <small id="mobileWorkspaceProgress" role="status" hidden>Syncing changes…</small>
       </div>
       <button
         class="mobile-help"
@@ -167,6 +170,14 @@
           <button class="ghost-button" type="button" data-action="close-owner-editor" aria-label="Close profile editor"><span data-icon="close" aria-hidden="true"></span></button>
         </dialog>
         <div id="toast" class="toast" role="status"></div>
+        <aside id="computerRequest" class="computer-request" aria-label="Computer access request" hidden>
+          <strong aria-live="polite"></strong>
+          <p></p>
+          <div class="module-actions">
+            <button type="button" class="primary-button" data-allow>Allow sharing</button>
+            <button type="button" class="ghost-button" data-decline>Decline</button>
+          </div>
+        </aside>
         <div id="deviceNotice" class="device-notice hidden">
           <strong>Phone mode</strong><span id="deviceNoticeText"></span
           ><button data-action="dismiss-device-notice" aria-label="Dismiss">
@@ -268,6 +279,18 @@
         <section id="view-overview" class="view">
           <div class="command-strip" id="overviewCommand">
             <div class="command-main">
+              <svg viewBox="0 0 64 64" class="goal-orbit" aria-hidden="true" focusable="false">
+                <circle cx="32" cy="32" r="24" fill="currentColor" fill-opacity=".05" stroke="currentColor" stroke-opacity=".25"/>
+                <g class="orbit-ring">
+                  <ellipse cx="32" cy="32" rx="34" ry="13" fill="none" stroke="currentColor" stroke-width="1.2"/>
+                  <circle cx="61" cy="25" r="3" fill="currentColor"/>
+                </g>
+                <g stroke-linejoin="round" stroke="currentColor" stroke-width="1.5">
+                  <path fill="var(--surface)" d="M32 11 49 25 45 44 25 50 13 34 18 20Z"/>
+                  <path fill="currentColor" fill-opacity=".16" d="M32 11 39 31 25 50 18 20 39 31 49 25M39 31 45 44M13 34 25 50 39 31Z"/>
+                  <path fill="var(--mint)" fill-opacity=".3" d="M39 31 25 50 45 44Z"/>
+                </g>
+              </svg>
               <div class="hero-kicker">CURRENT GOAL</div>
               <h2 id="activeGoalTitle">No active goal</h2>
               <p id="activeGoalMeta">
@@ -287,21 +310,41 @@
           <div class="metric-grid">
             <button class="metric-card dashboard-metric" type="button" data-view-target="agents">
               <div class="metric-label">AGENTS READY</div>
+              <svg class="metric-solid" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+                <path d="m24 3 18 11v20L24 45 6 34V14Z" fill-opacity=".07"/>
+                <path d="m24 3 10 26-10 16-10-16ZM6 14l28 15 8-15-28 15-8-15h36M6 34l8-5h20l8 5" fill-opacity=".15"/>
+                <path d="M6 14h36L24 3Z" fill-opacity=".28"/>
+              </svg>
               <div class="metric-value" id="metricConnected">0</div>
               <div class="metric-meta" id="metricAgentsMeta">Add your first agent</div>
             </button>
             <button class="metric-card dashboard-metric" data-view-target="tasks">
               <div class="metric-label">ACTIVE WORK</div>
+              <svg class="metric-solid" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+                <path d="m24 4 18 10v20L24 44 6 34V14Z" fill-opacity=".08"/>
+                <path d="m6 14 18 10 18-10-18-10ZM24 24v20" fill-opacity=".24"/>
+                <path d="m6 24 18 10 18-10M15 9l18 10v20M33 9 15 19v20" fill="none"/>
+              </svg>
               <div class="metric-value" id="overviewRunningTasks">0</div>
               <div class="metric-meta" id="overviewTaskMeta">0 scheduled · 0 awaiting approval · 0 paused</div>
             </button>
             <button class="metric-card dashboard-metric" data-view-target="room">
               <div class="metric-label">CONVERSATIONS</div>
+              <svg class="metric-solid" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+                <path d="M24 3 44 24 24 45 4 24Z" fill-opacity=".06"/>
+                <path d="M24 3 16 29 24 45 32 19Z" fill-opacity=".23"/>
+                <path d="M4 24 16 29 44 24 32 19Z" fill-opacity=".13"/>
+              </svg>
               <div class="metric-value" id="metricRooms">0</div>
               <div class="metric-meta" id="overviewConversationsMeta">Start a conversation</div>
             </button>
             <button class="metric-card dashboard-metric" data-view-target="usage">
               <div class="metric-label">AI USAGE · 7 DAYS</div>
+              <svg class="metric-solid" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+                <path d="m24 23 20 11-20 11L4 34Z" fill-opacity=".1"/>
+                <path d="m24 13 20 11-20 11L4 24Z" fill-opacity=".18"/>
+                <path d="M24 3 44 14 24 25 4 14Z" fill-opacity=".32"/>
+              </svg>
               <div class="metric-value compact" id="overviewUsage">0</div>
               <div class="metric-meta" id="overviewUsageMeta">Recorded tokens · local accounting</div>
             </button>
@@ -309,9 +352,18 @@
           <div class="home-status-strip" aria-label="Workspace status">
             <button data-view-target="providers"><span>Model routes</span><strong id="overviewModels">0</strong></button>
             <button data-view-target="providers"><span>Provider checks</span><strong id="metricProviderChecks">None</strong></button>
-            <button data-view-target="settings"><span>Backup</span><strong id="syncMetric">Off</strong></button>
+            <button type="button" id="workspaceHealthToggle" hidden aria-expanded="false" aria-controls="workspaceHealthDetails"><span>Workspace health</span><strong id="workspaceHealthSummary"></strong></button>
+            <button data-view-target="google-drive"><span>Workspace sync</span><strong id="syncMetric">Checking…</strong></button>
             <button class="ghost-button" data-view-target="activity">Recent activity ↗</button>
           </div>
+          <section id="workspaceHealthDetails" class="panel workspace-health" aria-labelledby="workspaceHealthTitle" hidden>
+            <div class="panel-heading">
+              <h3 id="workspaceHealthTitle">Workspace health</h3>
+              <button type="button" id="workspaceHealthRefresh" class="text-button">Check again</button>
+            </div>
+            <div id="workspaceHealthChecks"></div>
+            <p class="panel-copy" id="workspaceHealthTime" role="status"></p>
+          </section>
           <div class="home-dashboard-layout">
             <div class="home-dashboard-main">
               <section class="panel home-recent-chats" aria-labelledby="overviewRecentChatsTitle">
@@ -338,7 +390,7 @@
               <section class="panel posture-panel" aria-labelledby="homePolicyTitle">
                 <div class="eyebrow">CURRENT SETTINGS</div>
                 <h3 id="homePolicyTitle">Work boundaries</h3>
-                <div class="posture-row"><span>Approval level</span><strong id="postureApproval">Approve for me</strong></div>
+                <div class="posture-row"><span>Workspace default</span><strong id="postureApproval">Review</strong></div>
                 <div class="posture-row"><span>Subagents</span><strong id="postureSubagents">Up to 4</strong></div>
                 <button class="secondary-button full-button" data-view-target="access">Review permissions</button>
               </section>
@@ -371,6 +423,7 @@
           <div class="neural-map-info">
             <div class="neural-map-status-row">
               <p id="neuralMapStatus" class="neural-map-status" role="status" data-state="loading">Loading saved records…</p>
+              <small id="neuralMapSyncNotice" role="status" hidden></small>
               <button id="neuralMapRetry" class="text-button" type="button" hidden>Retry sources</button>
             </div>
             <details id="neuralMapSourceDetails" class="neural-map-source-details">
@@ -451,6 +504,7 @@
             <div>
               <div class="eyebrow">AGENT PROFILES</div>
               <h2>Agents</h2>
+              <button type="button" class="text-button" data-view-target="access">Workspace default · <strong id="agentWorkspaceDefault"></strong></button>
             </div>
             <button class="primary-button" data-action="open-connect-agent">
               + Connect or create
@@ -481,8 +535,10 @@
               <span data-icon="search"></span
               ><input
                 id="agentSearch"
-                aria-label="Search agents, specialties, or accounts"
-                placeholder="Search agents, specialties, or accounts"
+                type="search"
+                autocomplete="off"
+                aria-label="Search agents by name, specialty, account, model or status"
+                placeholder="Name, specialty, account or model"
               />
             </div>
             <select id="agentSourceFilter" class="large-select agent-roster-select" aria-label="Filter agents by source">
@@ -503,6 +559,7 @@
               <option value="source">Source</option>
               <option value="attention">Attention first</option>
             </select>
+            <button type="button" class="text-button" id="agentClearFilters" hidden>Clear filters</button>
             <span class="filter-note" id="agentRosterCount" aria-live="polite"></span>
           </div>
           <div class="agent-list" id="agentsList"></div>
@@ -606,7 +663,7 @@
                 <summary>Find a chat</summary>
                 <div class="room-search-content">
                   <label class="room-search-type"><span>Show</span><select id="roomTypeFilter" aria-label="Filter chats by type"><option value="conversations" selected>Conversations</option><option value="direct">Direct chats</option><option value="groups">Group chats</option><option value="calls">Call transcripts</option><option value="all">All chats</option></select></label>
-                  <input id="roomSearch" type="search" aria-label="Search chats by name or agent" placeholder="Chat or agent name" autocomplete="off">
+                  <input id="roomSearch" type="search" aria-label="Search chats by name, agent or message" placeholder="Chat, agent or message" autocomplete="off">
                   <p id="roomSearchResult" role="status"></p>
                 </div>
               </details>
@@ -667,25 +724,37 @@
                   aria-label="Message selected responders"
                   placeholder="Message the selected agents…"
                 ></textarea>
+                <input type="file" id="chatFilePicker" multiple hidden>
+                <div id="chatPendingFiles" class="chat-attachments" aria-live="polite" hidden></div>
                 <p id="composerHint" role="status"></p>
                 <div class="composer-foot">
                   <details id="chatActions" class="composer-actions-menu">
-                    <summary aria-label="Chat actions" title="Chat actions"><span class="composer-plus" aria-hidden="true"></span></summary>
+                    <summary aria-label="Chat actions" title="Chat actions · Attach files or images"><span class="composer-plus" aria-hidden="true"></span></summary>
                     <div class="composer-menu-items">
-                      <label class="composer-work-mode">Agent mode<select id="chatWorkModeSelect" aria-label="Chat work mode"></select></label>
+                      <label class="composer-work-mode">Chat mode<select id="chatWorkModeSelect" aria-label="Chat work mode"></select></label>
+                      <button type="button" id="chatAttachFiles" title="Choose up to 8 files from this device, 6 MiB total">Attach file or image</button>
+                      <button type="button" id="createInChat" title="Ask an agent to generate an image, video or music">Create media</button>
                       <button type="button" data-action="manage-room-members">Manage responders</button>
-                      <button type="button" data-view-target="workspace">Find files in Workspace</button>
+                      <div id="chatComputerSharing" hidden></div>
+                      <button type="button" data-view-target="workspace" title="Search project files on the workspace computer, then choose Use in chat to add a text excerpt to your draft">Use text from Workspace files</button>
                       <button type="button" data-task-from-chat>Draft a task</button>
                     </div>
                   </details>
                   <details id="chatApprovals" class="composer-actions-menu">
-                    <summary title="Change approvals for this chat"><span id="chatApprovalLabel">Approvals</span></summary>
-                    <fieldset id="chatApprovalChoices" class="composer-menu-items"><legend class="sr-only">Workspace approval level</legend></fieldset>
+                    <summary title="Change access for this chat"><span class="sr-only">Chat access </span><span id="chatApprovalLabel">Access</span><small id="chatApprovalOverride" hidden>Chat override</small></summary>
+                    <fieldset id="chatApprovalChoices" class="composer-menu-items"><legend class="sr-only">Access for this chat</legend></fieldset>
                   </details>
 
-                  <button class="secondary-button composer-add-responders" type="button" id="chatAddResponders" data-action="manage-room-members" aria-controls="roomResponders" hidden><span aria-hidden="true">+</span> Add agents</button><button class="secondary-button" data-action="stop-chat" type="button" id="chatStop" hidden>Stop reply</button><button class="secondary-button" data-action="move-room-reply" type="button" id="chatReplyTransfer" hidden>Move replies here</button><div class="room-resume-controls" id="roomResumeControls" hidden><select id="chatResumeChoice" aria-label="Choose how to resume this chat reply"><option value="continue">Continue without the uncertain reply</option><option value="retry" hidden>Retry uncertain agent (may repeat request)</option></select><button class="secondary-button" type="button" id="chatResumeButton" data-action="resume-room-reply">Resume reply</button></div><button class="primary-button" type="submit">
-                    Send message <span aria-hidden="true">↗</span>
-                  </button>
+                  <button class="secondary-button composer-add-responders" type="button" id="chatAddResponders" data-action="manage-room-members" aria-controls="roomResponders" hidden><span aria-hidden="true">+</span> Add agents</button><button class="secondary-button" data-action="stop-chat" type="button" id="chatStop" hidden>Stop reply</button><button class="secondary-button" data-action="move-room-reply" type="button" id="chatReplyTransfer" hidden>Move replies here</button><div class="room-resume-controls" id="roomResumeControls" hidden><select id="chatResumeChoice" aria-label="Choose how to resume this chat reply"><option value="continue">Continue without the uncertain reply</option><option value="retry" hidden>Retry uncertain agent (may repeat request)</option></select><button class="secondary-button" type="button" id="chatResumeButton" data-action="resume-room-reply">Resume reply</button></div>
+                  <div class="composer-send-actions">
+                    <details class="composer-emoji" data-reaction-picker data-reaction-compose>
+                      <summary aria-label="Insert emoji or emote" title="Insert emoji or emote"><span aria-hidden="true">☺</span></summary>
+                      <div class="chat-reaction-picker" popover="manual"></div>
+                    </details>
+                    <button class="primary-button" type="submit">
+                      Send message <span aria-hidden="true">↗</span>
+                    </button>
+                  </div>
                 </div>
               </form>
             </div>
@@ -715,86 +784,46 @@
           </div>
         </section>
 
-        <section id="view-communication" class="view">
-          <div class="page-intro">
-            <div>
-              <div class="eyebrow">GLOBAL COMMUNICATION STYLE</div>
-              <h2>How agents talk</h2>
-            </div>
-            <span class="safe-badge">EASY TO CHANGE</span>
-          </div>
-          <div class="communication-layout">
-            <div class="panel communication-editor">
-              <label class="toggle-row"
-                ><span
-                  ><strong>Use this style guide</strong
-                  ><small>Each agent can opt out in its profile.</small></span
-                ><input id="communicationEnabled" type="checkbox" /></label
-              ><label class="editor-label"
-                >General guidance<textarea
-                  id="communicationInstructions"
-                  rows="11"
-                  placeholder="Describe how you want agents to speak…"
-                ></textarea>
-              </label>
-              <div class="examples-head">
-                <div>
-                  <h3>Examples</h3>
-                  <p>
-                    Examples teach the feel you want. They are not scripted
-                    replies.
-                  </p>
-                </div>
-                <button
-                  class="secondary-button"
-                  data-action="add-communication-example"
-                >
-                  + Add example
-                </button>
-              </div>
-              <div id="communicationExamples" class="example-list"></div>
-              <div class="form-actions">
-                <button class="ghost-button" data-action="reset-communication">
-                  Restore defaults</button
-                ><button
-                  class="primary-button"
-                  data-action="save-communication"
-                  disabled
-                >
-                  Save communication style
-                </button>
-              </div>
-            </div>
-            <div class="panel preview-card">
-              <div class="eyebrow">TRY IT</div>
-              <h3>Preview the tone</h3>
-              <p class="panel-copy">
-                Test the draft before saving it. The preview uses your currently
-                selected model.
-              </p>
-              <label class="editor-label"
-                >Example message<textarea
-                  id="communicationPreviewInput"
-                  rows="5"
-                >
-Are you able to help me connect this account?</textarea
-                ></label
-              ><button
-                class="secondary-button full-button"
-                data-action="preview-communication"
-              >
-                Generate preview
-              </button>
-              <div id="communicationPreviewOutput" class="preview-output">
-                Your preview will appear here.
-              </div>
-              <div class="precedence-note">
-                <strong>What wins if rules conflict?</strong>
+        <section id="view-communication" class="view workspace-view" aria-label="How agents talk">
+          <div class="panel communication-editor">
+            <label class="toggle-row"
+              ><span
+                ><strong>Use this style guide</strong
+                ><small>Each agent can opt out in its profile.</small></span
+              ><input id="communicationEnabled" type="checkbox" /></label
+            ><label class="editor-label"
+              >General guidance<textarea
+                id="communicationInstructions"
+                rows="11"
+                placeholder="Describe how you want agents to speak…"
+              ></textarea>
+            </label>
+            <div class="examples-head">
+              <div>
+                <h3>Examples</h3>
                 <p>
-                  Safety and permissions → connected agent’s identity and rules → agent
-                  instructions → this communication style.
+                  Examples teach the feel you want. They are not scripted
+                  replies.
                 </p>
               </div>
+              <button
+                class="secondary-button"
+                data-action="add-communication-example"
+              >
+                + Add example
+              </button>
+            </div>
+            <div id="communicationExamples" class="example-list"></div>
+            <div class="form-actions">
+              <button class="ghost-button" data-action="reset-communication">
+                Restore defaults</button
+              ><button
+                class="primary-button"
+                data-action="save-communication"
+                disabled
+              >
+                Save communication style
+              </button>
             </div>
           </div>
         </section>
@@ -812,27 +841,34 @@ Are you able to help me connect this account?</textarea
           </div>
           <div class="panel default-model-panel">
             <div>
-              <div class="eyebrow">ASSISTANT MODEL</div>
-              <h3>HexiGrid assistant model</h3>
-              <p class="panel-copy">Choose a connected model for Ask HexiGrid. Each agent uses the model selected in its profile.</p>
+              <div class="eyebrow">WORKSPACE</div>
+              <h3>Model settings</h3>
+              <p class="panel-copy">The assistant model answers Ask HexiGrid. Each agent uses the response model in its profile. Models to allow applies across this workspace.</p>
             </div>
             <div class="model-controls">
               <label
                 >Models to allow<select id="modelPolicySelect">
-                  <option value="free-only">Only models marked no-cost</option>
-                  <option value="all-models">All connected models</option>
-                </select></label
-              ><label
-                >Assistant model<select
+                  <option value="free-only">Free only</option>
+                  <option value="free-and-plans">Free + connected plans</option>
+                  <option value="all-models">All models including paid APIs</option>
+                </select><small class="help">Free + connected plans allows ChatGPT and ChatGPT-backed Codex. Account limits and credits apply. Separately billed APIs stay blocked.</small></label>
+              <label>Assistant model<select
                   id="defaultModelSelect"
                   class="large-select"
                 ></select
                 ></label>
+              <div id="fallbackModelField" hidden>
+                <label for="fallbackModelSelect">Default backup model for agents</label>
+                <select id="fallbackModelSelect" aria-describedby="fallbackModelHelp"></select>
+                <small id="fallbackModelHelp" class="help">When a model hits a quota or rate limit, HexiGrid can retry agent replies, tasks and autonomous work with this backup. Its provider receives the prompt and context and may charge you. You can override this in each agent’s profile.</small>
+              </div>
             </div>
           </div>
           <details class="panel model-catalog-panel">
             <summary>Live catalog <span id="modelCatalogCount"></span></summary>
             <label class="model-catalog-search">Search models<input id="modelCatalogSearch" type="search" placeholder="Search by name or provider" autocomplete="off"></label>
+            <label>Show models<select id="modelCatalogFilter"><option value="all">All connections</option><option value="opencode-free">OpenCode Console · Free chat models</option><option value="free">All no-cost models</option></select></label>
+            <p id="openCodeCatalogNote" class="microcopy" hidden>These are the free Chat models reported by your running OpenCode connection. Availability can depend on your Console workspace, location and current limits.</p>
             <div id="modelCatalog" class="model-grid"></div>
           </details>
           <div class="panel agent-model-panel">
@@ -847,7 +883,24 @@ Are you able to help me connect this account?</textarea
         </section>
 
         <section id="view-dimensions" class="view workspace-view">
-          <aside class="panel dimension-library" aria-label="Dimension projects">
+          <section class="dimension-shelf" aria-label="Dimension projects">
+            <canvas class="dimension-zone" aria-hidden="true"></canvas>
+            <header class="dimension-shelf-header">
+              <input type="search" aria-label="Find a project" placeholder="Find a project" data-shelf-search>
+              <button type="button" class="secondary-button" data-shelf-list aria-pressed="false">List view</button>
+              <button type="button" class="ghost-button dimension-icon-button" data-shelf-motion aria-label="Pause motion"></button>
+            </header>
+            <div class="dimension-shelf-content">
+              <div class="dimension-shelf-track" data-shelf-track></div>
+              <p class="dimension-shelf-status" data-shelf-status role="status"></p>
+              <nav class="dimension-shelf-nav" data-shelf-nav aria-label="Cycle through projects" hidden>
+                <button type="button" class="secondary-button dimension-icon-button" data-shelf-prev aria-label="Previous project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+                <output data-shelf-count aria-live="polite"></output>
+                <button type="button" class="secondary-button dimension-icon-button" data-shelf-next aria-label="Next project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+              </nav>
+            </div>
+          </section>
+          <aside class="panel dimension-library" aria-label="Dimension folders">
             <div class="panel-heading">
               <h2 tabindex="-1">Project library</h2>
             </div>
@@ -968,8 +1021,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
           <section id="steamOsPanel" class="panel games-library" aria-labelledby="steamOsHeading">
             <h2 id="steamOsHeading">SteamOS</h2>
             <p id="steamOsHostStatus" role="status">Checking VM support…</p>
-            <p>Import a bootable SteamOS QCOW2 made for a virtual machine. SteamOS VM compatibility is experimental.</p>
-            <a href="https://help.steampowered.com/en/faqs/view/65B4-2AA3-5F37-4227" target="_blank" rel="noopener noreferrer">SteamOS installation and repair for compatible hardware</a>
+            <p>Import a bootable, standalone SteamOS QCOW2 disk made for a virtual machine. Valve’s hardware recovery image is incompatible. SteamOS VM support is experimental.</p>
             <div class="vm-form" id="steamOsImportControls" hidden>
               <label>SteamOS image <input id="steamOsImageFile" type="file" accept=".qcow2" hidden /></label>
               <button id="importSteamOs" class="primary-button" type="button">Import SteamOS image</button>
@@ -992,7 +1044,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
             </div>
             <p id="hostMediaStatus" class="media-status" role="status" aria-live="polite"></p>
             <button id="hostMediaRetry" class="secondary-button" type="button" hidden>Retry library</button>
-            <div id="hostMediaPlayer" class="host-media-player" aria-live="polite"></div>
+            <div id="hostMediaPlayer" class="host-media-player"></div>
             <details class="media-audio-settings" id="hostMediaSettings">
               <summary>Audio settings</summary>
               <div class="media-settings-body">
@@ -1020,6 +1072,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
               <div><button id="hostMediaLinkCancel" class="secondary-button" type="button">Cancel</button><button class="primary-button" type="submit">Add link</button></div>
             </form>
             <div id="hostMediaLibrary" class="media-library-list" aria-label="Media library"></div>
+            <details id="creationLibrary" class="agent-media-panel" hidden><summary>Creations</summary><div class="agent-media-body"><label>Filter creations<input type="search" id="creationSearch" placeholder="Agent, project, model or description"></label><div id="creationGrid" class="creation-grid"></div></div></details>
             <details id="linkedAgentMediaLibrary" class="agent-media-panel">
               <summary>Agent media</summary>
               <div class="agent-media-body">
@@ -1222,27 +1275,18 @@ HexiGrid safe terminal. Type help to see available commands.</pre
           <div class="page-intro">
             <div>
               <div class="eyebrow">PERMISSIONS</div>
-              <h2>Modes and approvals</h2>
+              <h2>Workspace permissions</h2>
             </div>
             <span class="status-badge">ENFORCED LOCALLY</span>
           </div>
-          <div class="policy-summary panel">
-            <div>
-              <div class="eyebrow">EFFECTIVE RULE</div>
-              <h3>The narrowest permission always wins</h3>
-            </div>
-            <p>
-              “No prompts within grants” uses the permissions you already allowed in the active mode.
-              System administrator access is controlled by the device.
-            </p>
-            <button type="button" class="secondary-button" data-view-target="agents">Manage individual agent access</button>
-          </div>
+          <section class="panel workspace-access" aria-labelledby="workspaceAccessTitle">
+            <h3 id="workspaceAccessTitle">Workspace default access</h3>
+            <p class="panel-copy">Agents follow this default unless you choose access in their profile. A chat override applies to every agent in that chat.</p>
+            <div id="approvalCards" class="approval-cards" role="group" aria-labelledby="workspaceAccessTitle"></div>
+            <p class="panel-copy">Chat modes apply only in their own chat. Plan allows reading and planning. Build allows project changes and tools within existing permissions. Your device controls administrator access.</p>
+            <button type="button" class="text-button" data-view-target="agents">Manage individual agent access</button>
+          </section>
           <div class="access-grid">
-            <div class="panel">
-              <h3>Workspace defaults</h3>
-              <h4>Default approvals</h4>
-              <div id="approvalCards" class="approval-cards"></div>
-            </div>
             <div class="panel">
               <div class="eyebrow">CURRENT GOAL</div>
               <h3>Name the outcome</h3>
@@ -1309,7 +1353,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
 
         <section id="view-guide" class="view">
           <div class="help-heading">
-            <label class="guide-search" for="guideSearch">Find a guide<input id="guideSearch" type="search" maxlength="200" placeholder="Calls, memory, vault, backups…" aria-controls="guideGrid" /></label>
+            <label class="guide-search" for="guideSearch">Find a guide<input id="guideSearch" type="search" maxlength="200" placeholder="Try “what comes over” or “start a group chat”" aria-controls="guideGrid" /></label>
             <button class="secondary-button" data-action="restart-onboarding">
               Restart welcome tour
             </button>
@@ -1322,6 +1366,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
           <nav class="settings-section-nav" aria-label="Jump to settings section">
             <strong class="settings-menu-title">Settings</strong>
             <button type="button" data-settings-section="settingsProfile">Profile</button>
+            <button type="button" data-view-target="access">Workspace permissions</button>
             <button type="button" data-settings-section="settingsAppearance">Appearance</button>
             <button type="button" data-settings-section="settingsFeel">Motion &amp; sound</button>
             <button type="button" data-settings-section="settingsInstall" hidden>Browser shortcut</button>
@@ -1501,7 +1546,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
                 <span class="connector-glyph google" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12.01 1.485c-2.082 0-3.754.02-3.743.047.01.02 1.708 3.001 3.774 6.62l3.76 6.574h3.76c2.081 0 3.753-.02 3.742-.047-.005-.02-1.708-3.001-3.775-6.62l-3.76-6.574zm-4.76 1.73a789.828 789.861 0 0 0-3.63 6.319L0 15.868l1.89 3.298 1.885 3.297 3.62-6.335 3.618-6.33-1.88-3.287C8.1 4.704 7.255 3.22 7.25 3.214zm2.259 12.653-.203.348c-.114.198-.96 1.672-1.88 3.287a423.93 423.948 0 0 1-1.698 2.97c-.01.026 3.24.042 7.222.042h7.244l1.796-3.157c.992-1.734 1.85-3.23 1.906-3.323l.104-.167h-7.249z"/></svg></span>
                 <div>
                   <div class="eyebrow">ACROSS DEVICES</div>
-                  <h3>Google account</h3>
+                  <h3>Google Drive · Workspace sync</h3>
                 </div>
                 <span id="googleSummaryBadge" class="status-badge warn">OPTIONAL</span>
               </div>
@@ -1526,13 +1571,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
                   data-action="open-guide-topic"
                   data-guide="backup"
                 >
-                  Simple steps</button
-                ><a
-                  href="https://firebase.google.com/docs/auth/web/google-signin"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >Official Google guide</a
-                >
+                  Simple steps</button>
               </div>
               <button
                 id="googleSummaryButton"
@@ -1547,17 +1586,28 @@ HexiGrid safe terminal. Type help to see available commands.</pre
                 <span class="connector-glyph network" data-icon="phone"></span>
                 <div>
                   <div class="eyebrow">PHONE + TABLET</div>
-                  <h3>Open on another device</h3>
+                  <h3>Live access to this computer</h3>
                 </div>
                 <span id="networkBadge" class="status-badge warn"
                   >LOCAL ONLY</span
                 >
               </div>
+              <p class="microcopy">For live access, keep this computer awake. To sync saved work between devices, use Google Drive instead.</p>
               <p class="panel-copy" id="networkDescription">
                 Network access is off. Turn it on only while using a private
                 Wi-Fi network you trust.
               </p>
               <div id="networkDetails" class="network-details"></div>
+              <div id="desktopHostPanel" hidden>
+                <label class="checkbox-control">
+                  <input id="desktopHostEnabled" type="checkbox" aria-describedby="desktopHostStatus">
+                  <span>Keep this computer on as my workspace host</span>
+                </label>
+                <p class="panel-copy" id="desktopHostStatus" role="status"></p>
+              </div>
+              <div id="workspaceHostChoices" class="network-details" hidden></div>
+              <button hidden type="button" class="secondary-button full-button" id="workspaceComputer" data-google-action="computer"></button>
+              <p hidden class="panel-copy" id="workspaceComputerStatus" role="status"></p>
               <button
                 class="secondary-button full-button"
                 type="button"
@@ -1630,15 +1680,15 @@ HexiGrid safe terminal. Type help to see available commands.</pre
             <div>
               <strong>Pair an existing agent</strong>
               <p>
-                Link an agent that already supports HexiGrid.
+                Talk to a compatible agent through its original app and model.
               </p>
-              <small>It keeps using its own app.</small>
+              <small>Choose what it can share and do here.</small>
             </div></button
           ><button class="provider-card" data-action="open-ilander-sync">
             <span class="provider-orb ilands-mark-tile" aria-hidden="true"><span class="ilands-wordmark"></span></span>
             <div>
               <strong>Sync my Ilander</strong>
-              <small>Connect an existing iLands agent and keep its profile and work in sync.</small>
+              <small>Keep your agent in iLands and bring over supported memories, projects and media.</small>
             </div>
           </button
           ><button
@@ -1650,9 +1700,9 @@ HexiGrid safe terminal. Type help to see available commands.</pre
             <div>
               <strong>Create an agent profile</strong>
               <p>
-                Name a connected model, give it a personality, and add it to chats.
+                Choose a local or cloud model, a name and a personality.
               </p>
-              <small>Uses a model already connected in Settings</small>
+              <small>Choose a model you set up in Connections.</small>
             </div></button
           ><button class="provider-card" data-action="choose-agent-source" data-source="ilands">
             <span class="provider-orb ilands-mark-tile" aria-hidden="true"><span class="ilands-wordmark"></span></span>
@@ -1684,10 +1734,31 @@ HexiGrid safe terminal. Type help to see available commands.</pre
             <section class="agent-profile-primary" aria-label="Identity and behavior">
               <div class="agent-profile-heading"><span id="agentConnectionSummary" class="agent-profile-source"></span><button type="button" class="text-button" id="agentAccessShortcut" hidden>Device sharing</button></div>
               <div class="form-grid two-col"><label for="agentName">Display name<input id="agentName" required placeholder="e.g. Atlas" /></label><label for="accountLabel">Account label<input id="accountLabel" placeholder="e.g. personal account" /></label></div>
-              <div id="agentLocalModelField"><label for="agentModel">Response model<select id="agentModel"></select></label><button type="button" class="text-button" id="agentModelConnection" hidden>Open account connection</button></div>
+              <div class="form-grid two-col agent-access-field">
+                <label for="agentApprovalPolicy">Agent access<select id="agentApprovalPolicy" aria-describedby="agentApprovalHelp"></select></label>
+                <p id="agentApprovalHelp" class="help" aria-live="polite"></p>
+              </div>
+              <div><label class="checkbox-control"><input type="checkbox" id="agentAutonomy" aria-describedby="agentAutonomyHelp" /> Autonomous activity</label>
+              <p class="help" id="agentAutonomyHelp">While HexiGrid is running, this agent can choose goals, work on projects and start conversations within its saved permissions and your approval settings. Check-ins can use plan or service credits even if the agent stays silent.</p>
+              <label class="checkbox-control" id="agentAutonomyMeteredRow" hidden><input type="checkbox" id="agentAutonomyMetered" /> Allow pay-per-use models for independent work within my model policy and budget</label>
+              <p class="help" id="agentAutonomyLinkHint" hidden>Enable Manage its tasks under Permissions → Chats &amp; team. The external agent needs a working connection and a way to receive check-ins.</p>
+              <div id="agentAutonomyWakeRow" hidden>
+                <label class="checkbox-control"><input type="checkbox" id="agentAutonomyWakeEmail" aria-describedby="agentAutonomyWakeHelp" /> Email this iLander to wake it for autonomous check-ins</label>
+                <p class="help" id="agentAutonomyWakeHelp">Off by default. Requires autonomous activity and iLands chat delivery in Connection details. A wake can use credits even without a reply. Limit of one wake email every 6 hours across this iLander’s chats. Turning this off still allows Link check-ins and emails for your messages.</p>
+              </div>
+              <p class="help" id="agentAutonomyStatus" hidden></p></div>
+              <div id="agentLocalModelField"><label for="agentModel">Response model<select id="agentModel" aria-describedby="agentModelPolicyHint"></select></label><p id="agentModelPolicyHint" class="help" hidden>Manage model access in Connections → Available models. <button type="button" class="text-button" id="allowConnectedPlans" hidden>Allow free + connected plans for this workspace</button><span id="connectedPlansNotice" hidden> ChatGPT and Codex may use account credits after plan limits.</span></p><button type="button" class="text-button" id="agentModelConnection" hidden>Open account connection</button></div>
+              <div id="agentFallbackModelField" hidden>
+                <label for="agentFallbackModel">Backup model<select id="agentFallbackModel" aria-describedby="agentFallbackModelHelp"></select></label>
+                <p id="agentFallbackModelHelp" class="microcopy">On a quota or rate limit, the backup provider receives the prompt and context. Charges may apply.</p>
+              </div>
               <div id="agentModelReasoningField" hidden><label for="agentModelReasoningEffort">Thinking level<select id="agentModelReasoningEffort"></select></label><p id="agentModelReasoningHelp" class="microcopy">Choose a level supported by this model.</p></div>
               <div id="agentCodexPoolField" hidden><label for="agentCodexPoolAccount">Codex account<select id="agentCodexPoolAccount" aria-describedby="agentCodexPoolHelp"><option value="">Direct Codex CLI</option></select></label><p id="agentCodexPoolHelp" class="microcopy" role="status"></p><div id="agentCodexPoolWorkspaceField" hidden><label for="agentCodexPoolWorkspace">Codex workspace<select id="agentCodexPoolWorkspace" aria-describedby="agentCodexPoolWorkspaceHelp"><option value="">Use Codex LB selected workspace</option></select></label><p id="agentCodexPoolWorkspaceHelp" class="microcopy" role="status"></p></div></div>
-              <div id="agentProviderModelNote" class="agent-provider-model-note" hidden><strong>Model managed in the agent’s app</strong><p>This profile receives replies through its Agent Link. Choose its model in the app where the agent runs.</p></div>
+              <div id="agentProviderModelNote" class="agent-provider-model-note" hidden>
+                <strong id="agentReplySource"></strong>
+                <p id="agentReplySourceHelp"></p>
+                <button id="agentContinueHere" type="button" class="secondary-button" aria-describedby="agentReplySourceHelp" hidden>Choose a model in HexiGrid</button>
+              </div>
               <div class="form-grid two-col"><label for="personality">Personality<textarea id="personality" rows="3" placeholder="Identity, point of view, voice, temperament, values&hellip;"></textarea></label><label for="agentSpecialties">Specialties<textarea id="agentSpecialties" rows="3" maxlength="800" placeholder="One focus area per line&#10;Research synthesis&#10;Memory systems"></textarea><span class="microcopy">Up to eight focus areas. HexiGrid includes these in this agent’s replies; they do not grant tools or permissions.</span></label></div>
               <label class="checkbox-control agent-profile-communication"><input id="agentUseGlobalCommunication" type="checkbox" /> Use the global &ldquo;How agents talk&rdquo; guide</label>
             </section>
@@ -1734,7 +1805,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
 </div></details>
             <details id="agentConnectionDisclosure" class="agent-profile-section"><summary>Connection details</summary><div class="agent-profile-section-body">
               <p class="microcopy">Existing paired Links keep their connection. Runner fields apply only to iLands Runner profiles.</p>
-              <label for="transport">Profile source<select id="transport"><option value="ilands-link" disabled>Paired Agent Link</option><option value="local-opencode">Agent created in HexiGrid</option><option value="ilands-runner">iLands Runner</option></select></label>
+              <label for="transport">Profile source<select id="transport"><option value="agent-link" disabled>Paired Agent Link</option><option value="local-opencode">Agent created in HexiGrid</option><option value="ilands-runner">iLands Runner</option></select></label>
               <div class="form-grid two-col"><label for="harness">iLands Runner harness<select id="harness"><option value="codex">Codex</option><option value="claude-code">Claude Code</option></select></label><label for="ilandsAgentId">iLands agent ID<input id="ilandsAgentId" placeholder="Paste after iLands confirms the connection" /></label></div>
               <label for="runnerHome">Runner home<input id="runnerHome" placeholder="C:&#92;private&#92;runner-agent-1" /></label>
               <section id="ilandsChatEmailSetup" hidden>
@@ -1744,11 +1815,13 @@ HexiGrid safe terminal. Type help to see available commands.</pre
                   <li>Give the connected address below to this Ilander in iLands. Ask them to add it to their wake list and confirm it is saved.</li>
                   <li>Enter the Ilander’s inbox below, confirm your sending address is on their wake list, and save the profile.</li>
                 </ol>
+                <label id="ilandsSenderEmailField" for="ilandsSenderEmail" hidden>Google account email (optional)<input id="ilandsSenderEmail" type="email" maxlength="254" autocomplete="off" aria-describedby="ilandsSenderEmailHelp" /><span id="ilandsSenderEmailHelp" class="help">Enter the address to sign in directly instead of using Google’s account picker.</span></label>
                 <div class="inline-actions">
-                  <a id="ilandsConnectSender" class="secondary-button" hidden>Connect Gmail</a>
+                  <button id="ilandsConnectSender" type="button" class="secondary-button" hidden>Connect Gmail</button>
                   <button id="ilandsDisconnectSender" type="button" class="ghost-button" hidden>Disconnect sender</button>
                 </div>
                 <p id="ilandsSenderStatus" role="status"></p>
+                <p id="ilandsSenderAuthorizationStatus" role="status" hidden></p>
                 <div id="ilandsEmailReplySetup" hidden>
                   <p class="help">Optional: receive simple answers by email in Chat. Gmail asks for read access. HexiGrid checks only replies to messages it sends to your Ilanders.</p>
                   <a id="ilandsConnectReplies" class="secondary-button" hidden>Receive replies by email</a>
@@ -1760,6 +1833,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
               <label for="workspacePath">Workspace path<input id="workspacePath" placeholder="C:&#92;private&#92;HexiGrid&#92;agents&#92;atlas" /></label>
             </div></details>
             <details id="agentProjectContextDisclosure" class="agent-profile-section"><summary>Project access</summary><div class="agent-profile-section-body"><label id="savedAgentProjectFolder" for="agentProjectReadFolder" hidden>Project folder<input id="agentProjectReadFolder" placeholder="D:&#92;Projects&#92;My project" aria-describedby="agentWorkspaceFilesHelp" /></label><label for="agentWorkspaceFiles">Files for model context<textarea id="agentWorkspaceFiles" rows="4" aria-describedby="agentWorkspaceFilesHelp" placeholder="docs/architecture.md&#10;specs/chat-flow.md&#10;specs/product-brief.pdf&#10;specs/roadmap.xlsx"></textarea></label><label class="checkbox-control agent-profile-communication"><input id="agentShareWorkspaceWithModelProvider" type="checkbox" />Allow scoped excerpts to go to the selected cloud model</label><p class="help">Matching excerpts may be sent to the selected cloud model when enabled.</p><p id="agentWorkspaceFilesHelp" class="help">Set one local project root for this agent. File context stays on that scope; workspace read and write actions still use the agent’s grants and the active approval settings.</p></div></details>
+            <details id="profileCreations" class="agent-profile-section" hidden><summary>Creations</summary><div class="creation-grid"></div></details>
             <details id="agentPermissionsDisclosure" class="agent-profile-section" hidden><summary>Permissions</summary><div id="agentProfilePermissions" class="agent-profile-section-body"></div></details>
             <details id="agentToolsDisclosure" class="agent-profile-section"><summary>Recorded tool bindings</summary><div class="agent-profile-section-body"><p class="help">These names are saved on this agent profile for inspection. They do not grant access. Each action still follows work mode, approval, agent grants, connector scopes, and device scopes.</p><ul id="agentToolBindings" class="agent-tool-binding-list"></ul></div></details><details id="agentMemoryDisclosure" class="agent-profile-section"><summary>Memory &amp; learning</summary><div id="agentMemoryDisclosureBody" class="agent-profile-section-body"><label class="checkbox-control agent-profile-communication"><input id="agentUseMemories" type="checkbox" checked /> Use memories in responses</label><p class="help">Builds a small, bounded context locally from one existing project/topic scope when its selection is unambiguous. It can include identity preferences and relevant current facts. This controls HexiGrid replies; responses generated in an external provider’s app are controlled there.</p><label class="checkbox-control agent-profile-communication"><input id="agentLearnFromConversations" type="checkbox" disabled /> Learn from conversations</label><p id="agentLearnFromConversationsHelp" class="help">Available for independent local profiles only. Provider profiles and private chats in their apps are not read automatically.</p><label id="agentLearningModelField">Local learning model<select id="agentLearningModel" aria-label="Local learning model" aria-describedby="agentLearningModelHelp"><option value="">Use conversation model when local</option></select><span id="agentLearningModelHelp" class="help">Optional. Choose a local model for learning even when the conversation uses another model. Retained conversation text stays on this computer.</span></label></div></details>
           </div>
@@ -1813,10 +1887,10 @@ HexiGrid safe terminal. Type help to see available commands.</pre
 
     <dialog id="globalSearchDialog" class="workspace-search-dialog" aria-labelledby="globalSearchTitle">
       <div class="workspace-search-head"><div><div class="eyebrow">WORKSPACE SEARCH</div><h2 id="globalSearchTitle">Find anything</h2></div><button type="button" class="icon-button" data-action="close-workspace-search" aria-label="Close search"><span data-icon="close" aria-hidden="true"></span></button></div>
-      <label class="workspace-search-field"><span data-icon="search" aria-hidden="true"></span><input id="globalSearchInput" type="search" autocomplete="off" maxlength="120" placeholder="Search chats, agents, tasks, memory…" aria-label="Search workspace" aria-controls="globalSearchResults"><kbd>ESC</kbd></label>
+      <label class="workspace-search-field"><span data-icon="search" aria-hidden="true"></span><input id="globalSearchInput" type="search" autocomplete="off" maxlength="120" placeholder="Search your workspace, settings and help…" aria-label="Search workspace" aria-controls="globalSearchResults"><kbd>ESC</kbd></label>
       <p id="globalSearchStatus" role="status" aria-live="polite">Search stays on this device. Enter at least 2 characters.</p>
       <div id="globalSearchResults" class="workspace-search-results" role="listbox" aria-label="Search results"></div>
-      <div class="workspace-search-foot"><span>Chats</span><span>Agents</span><span>Tasks</span><span>Memory</span><kbd>Ctrl K</kbd></div>
+      <div class="workspace-search-foot"><span>Local search</span><kbd>Ctrl K</kbd></div>
     </dialog>
 
     <dialog id="guideImageViewer" class="guide-image-viewer" aria-labelledby="guideImageTitle">
@@ -1858,12 +1932,12 @@ HexiGrid safe terminal. Type help to see available commands.</pre
           <div class="onboarding-copy">
             <h1 id="onboardingTitle">Welcome to HexiGrid</h1>
             <p>
-              Bring your AI agents into one private workspace. Connect them,
-              chat one-to-one or together, and choose what each can access.
+              Bring your AI agents into one private workspace. Create your own or
+              connect one you already know. Chat together, share a project or give each agent a task.
             </p>
             <div class="welcome-pills">
-              <span>Local first</span><span>Any number of agents</span
-              ><span>You control permissions</span>
+              <span>Local or cloud models</span><span>You control access</span>
+              <button type="button" class="text-button" data-action="open-guide-from-onboarding" data-guide="overview">What can I do here? →</button>
             </div>
           </div>
         </section>
@@ -1956,13 +2030,12 @@ HexiGrid safe terminal. Type help to see available commands.</pre
             <div class="eyebrow">STEP 3 OF 4</div>
             <h2>Add your first agent</h2>
             <p>
-              Connect an agent from a supported service, or create a local
-              profile for a model you already connected. You can add more later.
+              Choose the option that matches what you have. You can use both kinds of agents in the same chat.
             </p>
             <ol class="simple-steps">
-              <li>Choose a service or a local model.</li>
-              <li>Give the agent a name and personality.</li>
-              <li>Add it to a one-to-one or shared chat.</li>
+              <li>Already have an agent? Pair it to keep its current service and model.</li>
+              <li>Starting fresh? Create a profile and choose your connected model.</li>
+              <li>In Chat, choose New chat and add one or more agents.</li>
             </ol>
             <button
               class="primary-button"
@@ -1995,7 +2068,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
               research, build, or pursue a goal.
             </p>
             <div class="permission-preview">
-              <span><strong>Converse</strong> Chat only</span
+              <span><strong>Converse</strong> Chat and permitted memory use</span
               ><span><strong>Approve for me</strong> Ask on risky actions</span
               ><span><strong>Activity</strong> Track what happened</span>
             </div>
@@ -2089,7 +2162,11 @@ HexiGrid safe terminal. Type help to see available commands.</pre
               Unlock
             </button>
           </form>
-          <label id="authKeepLocalChoice" class="hidden"><input id="authKeepLocal" type="checkbox" /> Keep an encrypted copy on this device</label>
+          <fieldset id="authKeepLocalChoice" class="hidden">
+            <legend>Is this a personal or shared device?</legend>
+            <label><input id="authKeepLocal" type="radio" name="deviceUse" value="personal"><span>Personal<small>Stay signed in and keep an encrypted copy here.</small></span></label>
+            <label><input id="authShared" type="radio" name="deviceUse" value="shared"><span>Shared<small>Temporary session. Sign out when done. No saved provider logins or phone Agent Link.</small></span></label>
+          </fieldset>
           <button
             class="secondary-button full-button hidden"
             id="authGoogle"
@@ -2119,14 +2196,21 @@ HexiGrid safe terminal. Type help to see available commands.</pre
     <script src="/icons.js" defer></script>
     <script src="/setup-prompts.js" defer></script>
     <script src="/guide-content.js" defer></script>
+    <script src="/agent-runtime-context.js" defer></script>
     <script src="/vendor/firebase-google.js" defer></script>
     <script src="/browser-crypto.js" defer></script>
     <script src="/browser-vault.js" defer></script>
     <script src="/browser-providers.js" defer></script>
+    <script src="/model-cost-policy.js" defer></script>
+    <script src="/creation-routes.js" defer></script>
+    <script src="/creations.js" defer></script>
+    <script src="/connection-diagnostics.js" defer></script>
     <script src="/standalone-runtime.js" defer></script>
     <script src="/agent-ui.js" defer></script>
     <script src="/chat-profile.mjs" type="module"></script>
     <script src="/chat-work-mode.mjs" type="module"></script>
+    <script src="/call-history.mjs" type="module"></script>
+    <script src="/chat-reactions-ui.js" defer></script>
     <script src="/chat-ui.js" defer></script>
     <script src="/communication-ui.js" defer></script>
     <script src="/workspace-ui.js" defer></script>
@@ -2146,12 +2230,17 @@ HexiGrid safe terminal. Type help to see available commands.</pre
     <script src="/codex-deliveries-ui.js" defer></script>
 <script src="/view-renderers.js" defer></script>
     <script src="/auth-ui.js" defer></script>
+    <script src="/model-selection.js" defer></script>
+    <script src="/workspace-search.js" defer></script>
+    <script src="/agent-records-ui.js" defer></script>
+    <script src="/neural-map-ui.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/provider-marks.js" defer></script>
     <script src="/providers.js" defer></script>
     <script src="/harnesses.js" defer></script>
     <script src="/control-shell.js" defer></script>
     <script src="/task-ui.js" defer></script>
+    <script src="/chat-work.js" defer></script>
     <script src="/evaluations-ui.js" defer></script>
     <script src="/harness-job-ui.js" defer></script>
     <script src="/plugin-ui.js" defer></script>
@@ -2170,6 +2259,9 @@ HexiGrid safe terminal. Type help to see available commands.</pre
     <script src="/avatar-stage.js" defer></script>
     <script src="/live-recording.js" defer></script>
     <script src="/live-call.js" defer></script>
+    <script src="/dimension-zone.js" defer></script>
+    <script src="/dimension-cover.js" defer></script>
+    <script src="/dimension-shelf.js" defer></script>
     <script src="/dimensions-ui.js" defer></script>
     <script src="/embedded-browser.js" defer></script>
     <script src="/hexispace-embed.js" defer></script>

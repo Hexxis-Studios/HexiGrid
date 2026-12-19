@@ -82,9 +82,17 @@ test('compiled Setup guard ignores a same-name process elsewhere and rejects the
   const other = path.join(unrelated, 'HexiGrid.exe');
   const setup = path.join(fixture, 'Check.exe');
   const check = (await read('scripts/nsis/installer.nsh')).match(/!macro customCheckAppRunning\r?\n[\s\S]*?!macroend/)[0];
+  // Use the same --updated flag implementation as the packaged Electron installer.
+  const { NsisScriptGenerator } = await import('app-builder-lib/out/targets/nsis/nsisScriptGenerator.js');
+  const generator = new NsisScriptGenerator();
+  const plugins = process.env.HEXIGRID_NSIS_QA_PLUGINS || path.resolve(path.dirname(process.env.HEXIGRID_NSIS_QA_COMPILER),
+    '..', 'nsis-resources-3.4.1', 'plugins', 'x86-unicode');
+  generator.addPluginDir('x86-unicode', plugins);
+  generator.include(path.join(root, 'node_modules/app-builder-lib/templates/nsis/include/StdUtils.nsh'));
+  generator.flags(['updated']);
   const header = 'Name "HexiGrid installer fixture"\nRequestExecutionLevel user\nSilentInstall silent\n';
   await compile('child', `${header}OutFile "${target}"\nSection\nFileOpen $0 "$EXEDIR\\ready" w\nFileClose $0\nSleep 15000\nSectionEnd\n`);
-  await compile('probe', `${header}OutFile "${setup}"\n!include LogicLib.nsh\n!define APP_EXECUTABLE_FILENAME "HexiGrid.exe"\n${check}\nSection\nStrCpy $INSTDIR "${selected}"\n!insertmacro customCheckAppRunning\nSectionEnd\n`);
+  await compile('probe', `${header}Unicode true\nOutFile "${setup}"\n!include LogicLib.nsh\n${generator.build()}\n!define APP_EXECUTABLE_FILENAME "HexiGrid.exe"\n${check}\nSection\nStrCpy $INSTDIR "${selected}"\n!insertmacro customCheckAppRunning\nSectionEnd\n`);
   await copyFile(target, other);
   const launch = async executable => {
     const child = spawn(executable, [], { windowsHide: true, stdio: 'ignore' });
@@ -103,6 +111,7 @@ test('compiled Setup guard ignores a same-name process elsewhere and rejects the
   const targetProcess = await launch(target);
   t.diagnostic(`Disposable target app PID ${targetProcess.pid}`);
   await assert.rejects(run(setup, [], { windowsHide: true }), error => error.code === 1);
+  await assert.rejects(run(setup, ['--updated'], { windowsHide: true }), error => error.code === 1);
   assert.equal(targetProcess.exitCode, null);
   assert.equal(otherProcess.exitCode, null);
   const stopped = once(targetProcess, 'close');

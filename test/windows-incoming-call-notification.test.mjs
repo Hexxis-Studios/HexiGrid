@@ -49,9 +49,9 @@ test('Windows call toast offers owner actions without asking the browser to open
   });
 
   assert.equal(native.available, true);
-  assert.equal(native.notify({ id: 'call-toast-1', status: 'ringing', direction: 'agent-to-owner', callerName: 'Serenity\ncalling' }), true);
+  assert.equal(native.notify({ id: 'call-toast-1', status: 'ringing', direction: 'agent-to-owner', callerName: 'Aster\ncalling' }), true);
   assert.equal(options.title, 'HexiGrid');
-  assert.equal(options.message, 'Serenity calling wants to call you.');
+  assert.equal(options.message, 'Aster calling wants to call you.');
   assert.deepEqual(options.actions, ['Allow', 'Deny']);
   assert.equal(options.appID, HEXIGRID_WINDOWS_TOAST_APP_ID);
   assert.equal(options.timeout, 45, 'the toast remains actionable for the call lifetime');
@@ -103,7 +103,7 @@ test('Windows toast is unavailable off Windows and ignores non-ringing calls', (
 test('toast acceptance revalidates the exact live bridge and grants, records its source, and does not fake a browser stream', async () => {
   const { state, connection } = callFixture();
   startDesktopMedia({ linkId: connection.id, microphoneGranted: true, speakerGranted: true });
-  const offered = initiateVoiceCall({ linkId: connection.id, callerName: 'Serenity', microphoneGranted: true, speakerGranted: true });
+  const offered = initiateVoiceCall({ linkId: connection.id, callerName: 'Aster', microphoneGranted: true, speakerGranted: true });
   const receipts = [];
   let transcriptCallId = '';
   let saves = 0;
@@ -129,7 +129,7 @@ test('toast acceptance revalidates the exact live bridge and grants, records its
 test('toast decline is link-scoped, closes the ringing call, and stale actions cannot affect a later call', async () => {
   const { state, connection } = callFixture();
   startDesktopMedia({ linkId: connection.id, microphoneGranted: true, speakerGranted: true });
-  const offered = initiateVoiceCall({ linkId: connection.id, callerName: 'Serenity', microphoneGranted: true, speakerGranted: true });
+  const offered = initiateVoiceCall({ linkId: connection.id, callerName: 'Aster', microphoneGranted: true, speakerGranted: true });
   const common = { state, connectorPolicy: () => null, addReceipt: () => ({}), saveState: async () => {} };
   const declined = await applyOwnerIncomingVoiceCallAction({ ...common, callId: offered.id, action: 'decline' });
   assert.equal(declined.voiceCall.status, 'ended');
@@ -141,7 +141,7 @@ test('toast decline is link-scoped, closes the ringing call, and stale actions c
 test('expired incoming call is marked missed and a late toast Accept cannot revive it', async () => {
   const { state, connection } = callFixture();
   startDesktopMedia({ linkId: connection.id, microphoneGranted: true, speakerGranted: true });
-  const offered = initiateVoiceCall({ linkId: connection.id, callerName: 'Serenity', microphoneGranted: true, speakerGranted: true });
+  const offered = initiateVoiceCall({ linkId: connection.id, callerName: 'Aster', microphoneGranted: true, speakerGranted: true });
   const realNow = Date.now;
   let now = realNow();
   Date.now = () => now;
@@ -168,7 +168,7 @@ test('expired incoming call is marked missed and a late toast Accept cannot revi
 test('toast accept refuses if live audio grants or conversation policy changed after ringing', async () => {
   const { state, connection } = callFixture();
   startDesktopMedia({ linkId: connection.id, microphoneGranted: true, speakerGranted: true });
-  const offered = initiateVoiceCall({ linkId: connection.id, callerName: 'Serenity', microphoneGranted: true, speakerGranted: true });
+  const offered = initiateVoiceCall({ linkId: connection.id, callerName: 'Aster', microphoneGranted: true, speakerGranted: true });
   connection.capabilities = connection.capabilities.filter(capability => capability !== 'microphone-listen');
   await assert.rejects(() => applyOwnerIncomingVoiceCallAction({
     state, callId: offered.id, action: 'accept', acceptedVia: 'windows-toast', connectorPolicy: () => null,

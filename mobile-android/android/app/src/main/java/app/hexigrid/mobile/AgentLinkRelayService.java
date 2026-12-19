@@ -259,7 +259,9 @@ public final class AgentLinkRelayService extends Service {
 
     private void updateNotification() {
         NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager != null && AgentLinkRelayStore.enabled(this)) manager.notify(NOTIFICATION_ID, buildNotification());
+        if (manager != null && !stopping && (localMode || AgentLinkRelayStore.enabled(this))) {
+            manager.notify(NOTIFICATION_ID, buildNotification());
+        }
     }
 
     private Notification buildNotification() {

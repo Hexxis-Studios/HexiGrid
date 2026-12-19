@@ -48,6 +48,7 @@
   const deviceAccountsByStyle = new Map([...deviceAccountKinds.values()].map(flow => [flow.style, flow]));
   const usesAccountSignIn = style => style === 'chatgpt-plan' || deviceAccountsByStyle.has(style);
   const roomTurns = new Map();
+  let mediaCreation;
   let providerLimitsPromise = null;
   let budgetWritePending = false;
   let providerMigration = null;
@@ -57,7 +58,7 @@
   let usageReservationWriteTail = Promise.resolve();
 
   const workModes = [
-    ['converse', 'Converse', 'Talk, reflect, and use attached context without taking tool actions.', ['conversation']],
+    ['converse', 'Converse', 'Chat and recall private memories. Review proposed memories before saving.', ['conversation']],
     ['setup', 'Connect', 'Set up accounts, models, plugins, and devices. Agent work remains paused.', ['conversation', 'read_local', 'network_read', 'write_workspace']],
     ['plan', 'Plan', 'Inspect allowed information and produce a plan. No writes, execution, delegation, or external changes.', ['conversation', 'read_local', 'network_read']],
     ['goal', 'Goal', 'Pursue a named outcome persistently within available browser capabilities.', ['conversation', 'read_local', 'network_read', 'write_workspace']],
@@ -65,11 +66,12 @@
     ['research', 'Research', 'Gather and compare information and preserve citations.', ['conversation', 'read_local', 'network_read']],
     ['build', 'Build', 'Use capabilities available safely in this browser.', ['conversation', 'read_local', 'network_read', 'write_workspace', 'self_modify']],
     ['watch', 'Watch', 'Monitor while this browser remains open.', ['conversation', 'read_local', 'network_read']]
-  ].map(([id, label, description, capabilities]) => ({ id, label, description, capabilities }));
+  ].map(([id, label, description, capabilities]) => ({ id, label, description,
+    capabilities: [...capabilities, 'read_own_memory', ...(id === 'plan' ? [] : ['write_own_memory'])] }));
   const approvalProfiles = [
-    { id: 'ask', label: 'Ask for approval', shortLabel: 'Always ask', description: 'Pause before every action outside conversation.' },
-    { id: 'review', label: 'Approve for me', shortLabel: 'Risk reviewed', description: 'Proceed with routine work and ask before sensitive or difficult-to-reverse actions.' },
-    { id: 'full', label: 'No prompts within grants', shortLabel: 'No prompts', description: 'Proceed without per-action prompts inside existing browser scopes.' }
+    { id: 'ask', label: 'Always ask', shortLabel: 'Always ask', description: 'Pause before every action outside conversation.' },
+    { id: 'review', label: 'Review', shortLabel: 'Review', description: 'Proceed with routine work and ask before sensitive or difficult-to-reverse actions.' },
+    { id: 'full', label: 'Full access', shortLabel: 'Full access', description: 'Proceed without per-action prompts inside existing browser scopes.' }
   ];
 
   const now = () => new Date().toISOString();
@@ -97,7 +99,7 @@
         archivedAt: null, archivedStatus: null, completedAt: null, updatedAt: now() };
       return settings.activeGoal;
     }
-    const same = current.title === title;
+    const same = current.title === title || (current.title && value.id === (current.id || 'active-goal'));
     if (current.title && !same) remember(current);
     const status = ['active', 'paused', 'complete'].includes(value.status) ? value.status : same ? current.status || 'active' : 'active';
     settings.activeGoal = { id: same ? current.id || 'active-goal' : id('goal'), title, status,
@@ -133,14 +135,14 @@
     return {
       version: 1,
       settings: {
-        brand: 'HexiGrid', model: '', modelPolicy: 'all-models', approvalPolicy: 'review',
+        brand: 'HexiGrid', model: '', modelPolicy: 'free-and-plans', approvalPolicy: 'review',
         activeGoal: { id: null, title: '', status: 'idle', createdAt: null, updatedAt: null, completedAt: null }, goalHistory: [], subagents: { enabled: false, maxConcurrent: 1, inheritPolicy: true },
         communicationGuide: communicationDefaults(), owner: { displayName: 'Owner', avatarImage: '' },
         sync: { enabled: false, provider: 'google-drive', status: 'unavailable_in_standalone_browser', encrypted: true, configured: false, lastSyncAt: null },
         auth: { configured: true, provider: 'browser-passcode' }, plugins: { grants: {} }, autoStart: false, setupAcknowledged: false
       },
       agents: [], rooms: [], activity: [], usage: [], providers: [], receipts: [], memories: [], memoryFacts: [], memoryProposals: [], tasks: [], taskRuns: [],
-      plugins: [], pluginPublishers: [], mcpServers: [], media: [], runnerProfiles: [], harnessConnections: [], liveTranscripts: [], deletedLiveTranscripts: [], agentSkills: [],
+      plugins: [], pluginPublishers: [], mcpServers: [], media: [], linkedAgentMedia: [], runnerProfiles: [], harnessConnections: [], liveTranscripts: [], deletedLiveTranscripts: [], agentSkills: [],
       evaluationCases: [], evaluationRuns: []
     };
   }
@@ -161,12 +163,21 @@
       void chatGPTPlugin()?.cancel().catch(() => {});
     }
     for (const turn of roomTurns.values()) turn.controller.abort();
+    mediaCreation?.controller.abort();
+    mediaCreation = undefined;
     roomTurns.clear();
     browserUsageReservations.clear();
     return authGeneration;
   }
 
-  function requireUnlocked() {
+  const getViews = new Map([
+    ['/api/workspace-sync/records', 'syncRead'],
+    ['/api/bootstrap', 'bootstrap'], ['/api/agents', 'agents'], ['/api/rooms', 'rooms'],
+    ['/api/models', 'models'], ['/api/agent-action-records', 'receipts'], ['/api/live/transcripts', 'transcripts'],
+    ['/api/usage/budget', 'budget'], ['/api/search', 'search'],
+  ]);
+  const readOnlyViews = new WeakSet();
+  function requireUnlocked(recordRead, view) {
     if (closingWorkspace) failure(401, 'This workspace is closing.', { authRequired: true });
     if (googleWorkspaceOwner && window.HexiGridGoogle?.current()?.uid !== googleWorkspaceOwner) {
       invalidateWorkspaceSession();
@@ -176,8 +187,12 @@
       failure(401, 'Continue with the Google account linked to this workspace.', { authRequired: true });
     }
     try {
-      const state = vault().read();
+      if (Array.isArray(recordRead)) return vault().readAgentRecords(recordRead[1], recordRead[2]);
+      const projected = view && vault().readView;
+      const state = projected ? vault().readView(view) : vault().read(recordRead);
+      if (projected) readOnlyViews.add(state);
       stateSessions.set(state, authGeneration);
+      if (recordRead) return state;
       for (const provider of state.providers || []) {
         if (provider.apiStyle === 'chatgpt-plan' && provider.baseUrl === 'https://api.openai.com/v1' && provider.kind === undefined) {
           provider.kind = 'browser-cloud';
@@ -238,6 +253,10 @@
     const input = body ? body.path : url.searchParams.get('path');
     const path = typeof input === 'string' ? input.replace(/^\//, '') : '';
     if (!workspaceDocumentPath(path)) failure(400, 'Choose a workspace text file, such as Notes.md.');
+    if (method === 'PUT' && path.startsWith('agent-files/')) {
+      const { agentFilePath } = await import('/workspace-agent-files.mjs');
+      if (agentFilePath(path)) failure(403, 'Synced agent attachments are read-only. Save a copy outside the agent files folder.');
+    }
     const key = workspaceDocumentKey(path);
     const find = current => (current.workspaceDocuments || []).find(item => workspaceDocumentKey(item.path) === key);
     const previous = find(state);
@@ -280,6 +299,14 @@
 
   function publicProvider(provider) {
     const { secret, credentialRef, ...safe } = provider;
+    if (safe.kind === 'browser-webllm') {
+      const retired = new Set((safe.modelMeta || []).filter(retiredAppModel).map(model => model.id));
+      safe.modelIds = (safe.modelIds || []).filter(id => !retired.has(id) && !retiredAppModel(id));
+      if (safe.modelMeta) safe.modelMeta = safe.modelMeta.filter(model => !retired.has(model.id));
+      if (safe.retired || (!safe.modelIds.length && (retired.size || provider.modelIds?.some(retiredAppModel)))) {
+        Object.assign(safe, { modelIds: [], modelMeta: [], retired: true, enabled: false, local: false, invalid: true, lastError: retiredAppMessage });
+      }
+    }
     return { ...safe, hasKey: Boolean(secret || credentialRef) };
   }
 
@@ -300,10 +327,21 @@
     return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
   }
 
+  const retiredAppMessage = 'This app connection has been retired. Pair Link for Muse or iLands, or choose a supported model.';
+
+  function retiredAppModel(meta) {
+    const id = typeof meta === 'string' ? meta : meta?.id || meta?.model_id;
+    return meta?.kind === 'android-app' || meta?.androidApp === true || clean(id) === 'meta-ai-app';
+  }
+
   function routeForModel(state, modelId) {
     const match = String(modelId || '').match(/^provider:([^:]+):(.+)$/);
     if (!match) return null;
     const provider = state.providers.find((item) => item.id === match[1]);
+    if (provider?.kind === 'browser-webllm' && (provider.retired || retiredAppModel(match[2]) ||
+        provider.modelMeta?.some(item => item.id === match[2] && retiredAppModel(item)))) {
+      failure(409, retiredAppMessage, { code: providerModelUnavailableCode });
+    }
     const capabilities = Array.isArray(provider?.capabilities) ? provider.capabilities : ['chat'];
     return provider && capabilities.includes('chat') ? { provider, model: match[2] } : null;
   }
@@ -315,7 +353,7 @@
     if (!route?.provider || !usesAccountSignIn(route.provider.apiStyle)) return;
     const { provider, model } = route;
     if (!provider.enabled || provider.invalid || provider.requiresLocalApproval || !provider.credentialRef ||
-        !provider.modelIds?.includes(model) || (state.settings.modelPolicy === 'free-only' && !provider.local)) {
+        !provider.modelIds?.includes(model) || !window.HexiGridModelCostPolicy.providerAllowed(state.settings.modelPolicy, provider)) {
       failure(409, unavailableProviderModel, { code: providerModelUnavailableCode });
     }
   }
@@ -328,6 +366,96 @@
       failure(400, 'Choose a thinking level supported by the selected provider model.');
     }
     return effort;
+  }
+
+  function selectedChatProvider(state, model) {
+    const route = routeForModel(state, model);
+    const provider = route?.provider;
+    if (!provider?.enabled || provider.requiresLocalApproval || provider.invalid ||
+        !Array.isArray(provider.modelIds) || !provider.modelIds.includes(route.model) ||
+        !window.HexiGridModelCostPolicy.providerAllowed(state.settings.modelPolicy, provider) ||
+        (provider.kind !== 'browser-webllm' && (!URL.canParse(provider.baseUrl) ||
+          (providerRequiresKey(provider.baseUrl) && !provider.credentialRef && !provider.secret?.trim())))) {
+      failure(400, 'The selected model is unavailable. Choose an available model.');
+    }
+    return provider;
+  }
+
+  async function continueDetachedProfile(state, agentId, body) {
+    if (body?.approved !== true || body.acceptPartialSync !== true) {
+      failure(409, 'Confirm continuing with only the records saved on this device.', { approvalRequired: true });
+    }
+    if (body.disconnected !== true || body.linkId !== undefined || body.reviewedSyncAt !== undefined ||
+        typeof body.reviewedProfileAt !== 'string' || typeof body.model !== 'string' || !body.model.trim() ||
+        (body.modelReasoningEffort !== undefined && typeof body.modelReasoningEffort !== 'string') ||
+        [body.codexPoolAccountId, body.codexPoolWorkspaceRef].some(value => value !== undefined && value !== '')) {
+      failure(400, 'Review the disconnected profile and choose a chat model on this device.');
+    }
+    const original = state.agents.find(agent => agent.id === agentId);
+    if (!original) failure(404, 'Agent not found.');
+    const provider = selectedChatProvider(state, body.model);
+    if (!['browser-cloud', 'browser-webllm'].includes(provider.kind)) failure(400, unavailableProviderModel);
+    const phone = await androidAgentLink();
+    const checkPhone = phone && await phone.detachedProfileGuard(agentId);
+    const authorize = current => {
+      if (stateSessions.get(state) !== authGeneration || state.localRestoreVersion !== current.localRestoreVersion ||
+          (googleWorkspaceOwner && !googleWorkspaceRestoreAvailable(current))) {
+        failure(409, 'The workspace changed. Reopen the profile.');
+      }
+      const agent = current.agents.find(item => item.id === agentId);
+      if (!['agent-link', 'ilands-link'].includes(agent?.transport) || agent.transport !== original.transport ||
+          agent.continuityLineage?.id !== original.continuityLineage?.id ||
+          (agent.updatedAt || agent.createdAt || '') !== body.reviewedProfileAt) {
+        failure(409, 'The saved profile changed. Review it again before switching.');
+      }
+      checkPhone?.();
+      const links = (current.agentLinks || []).filter(link => link.agentId === agentId && link.purpose !== 'profile-return');
+      if (links.some(link => link.restoreLinkSyncPending)) failure(409, 'Finish restoring this Link, or remove the connection on its host and sync again.');
+      if (links.some(link => !['revoked', 'stale'].includes(link.status))) {
+        failure(409, 'Disconnect the Link on its host, then sync this workspace before choosing a model.');
+      }
+      const active = selectedChatProvider(current, body.model);
+      // Older ChatGPT records gain their browser kind on read in requireUnlocked().
+      const kind = active.kind ?? (active.apiStyle === 'chatgpt-plan' ? 'browser-cloud' : undefined);
+      if (kind !== provider.kind || active.baseUrl !== provider.baseUrl || active.apiStyle !== provider.apiStyle ||
+          active.credentialRef !== provider.credentialRef || active.secret !== provider.secret) {
+        failure(409, 'The model connection changed. Review it again before switching.');
+      }
+      return agent;
+    };
+    authorize(state);
+    // Check the local credential without contacting the provider or refreshing a token.
+    if (provider.credentialRef) {
+      const temporary = provider.apiStyle === 'chatgpt-plan' ? temporaryChatGPTCredentials
+        : provider.apiStyle === 'grok-oauth' ? temporaryGrokCredentials
+        : provider.apiStyle === 'huggingface-oauth' ? temporaryHuggingFaceCredentials : null;
+      const available = temporaryGoogleWorkspace ? temporary?.has(provider.credentialRef)
+        : await deviceProviderKeys()?.get(provider.credentialRef).catch(() => '');
+      if (!available) failure(409, unavailableProviderModel);
+    } else if (usesAccountSignIn(provider.apiStyle)) failure(409, unavailableProviderModel);
+    const modelReasoningEffort = await checkedProviderEffort(state, body.model, body.modelReasoningEffort);
+    let agent;
+    await vault().writeProjection(current => {
+      agent = authorize(current);
+      const updatedAt = now();
+      if (agent.autonomy) {
+        Object.assign(agent.autonomy, { enabled: false, allowMetered: false, allowWakeEmail: false, status: 'Paused' });
+        delete agent.autonomy.retry;
+      }
+      for (const task of current.tasks || []) {
+        if (task.agentId !== agentId || !['running', 'waiting_approval'].includes(task.status)) continue;
+        Object.assign(task, { status: 'paused', nextRunAt: null, updatedAt,
+          lastError: 'Paused after changing the response model. Review this task before resuming.' });
+      }
+      agent.bindings ||= { identities: [], routes: [], tools: {}, devices: {} };
+      agent.bindings.cognition = { model: body.model };
+      Object.assign(agent, { transport: 'browser', status: 'local_ready', harness: '', model: body.model, modelReasoningEffort,
+        codexPoolAccountId: '', codexPoolWorkspaceRef: '', ilandsChatEmail: false, ilandsChatEmailSender: '', dotWake: null, updatedAt });
+      addReceipt(current, { agentId, action: 'agent:continue-independently', capability: 'write_workspace', risk: 'high',
+        source: 'owner', detail: `${agent.name} switched to ${body.model} with the same profile and saved records. Automatic work and email wakes are paused.` });
+      return current;
+    }, authorize);
+    return { agent, connection: null };
   }
 
   function addReceipt(state, values) {
@@ -345,6 +473,7 @@
   }
 
   async function save(state) {
+    if (readOnlyViews.has(state)) failure(409, 'Refresh the workspace before saving.');
     const generation = stateSessions.get(state) ?? authGeneration;
     const checkSession = () => {
       if (generation !== authGeneration) failure(409, 'The workspace session closed before the change could be saved.');
@@ -376,16 +505,17 @@
     await Promise.allSettled(replaced.map(ref => deviceKeys.remove(ref)));
   }
 
-  async function providerSecret(provider) {
+  async function providerSecret(provider, { forChat = false } = {}) {
+    const access = sessions => forChat ? sessions.forRequest(provider.credentialRef) : sessions.access(provider.credentialRef);
     const flow = deviceAccountsByStyle.get(provider.apiStyle);
     if (flow) {
       if (!provider.credentialRef || provider.baseUrl !== flow.baseUrl) failure(409, `Connect this ${flow.label} account on this device.`);
       const runtime = await nativeDeviceAccountRuntime(flow.style);
-      return runtime[temporaryGoogleWorkspace ? 'temporary' : 'protected'].access(provider.credentialRef);
+      return access(runtime[temporaryGoogleWorkspace ? 'temporary' : 'protected']);
     }
     if (provider.apiStyle === 'chatgpt-plan') {
       if (!provider.credentialRef) failure(409, 'Connect this ChatGPT account on this device.');
-      return (await chatGPTCredentials()).access(provider.credentialRef);
+      return access(await chatGPTCredentials());
     }
     const keys = deviceProviderKeys();
     if (provider.credentialRef && keys) return keys.get(provider.credentialRef);
@@ -450,17 +580,78 @@
   }
 
   function canRestoreGoogleWorkspace(state) {
+    const owner = state.settings?.owner;
+    const hasPersonalSettings = Boolean(owner?.avatarImage || owner?.avatarImageRemoved ||
+      (owner?.displayName && owner.displayName !== 'Owner') || state.settings?.neuralMapTypes?.types?.length ||
+      state.settings?.activeGoal?.title || state.settings?.goalHistory?.length);
     return googleWorkspaceRestoreAvailable(state) && !state.localRestoreVersion && !state.agentProfileSync?.subject &&
       !state.workspaceAgentProfileSync?.subject && !state.workspaceAgentProfileSync?.disabledFor &&
+      !hasPersonalSettings && !state.hasOtherRecords && !state.privateFiles?.files?.length && !state.workspaceDocuments?.length &&
       !Object.keys(initialState()).some(key => Array.isArray(state[key]) && !['activity', 'receipts'].includes(key) && state[key].length);
   }
 
-  let validateAvatarModelBytes;
+  let validateAvatarModelBytes, agentFilePath;
 
   function resolveMediaUrl(source) {
-    if (!source?.startsWith('vault-media:')) return source;
+    if (!source?.startsWith('vault-media:') && !source?.startsWith('vault-linked:')) return source;
     if (googleWorkspaceOwner && window.HexiGridGoogle?.current()?.uid !== googleWorkspaceOwner) return '';
-    return vault().mediaUrl(source, validateAvatarModelBytes);
+    return vault().mediaUrl(source, validateAvatarModelBytes, agentFilePath);
+  }
+
+  function attachmentUrl(path, agentId) {
+    if (googleWorkspaceOwner && window.HexiGridGoogle?.current()?.uid !== googleWorkspaceOwner) return '';
+    return vault().attachmentUrl(path, agentId, agentFilePath);
+  }
+
+  function chatAttachmentUrl(roomId, messageId, fileId) {
+    if (googleWorkspaceOwner && window.HexiGridGoogle?.current()?.uid !== googleWorkspaceOwner) return '';
+    return vault().chatAttachmentUrl(roomId, messageId, fileId);
+  }
+
+  function chatOriginal(state, file) {
+    const saved = file && /^file-[a-f0-9-]{36}$/.test(file.id) && state.privateFiles?.files?.find(item =>
+      item.area === 'media' && item.path === file.id + '.bin' && item.size === file.bytes && item.sha256 === file.sha256);
+    if (!saved?.data) failure(404, 'The original file is unavailable on this device. Attach it again.');
+    return saved.data;
+  }
+
+  function saveChatOriginals(state, message, files, selected) {
+    const entries = [...(state.privateFiles?.files || [])];
+    message.attachmentRecipients = [...new Set(selected)];
+    message.attachments = files.map(({ data, ...file }) => {
+      entries.push({ area: 'media', path: file.id + '.bin', size: file.bytes, sha256: file.sha256, data });
+      return file;
+    });
+    state.privateFiles = { ...state.privateFiles, files: entries, areas: [...new Set([...(state.privateFiles?.areas || []), 'media'])],
+      totals: { files: entries.length, bytes: entries.reduce((sum, file) => sum + file.size, 0) } };
+  }
+
+  function downloadChunk(url, offset) {
+    if (googleWorkspaceOwner && window.HexiGridGoogle?.current()?.uid !== googleWorkspaceOwner) failure(403, 'The Google account changed.');
+    return vault().downloadChunk(url, offset);
+  }
+
+  function activeLineage(agent) {
+    const lineage = agent?.continuityLineage;
+    return lineage?.activityState === 'active' && lineage.activeAgentId === agent.id ? lineage.id : null;
+  }
+
+  function linkedCreations(state) {
+    if (!agentFilePath || !state.rooms.some(room => room.messages?.some(message => message.linkedCreation))) return [];
+    const lineages = new Map(state.agents.map(agent => [agent.id, activeLineage(agent)]));
+    const files = new Map((state.privateFiles?.files || []).filter(file => file.area === 'workspace').map(file => [file.path, file]));
+    const items = [];
+    for (const room of state.rooms) for (const message of room.messages || []) {
+      const creation = message.linkedCreation;
+      if (!creation || message.role !== 'agent' || !/^msg-[a-z0-9-]+$/.test(message.id)) continue;
+      const path = agentFilePath(creation.file);
+      if (!path || lineages.get(message.agentId) !== path.lineageId || files.get(creation.file)?.sha256 !== path.sha256) continue;
+      items.push({ id: 'media-' + message.id, type: creation.kind, filename: creation.file.split('/').pop(),
+        prompt: creation.title, linkedRecordId: creation.recordId, model: 'Agent Link', creatorId: message.agentId,
+        roomId: room.id, messageId: message.id, project: creation.project, createdAt: message.createdAt,
+        url: `vault-linked:${message.id}/${path.sha256}` });
+    }
+    return items;
   }
 
   async function publicRooms(state, rooms = state.rooms) {
@@ -479,35 +670,69 @@
       const url = `vault-media:${item.id}/${file.sha256}`;
       if (item.type === 'avatar-model' && item.mimeType === 'model/gltf-binary') {
         models.set(item.id, { id: item.id, size: item.size, format: item.format || 'glb', vrmVersion: item.vrmVersion || '', url });
-      } else if (item.type !== 'image' || !['image/png', 'image/jpeg', 'image/webp'].includes(item.mimeType)) continue;
-      media.push({ id: item.id, type: item.type, mimeType: item.mimeType, size: item.size, prompt: item.prompt, createdAt: item.createdAt, model: item.model, url });
+      } else if (!(item.type === 'image' && ['image/png', 'image/jpeg', 'image/webp'].includes(item.mimeType)) &&
+                 !(item.type === 'music' && ['audio/mpeg', 'audio/wav'].includes(item.mimeType)) &&
+                 !(item.type === 'video' && item.mimeType === 'video/mp4')) continue;
+      media.push({ id: item.id, type: item.type, mimeType: item.mimeType, size: item.size, prompt: item.prompt,
+        createdAt: item.createdAt, model: item.model, filename: item.filename, creatorId: item.creatorId,
+        roomId: item.roomId, messageId: item.messageId, project: item.project, dimension: item.dimension, url });
     }
+    if (!agentFilePath && state.privateFiles?.files?.some(file => file.area === 'workspace' && file.path?.startsWith('agent-files/'))) {
+      ({ agentFilePath } = await import('/workspace-agent-files.mjs'));
+    }
+    media.push(...linkedCreations(state));
     if (models.size && !validateAvatarModelBytes) ({ validateAvatarModelBytes } = await import('/avatar-model-bytes.mjs'));
     return {
-      settings: { ...structuredClone(state.settings), auth: { configured: true, provider: 'browser-passcode' },
+      settings: { ...state.settings, auth: { configured: true, provider: 'browser-passcode' },
         sync: { ...state.settings.sync, googleWorkspaceRestoreAvailable: googleWorkspaceRestoreAvailable(state),
           canRestoreGoogleWorkspace: canRestoreGoogleWorkspace(state), agentProfilesEnabled: Boolean(state.agentProfileSync?.subject && state.agentProfileSync.subject === window.HexiGridGoogle?.current()?.uid),
+          workspaceSyncDisabled: Boolean(googleWorkspaceOwner && state.workspaceAgentProfileSync?.disabledFor === googleWorkspaceOwner),
           workspaceAgentProfilesEnabled: Boolean(googleWorkspaceOwner && state.workspaceAgentProfileSync?.subject === googleWorkspaceOwner) } },
-      agents: structuredClone(state.agents).map(agent => ({ ...agent, avatarModel: models.get(agent.avatarModelId) || null })), rooms: await publicRooms(state), activity: structuredClone(state.activity), usage: structuredClone(state.usage),
+      agents: state.agents.map(agent => ({ ...agent, avatarModel: models.get(agent.avatarModelId) || null })), rooms: await publicRooms(state), activity: state.activity, usage: state.usage,
       usageBudget: providerApi().usageBudgetFeedback(state.settings.tokenBudget7d, state.usage),
       bridge: { runnerInstalled: false, model: state.settings.model, port: null, supportedRunnerHarnesses: [], standaloneBrowser: true,
         roomProjectMemory: Boolean(window.HexiGridAndroidOwnerMemory?.normalizeRoomProject), modelCatalogError: '' },
       policyCatalog: { workModes, approvalProfiles, riskLevels: ['none', 'low', 'medium', 'high', 'critical'] }, modelCatalog: [], harnesses: [], harnessConnections: [],
-      providers: state.providers.map(publicProvider), plugins: [], pluginPublishers: [], tasks: [], taskRuns: [], runnerProfiles: [], receipts: structuredClone(state.receipts),
-      mcpServers: [], media, memories: structuredClone(state.memories), liveTranscripts: structuredClone(state.liveTranscripts || []), backupRecovery: { localRollbackAvailable: Boolean(vault().hasRestorePoint?.()) }, communicationDefaults: communicationDefaults(),
+      providers: state.providers.map(publicProvider), plugins: [], pluginPublishers: [], tasks: [], taskRuns: [], runnerProfiles: [], receipts: state.receipts,
+      mcpServers: [], media, memories: state.memories, liveTranscripts: state.liveTranscripts || [], backupRecovery: { localRollbackAvailable: Boolean(vault().hasRestorePoint?.()) }, communicationDefaults: communicationDefaults(),
       security: { credentialVaultAvailable: true, localStateEncryption: 'browser-passcode-aes-256-gcm', secretFeaturesAvailable: true, standaloneBrowser: true, notice: window.HexiGridAndroidProviderKeys ? 'Local data is encrypted with your passcode. Provider keys are protected by Android Keystore.' : 'Provider keys and local data are encrypted in this browser with your passcode. The usable key exists only while this page is unlocked.' },
       guide: { steps: ['Create or unlock this browser vault.', 'Connect a direct cloud API or an on-device model.', 'Create an agent and assign a discovered model.', 'Send a test message and review its local receipt.'] }
     };
   }
 
+  function standaloneChatApproval(state, agent, room) {
+    const modes = window.HexiGridChatWorkMode;
+    const fallback = modes?.agentApprovalPolicy(agent, state.settings.approvalPolicy) ?? state.settings.approvalPolicy;
+    return modes?.chatApprovalPolicy(room, fallback) ?? fallback;
+  }
+
+  function assertCurrentChatContext(state, agent, room, current) {
+    const modes = window.HexiGridChatWorkMode;
+    const currentRoom = current.rooms.find(item => item.id === room.id);
+    const currentAgent = current.agents.find(item => item.id === agent.id);
+    const parent = room.messages.findLast(item => item.role === 'user');
+    const latest = currentRoom?.messages.findLast(item => item.role === 'user');
+    // The vault's chatModeRevision protects whole-state writes. A read only depends on this responder and chat.
+    if (current.localRestoreVersion !== state.localRestoreVersion || current.ownerMemoryVersion !== state.ownerMemoryVersion ||
+        !currentRoom || currentRoom.archived || !currentAgent || !currentRoom.agentIds.includes(agent.id) ||
+        currentAgent.model !== agent.model || (currentAgent.useMemories === false) !== (agent.useMemories === false) ||
+        (currentRoom.memoryProjectId || null) !== (room.memoryProjectId || null) ||
+        latest?.id !== parent?.id || JSON.stringify(latest?.attachments) !== JSON.stringify(parent?.attachments) ||
+        JSON.stringify(latest?.attachmentRecipients) !== JSON.stringify(parent?.attachmentRecipients) ||
+        modes?.chatWorkMode(currentRoom) !== modes?.chatWorkMode(room) ||
+        standaloneChatApproval(current, currentAgent, currentRoom) !== standaloneChatApproval(state, agent, room)) {
+      failure(409, 'The chat, agent access or saved Memory changed. Send the message again.', { code: 'BROWSER_TURN_CHANGED' });
+    }
+  }
+
   async function standaloneChatMemory(state, agent, room, latestUserMessage) {
     let skillText = '';
-    const canRead = window.HexiGridChatWorkMode?.chatPermitsRead(room, state.settings.approvalPolicy) ?? true;
+    const canRead = window.HexiGridChatWorkMode?.chatPermitsRead(room, standaloneChatApproval(state, agent, room)) ?? true;
     const lineage = agent.continuityLineage;
     if (canRead && lineage?.activityState === 'active' && lineage.activeAgentId === agent.id &&
         state.agents.filter(item => item?.continuityLineage?.id === lineage.id && item.continuityLineage.activityState === 'active').length === 1) {
       const [skillSchema, skillContext] = await Promise.all([agentSkillSchema(), agentSkillContext()]);
-      const currentSkills = skillSchema.listAgentSkills(state.agentSkills || [], { agentId: agent.id, lineageId: lineage.id });
+      const currentSkills = skillSchema.listAgentSkills(state.agentSkills || [], { agentId: agent.id, lineageId: lineage.id, forGuidance: true });
       skillText = skillContext.buildAgentSkillContext(currentSkills, { agentId: agent.id, lineageId: lineage.id, query: String(latestUserMessage) });
     }
     const text = canRead ? (await window.HexiGridAndroidOwnerMemory?.roomFactContext?.(state, agent, room, latestUserMessage) || '') : '';
@@ -522,14 +747,19 @@
     if (!route) throw new Error('Assign this agent a connected cloud model first.');
     assertAvailableAccountModel(state, route);
     const parent = (room.messages || []).findLast(message => message.role === 'user');
+    window.HexiGridAndroidContent?.check(parent?.content);
     if (parent && (parent.memoryProjectId || null) !== (room.memoryProjectId || null)) {
       failure(409, 'The chat’s Memory project changed. Send the message again.', { code: 'BROWSER_TURN_CHANGED' });
     }
     const memoryContext = await standaloneChatMemory(state, agent, room, parent?.content || '');
     signal?.throwIfAborted();
-    const messages = window.HexiGridBrowserChat?.browserAgentMessages
+    const checkContext = current => {
+      dispatchGuard?.(current);
+      assertCurrentChatContext(state, agent, room, current);
+    };
+    let messages = window.HexiGridBrowserChat?.browserAgentMessages
       ? window.HexiGridBrowserChat.browserAgentMessages({ agent, room, settings: state.settings, memories: state.memories,
-        memoryContext })
+        memoryContext, runtimeBinding: window.HexiGridAgentRuntimeContext?.modelRoute(route, route.provider) })
       : [{ role: 'system', content: `You are ${agent.name}. ${agent.instructions || ''}` }, ...room.messages
         .filter(message => message.role === 'user' || message.role === 'agent' && message.delivery !== 'completed-link')
         .slice(-18).map(message => ({ role: message.role === 'user' ? 'user' : 'assistant', content: message.content }))];
@@ -538,25 +768,21 @@
       if (systemMessage && typeof systemMessage.content === 'string') systemMessage.content += `\n\n${discussionGuidance}`;
       else messages.unshift({ role: 'system', content: discussionGuidance });
     }
-    if (imageDataUrl) {
+    if (parent?.attachments?.length && parent.attachmentRecipients?.includes(agent.id)) {
+      if (imageDataUrl) failure(422, 'Send the live frame and attached files in separate messages.');
+      const files = parent.attachments.map(file => ({ ...file, data: chatOriginal(state, file) }));
+      const input = await window.HexiGridBrowserChat.prepareModelAttachments(files);
+      signal?.throwIfAborted();
+      window.HexiGridBrowserChat.attachModelFiles(messages, parent, agent.id, input);
+    } else if (imageDataUrl) {
       const lastUser = [...messages].reverse().find((message) => message.role === 'user');
       if (!lastUser) throw new Error('A frame needs a user message.');
       lastUser.content = [{ type: 'text', text: `${lastUser.content}\n\nThe owner deliberately attached one current camera or screen frame. Describe only what is visible and do not infer hidden details.` }, { type: 'image_url', image_url: { url: imageDataUrl } }];
     }
-    const modelMeta = (route.provider.modelMeta || []).find((item) => item.id === route.model);
-    if (modelMeta?.kind === 'android-app') {
-      if (state.settings.tokenBudget7d != null) failure(422, 'This phone-app connection cannot enforce a token limit because it does not provide an output limit or token count. Clear the local 7-day token limit to use it.', { code: 'LOCAL_TOKEN_BUDGET_ROUTE_UNSUPPORTED' });
-      if (imageDataUrl || messages.some((message) => typeof message.content !== 'string')) throw new Error('The connected Meta AI phone app currently supports text-only conversations. Remove image content and try again.');
-      if (!window.HexiGridAndroidAgentApps?.complete) throw new Error('Connect Meta AI in the HexiGrid Android app before using this agent.');
-      const prompt = messages.map((item) => `${item.role.toUpperCase()}:\n${item.content}`).join('\n\n');
-      if (prompt.length > 50_000) throw new Error('This room context is too long for the connected phone app. Shorten the recent conversation and try again.');
-      const dispatchStartedAt = Date.now();
-      const reply = await window.HexiGridAndroidAgentApps.complete({ requestId: id('phone-app'), packageName: modelMeta.packageName, prompt, signal });
-      if (typeof reply?.content !== 'string' || !reply.content.trim()) throw new Error('The connected phone app returned no readable reply.');
-      return { content: reply.content.trim(), inputTokens: null, outputTokens: null, inputText: prompt, outputText: reply.content.trim(),
-        elapsedMs: Date.now() - dispatchStartedAt, source: 'android-app-bridge' };
+    if (Number.isSafeInteger(route.provider.maxInputTokens) && route.provider.maxInputTokens > 0) {
+      messages = window.HexiGridBrowserChat?.fitRoomMessages?.(messages, route.provider.maxInputTokens * 4) ?? messages;
     }
-    return { ...await completeProviderWithUsage({ model: agent.model, agentId: agent.id, messages, source: 'direct-browser', signal, trace, dispatchGuard }), source: 'direct-browser' };
+    return { ...await completeProviderWithUsage({ model: agent.model, agentId: agent.id, messages, source: 'direct-browser', signal, trace, dispatchGuard: checkContext }), source: 'direct-browser' };
   }
 
   function checkUsageBudget(state) {
@@ -625,9 +851,10 @@
       maxOutputTokens, source: 'browser-webllm', trace: body, validate: state => {
         const route = routeForModel(state, body.model);
         if (route?.provider.kind !== 'browser-webllm') failure(400, 'Choose a model that runs on this device.');
-        const budget = providerApi().usageBudgetFeedback(state.settings.tokenBudget7d, state.usage);
-        const meta = route.provider.modelMeta?.find(item => item.id === route.model);
-        if (budget.limit !== null && meta?.kind === 'android-app') failure(422, 'This phone-app connection cannot enforce a token limit because it does not provide an output limit or token count. Clear the local 7-day token limit to use it.', { code: 'LOCAL_TOKEN_BUDGET_ROUTE_UNSUPPORTED' });
+        const parent = body.parentMessageId && state.rooms.find(item => item.id === body.roomId)?.messages.find(item => item.id === body.parentMessageId && item.role === 'user');
+        if (state.settings.tokenBudget7d && parent?.attachmentRecipients?.includes(body.agentId) && parent.attachments?.some(file => file.mimeType.startsWith('image/'))) {
+          failure(422, 'The token budget cannot count on-device image input. Remove the images or choose another connection.');
+        }
         return null;
       } });
   }
@@ -651,6 +878,14 @@
 
   async function completeProviderWithUsage({ model, agentId = null, messages, source = 'direct-browser', signal, trace = {}, dispatchGuard }) {
     const initial = requireUnlocked();
+    const policy = window.HexiGridAndroidContent;
+    if (policy) {
+      policy.checkMessages(messages);
+      const [first, ...rest] = messages;
+      if (first?.role === 'system' && typeof first.content === 'string') {
+        if (!first.content.startsWith(policy.guidance)) messages = [{ ...first, content: policy.guidance + '\n' + first.content }, ...rest];
+      } else messages = [{ role: 'system', content: policy.guidance }, ...messages];
+    }
     dispatchGuard?.(initial);
     const assigned = initial.agents.find(agent => agent.id === agentId && agent.model === model);
     if (assigned?.modelReasoningEffort) await checkedProviderEffort(initial, model, assigned.modelReasoningEffort);
@@ -662,23 +897,36 @@
       if (!route || route.provider.kind !== 'browser-cloud' || (Array.isArray(route.provider.capabilities) && !route.provider.capabilities.includes('chat'))) {
         failure(409, 'The selected provider route changed before dispatch. Refresh and retry.');
       }
-      const secret = await providerSecret(route.provider);
-      signal?.throwIfAborted();
-      const current = requireUnlocked();
-      dispatchGuard?.(current);
-      if (dispatchGuard || usesAccountSignIn(route.provider.apiStyle)) {
-        const activeProvider = routeForModel(current, model)?.provider;
-        assertAvailableAccountModel(current, activeProvider && { provider: activeProvider, model: route.model });
-        if (activeProvider?.credentialRef !== route.provider.credentialRef || activeProvider?.baseUrl !== route.provider.baseUrl) failure(409, 'The provider authorization changed before dispatch.');
-      }
+      const { credentialRef, baseUrl, apiStyle, id: providerId } = route.provider;
+      const generation = authGeneration;
+      const check = () => {
+        signal?.throwIfAborted();
+        const current = requireUnlocked();
+        dispatchGuard?.(current);
+        if (dispatchGuard || usesAccountSignIn(apiStyle)) {
+          const active = routeForModel(current, model);
+          assertAvailableAccountModel(current, active);
+          if (generation !== authGeneration || !active || active.model !== route.model ||
+              active.provider.id !== providerId || active.provider.apiStyle !== apiStyle ||
+              active.provider.credentialRef !== credentialRef || active.provider.baseUrl !== baseUrl) {
+            failure(409, 'The provider authorization changed before dispatch.');
+          }
+        }
+      };
+      const secret = await providerSecret(route.provider, { forChat: true });
+      check();
       const savedAgent = requireUnlocked().agents.find(agent => agent.id === agentId && agent.model === model);
       const options = { signal, reasoningEffort: savedAgent?.modelReasoningEffort || '', ...(reservation.reservationId ? { maxOutputTokens: reservation.outputTokenLimit } : {}) };
-      const result = route.provider.apiStyle === 'chatgpt-plan'
-        ? await (await chatGPTModule()).completeWithChatGPTPlan(secret, { ...options, model: route.model, input: messages, fetcher: chatGPTFetch })
-        : await providerApi().complete(route.provider, secret, route.model, messages, options);
+      const send = async token => apiStyle === 'chatgpt-plan'
+        ? (await chatGPTModule()).completeWithChatGPTPlan(token, { ...options, model: route.model, input: messages, fetcher: chatGPTFetch })
+        : providerApi().complete(route.provider, token, route.model, messages, options);
+      const result = secret?.recover
+        ? await (await import('/oauth-sessions.mjs')).withAccountRecovery({ ...secret, check, signal }, send)
+        : await send(secret);
       signal?.throwIfAborted();
       const elapsedMs = Math.max(0, Date.now() - dispatchStartedAt);
-      if (!reservation.reservationId) return { ...result, elapsedMs };
+      const content = policy?.filter(result.content) ?? result.content;
+      if (!reservation.reservationId) return { ...result, content, elapsedMs };
       const usage = await serializeUsageReservation(async () => {
         signal?.throwIfAborted();
         const latest = requireUnlocked();
@@ -687,7 +935,7 @@
         await save(latest);
         return row;
       });
-      return { ...result, elapsedMs, usageRecorded: true, usageId: usage?.id || null };
+      return { ...result, content, elapsedMs, usageRecorded: true, usageId: usage?.id || null };
     } catch (error) {
       if (reservation.reservationId) abandonBrowserUsage(reservation.reservationId);
       throw error;
@@ -720,8 +968,27 @@
     return true;
   }
 
+  // The browser vault returns detached snapshots. Never overwrite a revision
+  // committed while the evaluation was awaiting a digest or a provider.
+  function evaluationSkillSnapshot(state, agentId, skillId) {
+    const lineage = state.agents.find(item => item.id === agentId)?.continuityLineage;
+    const skills = state.agentSkills?.filter(item => item.agentId === agentId && item.lineageId === lineage?.id) || [];
+    const record = skills.find(item => item.id === skillId);
+    if (!record || !lineage?.id || lineage.activityState !== 'active' || lineage.activeAgentId !== agentId ||
+        state.agents.filter(item => item.continuityLineage?.id === lineage.id && item.continuityLineage.activityState === 'active').length !== 1)
+      failure(409, 'This skill needs one active continuity identity for the selected agent.');
+    return { record, generation: lineage.generation, value: JSON.stringify([lineage.generation, lineage.activatedAt, skills]) };
+  }
+
   async function handleEvaluations(pathname, method, options, state) {
     if (!pathname.startsWith('/api/evaluations')) return null;
+    const generation = stateSessions.get(state), restoreVersion = state.localRestoreVersion;
+    const currentState = () => {
+      const current = requireUnlocked();
+      if (generation !== authGeneration || current.localRestoreVersion !== restoreVersion)
+        failure(409, 'The workspace changed during this evaluation. Open it again before continuing.');
+      return current;
+    };
     if (!Array.isArray(state.evaluationCases)) state.evaluationCases = [];
     if (!Array.isArray(state.evaluationRuns)) state.evaluationRuns = [];
     const outputChecks = () => import('/task-output-checks.mjs');
@@ -745,8 +1012,10 @@
       candidateFingerprint: /^[a-f0-9]{64}$/i.test(run.candidateFingerprint || '') ? run.candidateFingerprint : '',
       candidateInstructions: typeof run.candidateInstructions === 'string' ? run.candidateInstructions.slice(0, maxCandidateInstructionsBytes) : '',
       candidateProfile: publicCandidateProfile(run.candidateProfile),
+      comparisonComplete: profileSchema.evaluationRunComplete(run),
       candidateProfileReady: profileSchema.isEvaluationProfileCandidateReady(run),
-      candidateSkillReady: profileSchema.isEvaluationSkillCandidateReady(run),
+      candidateSkillReady: profileSchema.isEvaluationSkillCandidateReady(run) && /^[a-f0-9]{64}$/.test(run.skillRevisionFingerprint || '') &&
+        (run.skillRestoreVersion ?? null) === (restoreVersion ?? null),
       profileChange: run.profileChange && ['active', 'rolled_back'].includes(run.profileChange.status) ? {
         kind: run.profileChange.kind === 'skill' ? 'skill' : 'profile',
         status: run.profileChange.status,
@@ -760,8 +1029,7 @@
         } : {}),
         activatedAt: run.profileChange.activatedAt || '', rolledBackAt: run.profileChange.rolledBackAt || ''
       } : null,
-      candidateSkill: run.candidateSkill && typeof run.candidateSkill.skillId === 'string' && Number.isSafeInteger(run.candidateSkill.revision)
-        ? { skillId: run.candidateSkill.skillId, revision: run.candidateSkill.revision, name: String(run.candidateSkill.name || '').slice(0, 120) } : null,
+      candidateSkill: profileSchema.publicEvaluationSkill(run.candidateSkill),
       caseSetFingerprint: /^[a-f0-9]{64}$/i.test(run.caseSetFingerprint || '') ? run.caseSetFingerprint : '',
       memoryContextFingerprints: run.memoryContextFingerprints && typeof run.memoryContextFingerprints === 'object'
         ? Object.fromEntries(Object.entries(run.memoryContextFingerprints).filter(([caseId, fingerprint]) => safeCaseId(caseId) && /^[a-f0-9]{64}$/i.test(fingerprint))) : {},
@@ -814,6 +1082,7 @@
       await save(state);
       return { ok: true };
     }
+    const fingerprintModule = await import('/evaluation-fingerprints.mjs');
     if (pathname === '/api/evaluations/candidate-activation' && method === 'POST') {
       const body = bodyOf(options);
       if (Object.keys(body).some(key => !['runId', 'action', 'approved'].includes(key)) ||
@@ -824,75 +1093,98 @@
       const run = state.evaluationRuns.find(entry => entry.id === body.runId);
       const agent = run && state.agents.find(entry => entry.id === run.agentId);
       if (!run || !agent) failure(404, 'The evaluation run or its agent no longer exists.');
-      const skillChange = Boolean(run.candidateSkill || run.profileChange?.kind === 'skill');
-      checkPolicy(skillChange ? 'self_modify' : 'write_workspace', skillChange ? 'high' : 'medium', body.approved === true);
+      if (run.candidateSkill || run.profileChange?.kind === 'skill') {
+        if (body.approved !== true) failure(409, 'Confirm this exact skill change.', { approvalRequired: true });
+        checkPolicy('self_modify', 'high', true);
+        const activate = body.action === 'activate';
+        const change = run.profileChange, candidate = run.candidateSkill;
+        if ((run.skillRestoreVersion ?? null) !== (restoreVersion ?? null))
+          failure(409, 'The workspace was restored after this skill comparison. Review the current skill again.');
+        if (activate && !profileSchema.isEvaluationSkillCandidateReady(run))
+          failure(409, 'Every candidate reply must finish and pass this run’s saved checks before skill activation.');
+        if (!activate && (!profileSchema.publicEvaluationSkill(candidate) || change?.kind !== 'skill' || change.status !== 'active' ||
+            change.skillId !== candidate?.skillId || change.activatedRevision !== run.candidateSkillBaseRevision + 1 ||
+            change.previousRevision !== (candidate?.previewDraft ? candidate.baselineRevision : run.candidateSkillBaseRevision)))
+          failure(409, 'Only the active change from this skill comparison can be rolled back.');
+        const schema = await agentSkillSchema();
+        const skillId = candidate.skillId;
+        const snapshot = evaluationSkillSnapshot(state, agent.id, skillId);
+        const expected = activate ? run.skillRevisionFingerprint : change.activatedSkillFingerprint;
+        // Older activated historical revisions predate fingerprints. They can
+        // still be rolled back, but every new activation needs a verified run.
+        const legacyRollback = !activate && !expected && !run.skillRevisionFingerprint && !candidate.previewDraft;
+        if (!legacyRollback && await fingerprintModule.evaluationSkillFingerprint(snapshot.record, snapshot.generation) !== expected)
+          failure(409, 'The skill changed after this evaluation. Run the comparison again.');
+        const meta = { agentId: agent.id, lineageId: snapshot.record.lineageId, skillId, by: 'owner:standalone-vault', at: now() };
+        const result = activate ? schema.activateEvaluationSkillRevision(state.agentSkills, {
+          ...meta, candidateRevision: candidate.revision, approveDraft: candidate.previewDraft === true,
+          expectedCurrentRevision: run.candidateSkillBaseRevision, why: `Owner approved evaluated skill candidate in ${run.id}.`
+        }) : schema.rollbackEvaluationSkillRevision(state.agentSkills, {
+          ...meta, activatedRevision: change.activatedRevision, previousRevision: change.previousRevision,
+          why: `Owner rolled back evaluated skill change in ${run.id}.`
+        });
+        if (activate && candidate.previewDraft && result.previousRevision !== candidate.baselineRevision)
+          failure(409, 'The approved skill changed after this evaluation. Run the comparison again.');
+        const revised = result.skills.find(item => item.id === skillId);
+        const next = activate ? { kind: 'skill', status: 'active', skillId, revision: result.activeRevision,
+          previousRevision: result.previousRevision, activatedRevision: result.activeRevision, activatedAt: meta.at, rolledBackAt: '',
+          activatedSkillFingerprint: await fingerprintModule.evaluationSkillFingerprint(revised, snapshot.generation) }
+          : { ...change, status: 'rolled_back', rollbackRevision: result.rollbackRevision, rolledBackAt: meta.at };
+        // Publish the new guidance, receipt and run together only after the
+        // encrypted write. Recheck the detached comparison against the commit.
+        const reviewed = JSON.stringify(run);
+        const authorize = current => {
+          if (generation !== authGeneration || current.localRestoreVersion !== restoreVersion ||
+              JSON.stringify(current.evaluationRuns?.find(item => item.id === run.id)) !== reviewed ||
+              snapshot.value !== evaluationSkillSnapshot(current, agent.id, skillId).value)
+            failure(409, 'This skill or its evaluation changed before the change could be saved. Review it again.');
+          if (activate && current.evaluationRuns.filter(item => item.agentId === agent.id && item.profileChange?.status === 'active').length >= profileSchema.MAX_ACTIVE_PROFILE_REVISIONS)
+            failure(409, 'Roll back a previously activated revision before activating another.');
+        };
+        authorize(currentState());
+        await vault().writeProjection(current => {
+          current.agentSkills = current.agentSkills.map(item => item.id === skillId && item.agentId === agent.id &&
+            item.lineageId === meta.lineageId ? revised : item);
+          current.evaluationRuns.find(item => item.id === run.id).profileChange = next;
+          current.evaluationRuns = profileSchema.retainEvaluationRuns(current.evaluationRuns);
+          const revision = activate ? result.activeRevision : result.rollbackRevision;
+          const detail = `The owner ${activate ? 'activated the tested procedure' : 'restored the previous procedure'} for ${agent.name} as skill revision ${revision}.`;
+          addReceipt(current, { agentId: agent.id, action: `evaluation:skill-${body.action}:${run.id}`, capability: 'self_modify', risk: 'high', detail, source: 'evaluation' });
+          addActivity(current, 'evaluation', detail);
+          return current;
+        }, authorize);
+        return { run: publicRun({ ...run, profileChange: next }) };
+      }
+      checkPolicy('write_workspace', 'medium', body.approved === true);
       const previousProfile = Object.fromEntries(profileSchema.EVALUATION_PROFILE_CHANGE_FIELDS.map(field => [field, {
         exists: Object.hasOwn(agent, field), value: structuredClone(agent[field])
       }]));
       const previousUpdatedAt = agent.updatedAt;
       const previousRuns = structuredClone(state.evaluationRuns);
-      const previousSkills = state.agentSkills;
       const previousReceipts = structuredClone(state.receipts);
       const previousActivity = structuredClone(state.activity);
       try {
         if (body.action === 'activate') {
           const activeCount = state.evaluationRuns.filter(entry => entry.agentId === agent.id && entry.profileChange?.status === 'active').length;
           if (activeCount >= profileSchema.MAX_ACTIVE_PROFILE_REVISIONS) failure(409, `Roll back one of this agent’s ${profileSchema.MAX_ACTIVE_PROFILE_REVISIONS} active profile revisions before activating another.`);
-          if (run.candidateSkill) {
-            if (!profileSchema.isEvaluationSkillCandidateReady(run)) failure(409, 'Every candidate reply must finish and pass this run’s saved checks before skill activation.');
-            const lineage = agent.continuityLineage;
-            if (!lineage?.id || lineage.activityState !== 'active' || lineage.activeAgentId !== agent.id ||
-                state.agents.filter(item => item?.continuityLineage?.id === lineage.id && item.continuityLineage.activityState === 'active').length !== 1) failure(409, 'This agent no longer has one active continuity identity for the evaluated skill.');
-            const schema = await agentSkillSchema();
-            const result = schema.activateEvaluationSkillRevision(state.agentSkills || [], {
-              agentId: agent.id, lineageId: lineage.id, skillId: run.candidateSkill.skillId, candidateRevision: run.candidateSkill.revision,
-              expectedCurrentRevision: run.candidateSkillBaseRevision, by: 'owner:standalone-vault',
-              why: `Owner approved evaluated skill candidate in ${run.id}.`, at: now()
-            });
-            state.agentSkills = result.skills;
-            run.profileChange = { kind: 'skill', status: 'active', revision: result.activeRevision, skillId: run.candidateSkill.skillId,
-              previousRevision: result.previousRevision, activatedRevision: result.activeRevision, activatedAt: now(), rolledBackAt: '' };
-            addReceipt(state, { agentId: agent.id, action: `evaluation:skill-activate:${run.id}`, capability: 'self_modify', risk: 'high', detail: `Owner activated evaluated skill revision ${result.activeRevision} for ${agent.name}; the existing skill history was extended. Skill text was excluded from this receipt.`, source: 'evaluation' });
-            addActivity(state, 'evaluation', `${agent.name}’s owner-approved evaluated skill candidate was activated as revision ${result.activeRevision}.`);
-          } else {
-            if (!profileSchema.isEvaluationProfileCandidateReady(run)) failure(409, 'Every candidate reply must finish and pass this run’s literal checks before activation.');
-            const prepared = profileSchema.prepareEvaluationProfileActivation(run, agent, normalizeSpecialties);
-            if (!prepared.ok) failure(409, prepared.error);
-            const revision = Math.max(0, ...state.evaluationRuns.filter(entry => entry.agentId === agent.id && entry.profileChange?.kind !== 'skill').map(entry => Number.isSafeInteger(entry.profileChange?.revision) ? entry.profileChange.revision : 0)) + 1;
-            run.profileChange = { kind: 'profile', status: 'active', revision, fields: prepared.fields, previous: prepared.previous, active: prepared.active, activatedAt: now(), rolledBackAt: '' };
-            for (const field of prepared.fields) agent[field] = prepared.active[field];
-            agent.updatedAt = now();
-            addReceipt(state, { agentId: agent.id, action: `evaluation:profile-activate:${run.id}`, capability: 'write_workspace', risk: 'medium', detail: `Owner activated tested profile revision ${revision} for ${prepared.fields.join(', ')}. Candidate and prior profile text are stored in encrypted browser vault evaluation state; text was excluded from this receipt.`, source: 'evaluation' });
-            addActivity(state, 'evaluation', `${agent.name}’s owner-approved evaluation candidate was activated as profile revision ${revision}.`);
-          }
+          if (!profileSchema.isEvaluationProfileCandidateReady(run)) failure(409, 'Every candidate reply must finish and pass this run’s literal checks before activation.');
+          const prepared = profileSchema.prepareEvaluationProfileActivation(run, agent, normalizeSpecialties);
+          if (!prepared.ok) failure(409, prepared.error);
+          const revision = Math.max(0, ...state.evaluationRuns.filter(entry => entry.agentId === agent.id && entry.profileChange?.kind !== 'skill').map(entry => Number.isSafeInteger(entry.profileChange?.revision) ? entry.profileChange.revision : 0)) + 1;
+          run.profileChange = { kind: 'profile', status: 'active', revision, fields: prepared.fields, previous: prepared.previous, active: prepared.active, activatedAt: now(), rolledBackAt: '' };
+          for (const field of prepared.fields) agent[field] = prepared.active[field];
+          agent.updatedAt = now();
+          addReceipt(state, { agentId: agent.id, action: `evaluation:profile-activate:${run.id}`, capability: 'write_workspace', risk: 'medium', detail: `Owner activated tested profile revision ${revision} for ${prepared.fields.join(', ')}. Candidate and prior profile text are stored in encrypted browser vault evaluation state; text was excluded from this receipt.`, source: 'evaluation' });
+          addActivity(state, 'evaluation', `${agent.name}’s owner-approved evaluation candidate was activated as profile revision ${revision}.`);
         } else {
-          if (run.profileChange?.kind === 'skill') {
-            const lineage = agent.continuityLineage;
-            if (!lineage?.id || lineage.activityState !== 'active' || lineage.activeAgentId !== agent.id ||
-                state.agents.filter(item => item?.continuityLineage?.id === lineage.id && item.continuityLineage.activityState === 'active').length !== 1) failure(409, 'This agent no longer has one active continuity identity for the skill rollback.');
-            const schema = await agentSkillSchema();
-            const change = run.profileChange;
-            const result = schema.rollbackEvaluationSkillRevision(state.agentSkills || [], {
-              agentId: agent.id, lineageId: lineage.id, skillId: change.skillId, activatedRevision: change.activatedRevision,
-              previousRevision: change.previousRevision, by: 'owner:standalone-vault',
-              why: `Owner rolled back evaluated skill change in ${run.id}.`, at: now()
-            });
-            state.agentSkills = result.skills;
-            change.status = 'rolled_back';
-            change.rollbackRevision = result.rollbackRevision;
-            change.rolledBackAt = now();
-            addReceipt(state, { agentId: agent.id, action: `evaluation:skill-rollback:${run.id}`, capability: 'self_modify', risk: 'high', detail: `Owner rolled back evaluated skill revision ${change.activatedRevision} for ${agent.name} by appending revision ${result.rollbackRevision}. Skill text was excluded from this receipt.`, source: 'evaluation' });
-            addActivity(state, 'evaluation', `${agent.name}’s evaluated skill revision was rolled back by appending revision ${result.rollbackRevision}.`);
-          } else {
-            const prepared = profileSchema.prepareEvaluationProfileRollback(agent, run.profileChange, normalizeSpecialties);
-            if (!prepared.ok) failure(409, prepared.error);
-            for (const field of prepared.fields) agent[field] = prepared.previous[field];
-            agent.updatedAt = now();
-            run.profileChange.status = 'rolled_back';
-            run.profileChange.rolledBackAt = now();
-            addReceipt(state, { agentId: agent.id, action: `evaluation:profile-rollback:${run.id}`, capability: 'write_workspace', risk: 'medium', detail: `Owner rolled back profile revision ${run.profileChange.revision} for ${run.profileChange.fields.join(', ')}. Candidate and prior profile text are stored in encrypted browser vault evaluation state; text was excluded from this receipt.`, source: 'evaluation' });
-            addActivity(state, 'evaluation', `${agent.name}’s evaluation profile revision ${run.profileChange.revision} was rolled back by the owner.`);
-          }
+          const prepared = profileSchema.prepareEvaluationProfileRollback(agent, run.profileChange, normalizeSpecialties);
+          if (!prepared.ok) failure(409, prepared.error);
+          for (const field of prepared.fields) agent[field] = prepared.previous[field];
+          agent.updatedAt = now();
+          run.profileChange.status = 'rolled_back';
+          run.profileChange.rolledBackAt = now();
+          addReceipt(state, { agentId: agent.id, action: `evaluation:profile-rollback:${run.id}`, capability: 'write_workspace', risk: 'medium', detail: `Owner rolled back profile revision ${run.profileChange.revision} for ${run.profileChange.fields.join(', ')}. Candidate and prior profile text are stored in encrypted browser vault evaluation state; text was excluded from this receipt.`, source: 'evaluation' });
+          addActivity(state, 'evaluation', `${agent.name}’s evaluation profile revision ${run.profileChange.revision} was rolled back by the owner.`);
         }
         state.evaluationRuns = profileSchema.retainEvaluationRuns(state.evaluationRuns);
         await save(state);
@@ -903,7 +1195,6 @@
         }
         agent.updatedAt = previousUpdatedAt;
         state.evaluationRuns = previousRuns;
-        state.agentSkills = previousSkills;
         state.receipts = previousReceipts;
         state.activity = previousActivity;
         throw error;
@@ -930,26 +1221,34 @@
     if (!agent) failure(400, 'Choose an existing agent profile.');
     let candidateSkill = null;
     let candidateSkillBaseRevision = 0;
+    let skillSnapshot, skillRevisionFingerprint;
     if (Object.hasOwn(body, 'candidateSkill')) {
       if (!body.candidateSkill || typeof body.candidateSkill !== 'object' || Array.isArray(body.candidateSkill)
-          || Object.keys(body.candidateSkill).some(key => !['skillId', 'revision'].includes(key))
-          || typeof body.candidateSkill.skillId !== 'string' || !Number.isSafeInteger(body.candidateSkill.revision)) failure(400, 'Candidate skill must identify one saved skill revision.');
+          || Object.keys(body.candidateSkill).some(key => !['skillId', 'revision', 'previewDraft', 'reviewFingerprint'].includes(key))
+          || (Object.hasOwn(body.candidateSkill, 'previewDraft') && body.candidateSkill.previewDraft !== true)
+          || (Object.hasOwn(body.candidateSkill, 'reviewFingerprint') &&
+            (typeof body.candidateSkill.reviewFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(body.candidateSkill.reviewFingerprint)))
+          || typeof body.candidateSkill.skillId !== 'string' || !body.candidateSkill.skillId
+          || !Number.isSafeInteger(body.candidateSkill.revision) || body.candidateSkill.revision < 1) failure(400, 'Candidate skill must identify one saved skill revision.');
       if (candidateInstructions || candidateProfile) failure(400, 'Choose a candidate profile change or a candidate skill revision, not both.');
-      const lineage = agent.continuityLineage;
-      if (!lineage?.id || lineage.activityState !== 'active' || lineage.activeAgentId !== agent.id) failure(409, 'This agent has no active memory lineage for skill evaluation.');
+      if (body.candidateSkill.previewDraft && body.approved !== true)
+        failure(409, 'Confirm testing this exact unverified draft before sending it to a model.', { approvalRequired: true });
       try {
         const schema = await agentSkillSchema();
-        const record = (state.agentSkills || []).find(item => item.id === body.candidateSkill.skillId && item.agentId === agent.id && item.lineageId === lineage.id);
-        if (!record) failure(409, 'The selected skill no longer belongs to this agent’s active memory lineage.');
+        skillSnapshot = evaluationSkillSnapshot(state, agent.id, body.candidateSkill.skillId);
         candidateSkill = schema.resolveEvaluationSkillRevision(state.agentSkills || [], {
-          agentId: agent.id, lineageId: lineage.id, skillId: body.candidateSkill.skillId, revision: body.candidateSkill.revision
+          agentId: agent.id, lineageId: agent.continuityLineage.id, ...body.candidateSkill
         });
-        candidateSkillBaseRevision = schema.currentAgentSkill(record).revision;
+        candidateSkillBaseRevision = schema.currentAgentSkill(skillSnapshot.record).revision;
+        skillRevisionFingerprint = await fingerprintModule.evaluationSkillFingerprint(skillSnapshot.record, skillSnapshot.generation);
       } catch (error) { failure(409, error.message); }
+      if (body.candidateSkill.reviewFingerprint && body.candidateSkill.reviewFingerprint !== skillRevisionFingerprint)
+        failure(409, 'The skill changed after review. Review the latest revision before comparing.');
     }
     const requestedModels = body.modelIds ?? [body.modelId || agent.model || state.settings.model || ''];
     if (!Array.isArray(requestedModels) || !requestedModels.length || requestedModels.length > 20 || requestedModels.some(model => typeof model !== 'string' || !model.trim()) || new Set(requestedModels).size !== requestedModels.length) failure(400, 'Choose one or more unique direct API models.');
     const models = requestedModels.map(model => model.trim());
+    if (new Set(models).size !== models.length) failure(400, 'Select each model only once.');
     const hasCandidate = Boolean(candidateInstructions || candidateProfile || candidateSkill);
     const callsPerCase = models.length * (hasCandidate ? 2 : 1);
     if (body.caseIds.length * callsPerCase > 20) failure(400, 'Keep each evaluation run to at most 20 model calls (cases × models × instruction variants).');
@@ -958,8 +1257,8 @@
       const modelMeta = route?.provider.modelMeta?.find(item => item.id === route.model);
       return route && route.provider.kind === 'browser-cloud' && route.provider.enabled !== false && route.provider.capabilities?.includes('chat') && route.provider.modelIds?.includes(route.model) && modelMeta?.kind !== 'android-app' ? route : null;
     });
-    if (routes.some(route => !route)) failure(409, 'Evaluation runs need configured direct API models. Browser-only, phone-app, and tool-capable CLI models are not used for evaluations.');
-    const selected = body.caseIds.map(caseId => state.evaluationCases.find(item => item.id === caseId));
+    if (routes.some(route => !route)) failure(409, 'Evaluation runs need configured direct API models. Browser-only and tool-capable CLI models are not used for evaluations.');
+    const selected = structuredClone(body.caseIds.map(caseId => state.evaluationCases.find(item => item.id === caseId)));
     if (selected.some(item => !item)) failure(404, 'One or more selected evaluation cases no longer exist. Refresh the list and try again.');
     checkPolicy('conversation', 'medium', body.approved === true);
     if (selected.some(item => item.includeSavedMemory === true)) {
@@ -974,26 +1273,30 @@
     if (candidateSkill && !skillLineageId) failure(409, 'This agent has no active memory lineage for skill evaluation.');
     if (skillLineageId) {
       const [schema, context] = await Promise.all([agentSkillSchema(), agentSkillContext()]);
-      const activeSkills = schema.listAgentSkills(state.agentSkills || [], { agentId: agent.id, lineageId: skillLineageId });
+      const activeSkills = schema.listAgentSkills(state.agentSkills || [], { agentId: agent.id, lineageId: skillLineageId, forGuidance: true });
+      let tested = false;
       for (const item of selected) {
         const options = { agentId: agent.id, lineageId: skillLineageId, query: item.input };
-        skillContexts.set(item.id, {
-          current: context.buildAgentSkillContext(activeSkills, options),
-          candidate: candidateSkill ? context.buildAgentSkillContext(activeSkills, { ...options, candidateSkill }) : context.buildAgentSkillContext(activeSkills, options)
-        });
+        const current = context.buildAgentSkillContext(activeSkills, options);
+        let included = false;
+        const candidate = candidateSkill ? context.buildAgentSkillContext(activeSkills, { ...options, candidateSkill,
+          onSelected: id => { if (id === candidateSkill.id) included = true; } }) : current;
+        if (included && current !== candidate) tested = true;
+        skillContexts.set(item.id, { current, candidate });
       }
-      if (candidateSkill && ![...skillContexts.values()].some(pair => pair.current !== pair.candidate)) failure(409, 'The selected skill is not relevant to these evaluation prompts, so the candidate would not change the tested context.');
+      if (candidateSkill && !tested) failure(409, 'The selected skill is not relevant to these evaluation prompts. Choose a prompt that tests the proposed revision.');
     }
     const skillContextFingerprint = async variant => {
       const data = new TextEncoder().encode(JSON.stringify(selected.map(item => [item.id, skillContexts.get(item.id)?.[variant] || ''])));
       const digest = await crypto.subtle.digest('SHA-256', data);
       return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
     };
-    const fingerprintModule = await import('/evaluation-fingerprints.mjs');
-    const modelRoutes = models.map((modelId, index) => {
-      const route = routes[index];
+    const describeRoute = (modelId, route) => {
+      if (!route || route.provider.enabled === false || !route.provider.capabilities?.includes('chat')) return null;
       return { modelId, providerId: route.provider.id, baseUrl: route.provider.baseUrl, apiStyle: route.provider.apiStyle, remoteModel: route.model, maxInputTokens: route.provider.maxInputTokens, maxOutputTokens: route.provider.maxOutputTokens };
-    });
+    };
+    const modelRoutes = models.map((modelId, index) => describeRoute(modelId, routes[index]));
+    const checkInput = fingerprintModule.evaluationInputGuard({ agent, settings: state.settings, cases: selected, modelRoutes });
     const fingerprints = await fingerprintModule.createEvaluationFingerprints({
       profile: { agent, settings: state.settings },
       cases: selected,
@@ -1023,8 +1326,22 @@
       ...(candidateInstructions ? { candidateInstructions } : {}),
       ...(candidateProfile ? { candidateProfile } : {}),
       ...(hasCandidate ? { candidateFingerprint } : {}),
-      ...(candidateSkill ? { candidateSkill: { skillId: candidateSkill.id, revision: candidateSkill.revision, name: candidateSkill.name }, candidateSkillBaseRevision } : {}),
+      ...(candidateSkill ? { candidateSkill: profileSchema.publicEvaluationSkill({ ...candidateSkill, skillId: candidateSkill.id }),
+        candidateSkillBaseRevision, skillRevisionFingerprint, skillRestoreVersion: restoreVersion ?? null } : {}),
       status: 'running', startedAt: now(), results: [] };
+    const assertSkillCurrent = current => {
+      if (candidateSkill && skillSnapshot.value !== evaluationSkillSnapshot(current, agent.id, candidateSkill.id).value)
+        failure(409, 'The skill changed during this evaluation. Review the current revision before running again.');
+    };
+    const savedRun = current => {
+      const saved = current.evaluationRuns?.find(item => item.id === run.id);
+      if (saved?.status !== 'running' || saved.skillRevisionFingerprint !== skillRevisionFingerprint)
+        failure(409, 'This evaluation changed or is no longer active.');
+      return saved;
+    };
+    state = currentState();
+    assertSkillCurrent(state);
+    state.evaluationRuns ||= [];
     state.evaluationRuns.unshift(run);
     state.evaluationRuns = profileSchema.retainEvaluationRuns(state.evaluationRuns);
     const comparisonLabel = candidateProfile ? ' comparing current and candidate profile fields' : candidateInstructions ? ' comparing current and candidate standing instructions' : candidateSkill ? ` comparing current and revision ${candidateSkill.revision} of skill “${candidateSkill.name}”` : '';
@@ -1038,17 +1355,26 @@
         for (let modelIndex = 0; modelIndex < models.length; modelIndex++) {
           const model = models[modelIndex];
           for (const item of selected) {
-            state = requireUnlocked();
-            run = state.evaluationRuns.find(item => item.id === run.id) || run;
+            state = currentState();
+            run = savedRun(state);
             const skillContext = skillContexts.get(item.id)?.[variant.id] || '';
             const promptAgent = variant.agent;
-            if (item.includeSavedMemory === true && promptAgent.useMemories === false) failure(409, 'Saved memories were turned off before this evaluation case ran.');
+            const evaluationRoute = routeForModel(state, model);
+            const dispatchGuard = current => {
+              if (generation !== authGeneration || current.localRestoreVersion !== restoreVersion)
+                failure(409, 'The workspace changed during this evaluation.');
+              savedRun(current);
+              assertSkillCurrent(current);
+              checkInput(current, model, describeRoute(model, routeForModel(current, model)), item.id);
+            };
+            dispatchGuard(state);
             const messages = window.HexiGridBrowserChat.browserAgentMessages({
               agent: promptAgent,
               room: { id: `evaluation-${run.id}`, agentIds: item.groupChatContext === true ? [agent.id, 'evaluation-peer'] : [agent.id],
                 messages: [{ role: 'user', content: item.input }] },
               settings: state.settings,
               memories: item.includeSavedMemory === true ? state.memories : [],
+              runtimeBinding: window.HexiGridAgentRuntimeContext?.modelRoute(evaluationRoute, evaluationRoute?.provider),
               memoryContext: { status: item.includeSavedMemory === true ? 'disabled' : 'excluded', text: '', skillText: skillContext }
             });
             if (item.includeSavedMemory === true) {
@@ -1060,6 +1386,9 @@
               const memoryText = systemText.slice(memoryStart, memoryEnd + memoryEndMarker.length);
               const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(memoryText));
               const fingerprint = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+              state = currentState();
+              dispatchGuard(state);
+              run = savedRun(state);
               const previous = run.memoryContextFingerprints?.[item.id];
               if (previous && previous !== fingerprint) failure(409, 'Saved memory changed during this evaluation. The comparison stopped; refresh the case and run again.');
               if (!run.memoryContextFingerprints) run.memoryContextFingerprints = {};
@@ -1068,23 +1397,33 @@
               await save(state);
             }
             checkUsageBudget(state);
-            const result = await completeProviderWithUsage({ model, agentId: agent.id, source: 'evaluation', messages });
-            state = requireUnlocked();
-            run = state.evaluationRuns.find(item => item.id === run.id) || run;
+            const result = await completeProviderWithUsage({ model, agentId: agent.id, source: 'evaluation', messages, dispatchGuard });
+            state = currentState();
             const output = String(result.content || '');
             const inputTokens = Number(result.inputTokens) || providerApi().estimateTextTokens(messages.map(message => `${message.role}: ${typeof message.content === 'string' ? message.content : JSON.stringify(message.content)}`).join('\n'));
             const outputTokens = Number(result.outputTokens) || providerApi().estimateTextTokens(output);
             if (!result.usageRecorded) state.usage.push({ id: id('usage'), agentId: agent.id, model, inputTokens, outputTokens, estimated: !result.inputTokens, source: 'evaluation', createdAt: now() });
+            try { dispatchGuard(state); }
+            catch (error) {
+              // The request finished. Keep its usage even if a newer draft
+              // invalidated the reply while the provider was working.
+              if (!result.usageRecorded) await save(state);
+              throw error;
+            }
+            run = savedRun(state);
             run.results.push({ model, variant: variant.id, caseId: item.id, caseName: item.name, status: 'completed', output: output.slice(0, 12000), verification: scorer.evaluateTaskOutput(item.verificationChecks, output, now()) });
             run.updatedAt = now();
             await save(state);
           }
         }
       }
+      state = currentState();
+      run = savedRun(state);
+      assertSkillCurrent(state);
       run.status = run.results.every(result => result.verification?.status === 'passed') ? 'passed' : 'review';
     } catch (error) {
-      state = requireUnlocked();
-      run = state.evaluationRuns.find(item => item.id === run.id) || run;
+      state = currentState();
+      run = savedRun(state);
       run.status = run.results.length ? 'partial' : 'failed';
       const failedIndex = run.results.length;
       const resultsPerVariant = models.length * selected.length;
@@ -1173,13 +1512,14 @@
       if (body.action === 'start') {
         if (chatGPTAttempt && (!chatGPTAttempt.pending || Date.now() < chatGPTAttempt.pending.expiresAt)) failure(409, 'Finish or cancel the current ChatGPT sign-in first.');
         const saved = state.providers.find(item => item.id === body.providerId && item.apiStyle === protocol.CHATGPT_PLAN_STYLE);
-        if (body.providerId && (!saved || (!saved.credentialRef && !protocol.chatGPTWorkspaceReference(saved)))) {
+        if (body.providerId && !protocol.chatGPTCanReconnect(saved)) {
           failure(404, 'This saved connection cannot identify its workspace. Connect the account again and choose it in the agent profile.');
         }
         const attempt = { generation, previousId: saved?.id };
         chatGPTAttempt = attempt;
         try {
-          const previous = saved?.credentialRef && await (await chatGPTCredentials()).registration(saved.credentialRef);
+          const previous = saved?.credentialRef && await (await chatGPTCredentials()).registration(saved.credentialRef).catch(() => undefined);
+          attempt.registrationMatches = new Set(previous ? [saved] : []);
           const registeredClientId = !previous && await readRegisteredClient();
           if (generation !== authGeneration) failure(409, 'The workspace changed before ChatGPT sign-in opened.');
           const next = await protocol.beginChatGPTAuthorization({ ...await plugin.prepare(), previous, registeredClientId });
@@ -1206,16 +1546,37 @@
       try {
         ({ callback } = await plugin.poll());
         if (!callback) return { pending: true };
-        const session = await protocol.finishChatGPTAuthorization(attempt.pending, callback, chatGPTFetch);
+        let session;
+        try {
+          session = await protocol.finishChatGPTAuthorization(attempt.pending, callback, chatGPTFetch);
+        } catch (error) {
+          // The first code can be rejected after dynamic registration. Use the
+          // issued client once, with a fresh Android listener, state and PKCE.
+          const active = () => generation === authGeneration && chatGPTAttempt === attempt;
+          if (!error.retryClientId || !attempt.pending.newRegistration || !active()) throw error;
+          const next = await protocol.beginChatGPTAuthorization({
+            ...await plugin.prepare(), retryClientId: error.retryClientId
+          });
+          if (!active()) throw error;
+          attempt.pending = next.pending;
+          await plugin.open({ url: next.url });
+          callback = undefined;
+          return { retry: true, url: next.url, id: next.pending.state, expiresAt: next.pending.expiresAt };
+        }
         if (generation !== authGeneration || chatGPTAttempt !== attempt) failure(409, 'ChatGPT sign-in was cancelled or the workspace changed.');
-        const previous = protocol.chatGPTConnectionForAuthorization(requireUnlocked().providers, session, attempt.previousId);
+        const matchConnection = current => {
+          const target = current.providers.find(item => item.id === attempt.previousId);
+          const matches = target && attempt.registrationMatches.size ? new Set([target]) : undefined;
+          return protocol.chatGPTConnectionForAuthorization(current.providers, session, attempt.previousId, matches);
+        };
+        const previous = matchConnection(requireUnlocked());
         const previousCredentialRef = previous?.credentialRef;
         const models = await protocol.readChatGPTPlanModels(session.accessToken, chatGPTFetch);
         if (generation !== authGeneration || chatGPTAttempt !== attempt) failure(409, 'ChatGPT sign-in was cancelled or the workspace changed.');
         const sessions = await chatGPTCredentials();
         const assertActive = current => {
           if (generation !== authGeneration || chatGPTAttempt !== attempt) failure(409, 'ChatGPT sign-in was cancelled or the workspace changed.');
-          const active = protocol.chatGPTConnectionForAuthorization(current.providers, session, attempt.previousId);
+          const active = matchConnection(current);
           if (active?.id !== previous?.id || active?.credentialRef !== previousCredentialRef) {
             failure(409, 'The ChatGPT connection changed while signing in. Start again.');
           }
@@ -1237,7 +1598,7 @@
             addReceipt(current, { action: `provider:${provider.id}:${previous ? 'reconnect' : 'connect'}`, capability: 'network_read', risk: 'medium', detail: 'ChatGPT account authorized on this device.' });
             return current;
           }, assertActive));
-        return { provider: publicProvider(provider) };
+        return { provider: publicProvider(provider), reconnected: Boolean(previous) };
       } finally {
         if (updatingId) chatGPTUpdates.delete(updatingId);
         if (chatGPTAttempt === attempt) {
@@ -1263,13 +1624,15 @@
       else records = (await providerApi().discover(config, secret)).models;
       const provider = { ...config, id: id('provider'), kind: 'browser-cloud', enabled: true, capabilities: Array.isArray(body.capabilities) ? body.capabilities.filter((item) => ['chat', 'image', 'speech'].includes(item)) : ['chat'], secret, modelIds: records.map((item) => item.id), modelMeta: records, createdAt: now(), lastCheckedAt: now(), lastError: '' };
       state.providers.push(provider);
-      if (!state.settings.model) state.settings.model = `provider:${provider.id}:${provider.modelIds[0]}`;
+      const chatModel = provider.capabilities.includes('chat') && provider.modelIds.find(model =>
+        !window.HexiGridCreationRoutes?.mediaOnly(provider, model));
+      if (!state.settings.model && chatModel) state.settings.model = `provider:${provider.id}:${chatModel}`;
       addReceipt(state, { action: `provider:${provider.id}:connect`, capability: 'network_read', risk: 'medium', detail: `${provider.name} connected directly from this browser and reported ${provider.modelIds.length} models.` });
       addActivity(state, 'connection', `${provider.name} connected directly from this browser.`);
       await save(state);
       return { provider: publicProvider(provider), directBrowser: true };
     }
-    const match = pathname.match(/^\/api\/providers\/([a-zA-Z0-9-]+)(?:\/(test|key|limits))?$/);
+    const match = pathname.match(/^\/api\/providers\/([a-zA-Z0-9-]+)(?:\/(test|key|limits|remove|plan))?$/);
     if (!match) return null;
     const provider = state.providers.find((item) => item.id === match[1]);
     if (!provider) failure(404, 'Provider not found.');
@@ -1284,6 +1647,40 @@
       } catch (error) {
         failure(error.status || 500, error.message);
       }
+    }
+    if (method === 'PATCH' && match[2] === 'plan') {
+      if (provider.apiStyle !== 'chatgpt-plan') failure(409, 'Choose a ChatGPT connection.');
+      const plan = bodyOf(options)?.plan;
+      if (typeof plan !== 'string' || (plan !== '' && !Object.hasOwn(window.HexiGridModelCostPolicy.chatGPTPlanLabels, plan))) {
+        failure(400, 'Choose an account plan from the list.');
+      }
+      provider.chatGPTPlanLabel = plan;
+      await save(state);
+      return { provider: publicProvider(provider) };
+    }
+    if (method === 'DELETE' && match[2] === 'remove' && provider.apiStyle === 'chatgpt-plan') {
+      if (chatGPTUpdates.has(provider.id)) failure(409, 'Wait for the account update, then remove it.');
+      const generation = authGeneration;
+      const assertCurrent = current => {
+        const saved = current.providers.find(item => item.id === provider.id && item.apiStyle === provider.apiStyle);
+        if (generation !== authGeneration || !saved || saved.credentialRef !== provider.credentialRef) failure(409, 'The account changed before removal.');
+      };
+      chatGPTUpdates.add(provider.id);
+      try {
+        let defaultModel;
+        const commit = () => vault().writeProjection(current => {
+          assertCurrent(current);
+          current.providers = current.providers.filter(item => item.id !== provider.id);
+          if (current.settings.model?.startsWith(`provider:${provider.id}:`)) current.settings.model = '';
+          defaultModel = current.settings.model;
+          addReceipt(current, { action: `provider:${provider.id}:remove`, capability: 'manage_sessions',
+            risk: 'medium', detail: 'ChatGPT connection removed. Agent profiles and chats were kept.' });
+          return current;
+        }, assertCurrent);
+        if (provider.credentialRef) await (await chatGPTCredentials()).forget(provider.credentialRef, commit);
+        else await commit();
+        return { ok: true, defaultModel };
+      } finally { chatGPTUpdates.delete(provider.id); }
     }
     if (method === 'DELETE' && !match[2]) {
       const prefix = `provider:${provider.id}:`;
@@ -1406,6 +1803,21 @@
     const url = new URL(input, location.origin);
     const pathname = url.pathname;
     const method = String(options.method || 'GET').toUpperCase();
+    // Capture restore options before yielding. Only use this in-process
+    // handoff for the native Google flow. All import checks below still run.
+    const workspaceImport = method === 'POST' && pathname === '/api/backup/import' &&
+      window.HexiGridGoogle?.native && options.workspaceImport?.googleWorkspace === true
+      ? { ...options.workspaceImport, envelope: { ...options.workspaceImport.envelope } } : null;
+    // Match the JSON transport's snapshot semantics without serializing tens
+    // of MiB of immutable base64 into one temporary string and parsing it back.
+    let workspaceChanges;
+    if (method === 'PUT' && pathname === '/api/workspace-sync/records' && window.HexiGridGoogle?.native &&
+        options.workspaceChanges && !options.body) {
+      const { mediaData, ...payload } = options.workspaceChanges;
+      const files = { ...mediaData };
+      if (Object.values(files).some(value => typeof value !== 'string')) failure(400, 'Invalid workspace media.');
+      workspaceChanges = { ...JSON.parse(JSON.stringify(payload)), mediaData: files };
+    }
 
     if (pathname === '/api/system/identity') return { product: 'hexigrid', version: '0.0.1', instanceId: 'standalone-browser', scheme: location.protocol.replace(':', ''), developmentFreshStart: false, standaloneBrowser: true };
     if (pathname === '/api/auth/status' && method === 'GET') return workspaceAuthStatus();
@@ -1440,10 +1852,32 @@
         } finally { pinOperation = false; }
       }
       const scope = local ? '' : await hashText(uid);
+      if (body?.resume && (!scope || scope !== androidWorkspaceScope() || prefs.getItem('hexigrid-signed-out') === 'yes')) {
+        failure(401, 'Sign in with the Google account used on this device.');
+      }
       if (!local && google.current()?.uid !== uid) failure(401, 'The Google account changed. Sign in again.');
       invalidateWorkspaceSession();
       closeTemporaryWorkspace();
       prefs.setItem(androidWorkspacePreference, scope);
+      if (scope && body?.personal === true) {
+        const generation = authGeneration;
+        const current = () => generation === authGeneration && google.current()?.uid === uid && androidWorkspaceScope() === scope;
+        pinOperation = true;
+        try {
+          const saved = await workspaceAuthStatus();
+          if (!current()) failure(401, 'The Google account changed. Sign in again.');
+          if (saved.lockPin) return saved;
+          const key = await google.workspaceKey('', !saved.configured, true);
+          if (!current()) failure(401, 'The Google account changed. Sign in again.');
+          if (saved.configured) await vault().unlock(key, { snapshot: false });
+          else await vault().setup(key, initialState());
+          if (!current()) {
+            vault().lock();
+            failure(401, 'The Google account changed. Sign in again.');
+          }
+          googleWorkspaceOwner = uid;
+        } finally { pinOperation = false; }
+      }
       return workspaceAuthStatus();
     }
     if (pathname === '/api/auth/setup' && method === 'POST') {
@@ -1454,7 +1888,7 @@
     }
     if (pathname === '/api/auth/login' && method === 'POST') {
       if (androidWorkspaceScope() || (await vault().status()).pinProtected) failure(423, 'Unlock HexiGrid with your PIN.');
-      await vault().unlock(String(bodyOf(options).password || ''));
+      await vault().unlock(String(bodyOf(options).password || ''), { snapshot: false });
       return { ok: true, auth: { configured: true, authenticated: true, provider: 'browser-passcode' } };
     }
     if (pathname === '/api/auth/pin' && ['PUT', 'POST'].includes(method)) {
@@ -1478,7 +1912,7 @@
         const key = await google.workspaceKey(pin, create);
         if (!current()) failure(401, 'The sign-in session changed. Try again.');
         if (create) await vault().setup(key, initialState(), { pinProtected: true });
-        else await vault().unlock(key);
+        else await vault().unlock(key, { snapshot: false });
         if (!current()) {
           vault().lock();
           failure(401, 'The sign-in session changed. Try again.');
@@ -1509,7 +1943,55 @@
       return { ok: true };
     }
 
-    let state = requireUnlocked();
+    // A map can request many conflict histories. Scope those reads to the
+    // same agent as the list instead of cloning all rooms and files per fact.
+    const recordRead = method === 'GET' && window.HexiGridAndroidOwnerMemory && vault().readAgentRecords
+      && (pathname.match(/^\/api\/agents\/([a-zA-Z0-9_-]+)\/(memory-facts|skills|memories)$/)
+        || pathname.match(/^\/api\/agents\/([a-zA-Z0-9_-]+)\/(memory-facts)\/memory-[0-9a-fA-F-]{36}$/));
+    if (recordRead) {
+      const generation = authGeneration;
+      const records = requireUnlocked(recordRead);
+      const result = await window.HexiGridAndroidOwnerMemory.request({ url, method, options, state:records });
+      if (generation !== authGeneration || (googleWorkspaceOwner && window.HexiGridGoogle?.current()?.uid !== googleWorkspaceOwner)) {
+        failure(401, 'The workspace changed. Reopen it to continue.', { authRequired:true });
+      }
+      if (result !== null) return result;
+    }
+    if (method === 'GET' && pathname === '/api/agent-links') {
+      const session = requireUnlocked('session');
+      const phoneLink = await androidAgentLink();
+      if (!phoneLink) failure(409, 'This action needs a HexiGrid host and is unavailable in standalone browser mode.', { platformUnavailable:true, standaloneBrowser:true });
+      // Listing reads the native Link host only. Never attach a writable
+      // workspace to a periodic status request.
+      const result = await phoneLink.request(pathname, method, options, session);
+      if (stateSessions.get(session) !== authGeneration || requireUnlocked('session').localRestoreVersion !== session.localRestoreVersion) {
+        failure(401, 'The workspace changed. Reopen it to continue.', { authRequired:true });
+      }
+      return result;
+    }
+    const profileRoute = pathname === '/api/agent-profile-sync' || pathname === '/api/agent-profile-sync/key';
+    const sessionOnly = profileRoute || (method === 'GET' && ['/api/network', '/api/agent-interface', '/api/media/linked'].includes(pathname)) ||
+      (method === 'POST' && pathname === '/api/workspace-sync/media');
+    const view = method === 'GET' ? getViews.get(pathname)
+      : method === 'PUT' && pathname === '/api/workspace-sync/records' ? 'syncWrite'
+      : method === 'PUT' && pathname === '/api/workspace-sync' ? 'syncCheckpoint'
+      : method === 'POST' && ['/api/backup/import', '/api/backup/rollback'].includes(pathname) ? 'restore'
+      : undefined;
+    // Take a fresh snapshot after a pending sync, never replay an external action.
+    const waitForChatSave = async () => {
+      const generation = authGeneration;
+      const version = requireUnlocked('session').localRestoreVersion;
+      let pending;
+      while ((pending = vault().pendingProjection?.())) {
+        await pending;
+        options.signal?.throwIfAborted();
+        if (generation !== authGeneration || version !== requireUnlocked('session').localRestoreVersion) {
+          failure(409, 'The workspace changed before saving.');
+        }
+      }
+    };
+    if (method !== 'GET' && pathname.startsWith('/api/rooms/') && vault().pendingProjection?.()) await waitForChatSave();
+    let state = requireUnlocked(sessionOnly ? 'session' : undefined, view);
     if (pathname === '/api/agent-profile-sync/key' && ['GET', 'PUT'].includes(method)) {
       const google = window.HexiGridGoogle;
       const subject = google?.current()?.uid;
@@ -1519,7 +2001,7 @@
       const { accessAgentProfileSyncKey } = await import('/agent-profile-sync.mjs');
       const currentWorkspace = () => {
         if (google.current()?.uid !== subject) failure(403, 'The Google account changed.');
-        return requireUnlocked();
+        return requireUnlocked('profiles');
       };
       const keys = google.native && deviceProviderKeys();
       try {
@@ -1543,7 +2025,7 @@
         if (managed && googleWorkspaceOwner !== subject) failure(403, 'Open this account’s Google workspace first.');
       };
       authorize();
-      if (method === 'GET') return readAgentProfileSync(requireUnlocked(), subject, managed);
+      if (method === 'GET') return readAgentProfileSync(requireUnlocked('profiles'), subject, managed);
       const request = bodyOf(options);
       const disable = method === 'DELETE' || request?.disable === true;
       const at = now();
@@ -1564,16 +2046,17 @@
           return writeAgentProfileSync(current, { subject, request: change, createAgent, createMemoryLineage, version, at, managed });
         }, authorize);
         if (syncKey && window.HexiGridGoogle?.native) await deviceProviderKeys()?.remove(syncKey);
-        return disable ? { enabled: false, version: requireUnlocked()[field]?.version ?? null, checkpoint: null } : readAgentProfileSync(requireUnlocked(), subject, managed);
+        const savedProfiles = requireUnlocked('profiles');
+        return disable ? { enabled: false, version: savedProfiles[field]?.version ?? null, checkpoint: null } : readAgentProfileSync(savedProfiles, subject, managed);
       } catch (error) {
         const status = error.status || (error.code?.startsWith('AGENT_PROFILE_SYNC_') ? 409 : 400);
         failure(status, error.message, { code: error.code, approvalRequired: error.code === 'AGENT_PROFILE_SYNC_APPROVAL_REQUIRED' });
       }
     }
-    if (deviceProviderKeys() && state.providers?.some(provider => provider.secret)) {
-      providerMigration ||= save(state).finally(() => { providerMigration = null; });
+    if (deviceProviderKeys() && ((readOnlyViews.has(state) && state.needsProviderMigration) || state.providers?.some(provider => provider.secret))) {
+      providerMigration ||= save(readOnlyViews.has(state) ? requireUnlocked() : state).finally(() => { providerMigration = null; });
       await providerMigration;
-      state = requireUnlocked();
+      state = requireUnlocked(undefined, view);
     }
     const localTurnContext = pathname.match(/^\/api\/agents\/([^/]+)\/memory-turn-context$/);
     if (localTurnContext && method === 'POST' && window.HexiGridAndroidOwnerMemory?.roomFactContext) {
@@ -1586,15 +2069,27 @@
         failure(409, 'The chat or its Memory project changed. Send the message again.', { code: 'BROWSER_TURN_CHANGED' });
       }
       const memoryContext = await standaloneChatMemory(state, agent, room, parent.content);
-      const current = requireUnlocked();
-      const currentRoom = current.rooms.find(item => item.id === room.id);
-      if (current.localRestoreVersion !== state.localRestoreVersion || current.ownerMemoryVersion !== state.ownerMemoryVersion ||
-          current.chatModeRevision !== state.chatModeRevision || current.settings.approvalPolicy !== state.settings.approvalPolicy ||
-          !currentRoom || currentRoom.archived || currentRoom.memoryProjectId !== room.memoryProjectId ||
-          !currentRoom.agentIds.includes(agent.id) || currentRoom.messages.findLast(item => item.role === 'user')?.id !== parent.id) {
-        failure(409, 'The chat or its saved Memory changed. Send the message again.', { code: 'BROWSER_TURN_CHANGED' });
-      }
+      assertCurrentChatContext(state, agent, room, requireUnlocked());
       return { memoryContext, relevanceQuery: parent.content, skillText: memoryContext.skillText };
+    }
+    if (method === 'GET' && pathname === '/api/media/linked') {
+      const { restoredLinkedAgentMedia } = await import('/workspace-agent-files.mjs');
+      const current = requireUnlocked(undefined, 'linked');
+      if (stateSessions.get(state) !== authGeneration || current.localRestoreVersion !== state.localRestoreVersion) {
+        failure(403, 'The workspace changed.');
+      }
+      const agent = current.agents.find(item => item.id === url.searchParams.get('agentId'));
+      if (!agent) failure(404, 'Agent profile not found.');
+      return { items: restoredLinkedAgentMedia(current).filter(item =>
+        item.agentId === agent.id && item.lineageId === activeLineage(agent)) };
+    }
+    if (pathname.startsWith('/api/dimensions/')) {
+      const { standaloneDimensions } = await import('/standalone-dimensions.mjs');
+      const result = await standaloneDimensions(state, url, method, () => vault().readDesktopFacts(state));
+      if (stateSessions.get(state) !== authGeneration || requireUnlocked('session').localRestoreVersion !== state.localRestoreVersion) {
+        failure(403, 'The workspace changed while loading this Dimension.');
+      }
+      return result;
     }
     if (window.HexiGridAndroidOwnerMemory) {
       const result = await window.HexiGridAndroidOwnerMemory.request({ url, method, options, state,
@@ -1626,7 +2121,7 @@
       if (result !== null) return result;
     }
     if (pathname === '/api/agent-interface') return {
-      product: 'HexiGrid', schemaVersion: '1.0', appVersion: '0.0.1', interface: 'agent-workspace',
+      product: 'HexiGrid', schemaVersion: '1.0', appVersion: globalThis.window?.HexiGridAppVersion || null, interface: 'agent-workspace',
       presentation: { human: '/', agent: '/agent-interface.html', machine: '/api/agent-interface' },
       security: { authenticationRequired: true, csrfRequiredForBrowserMutations: false, secretsAcceptedInChat: false, permissionBypassAvailable: false, rule: 'The agent interface has no access that the human interface does not have.' },
       operatingRules: ['Read the current snapshot before acting.', 'Never request, display, log, or place secrets in a prompt.', 'Tell the human to enter credentials only in the visible AI connections screen.', 'Do not claim success without a successful response and receipt.', 'Do not change policy to bypass a denial.', 'Stop for sign-in, consent, payment, identity selection, permissions, or approval.'],
@@ -1642,7 +2137,7 @@
       return snapshot;
     }
     if (pathname === '/api/agent-action-records' && method === 'GET') return { receipts: state.receipts || [] };
-    if (pathname === '/api/usage/budget' && method === 'GET') return { budget: providerApi().usageBudgetFeedback(state.settings.tokenBudget7d, state.usage), enforcement: 'reserved-direct-browser-and-webllm; unmetered-phone-or-media-routes-fail-closed' };
+    if (pathname === '/api/usage/budget' && method === 'GET') return { budget: providerApi().usageBudgetFeedback(state.settings.tokenBudget7d, state.usage), enforcement: 'reserved-direct-browser-and-webllm; unmetered-media-routes-fail-closed' };
     if (pathname === '/api/usage/reserve' && method === 'POST') {
       const body = bodyOf(options);
       return reserveBrowserUsage(body);
@@ -1664,6 +2159,15 @@
       } finally { budgetWritePending = false; }
     }
     if (pathname === '/api/network') return { enabled: false, urls: [], pairingCode: '', standaloneBrowser: true };
+    const readPhoneWorkspace = () => {
+      if (stateSessions.get(state) !== authGeneration) failure(409, 'The workspace changed.');
+      return requireUnlocked();
+    };
+    if (pathname === '/api/chat-email' && window.HexiGridAndroidProviderHttp) {
+      const link = await androidAgentLink();
+      if (!link) return { available:false, phone:true };
+      return link.sender(method === 'GET' ? {} : bodyOf(options), state, readPhoneWorkspace);
+    }
     const phoneStop = method === 'POST' && /^\/api\/rooms\/([^/]+)\/stop$/.exec(pathname);
     const phoneStopBody = phoneStop && bodyOf(options);
     const localReplyStop = phoneStop && (phoneStopBody.onOtherDevice === true || roomTurns.has(phoneStop[1]) || state.rooms.some(room => room.id === phoneStop[1] &&
@@ -1671,11 +2175,11 @@
     if (!localReplyStop && (pathname === '/api/agent-links' || /^\/api\/agent-links\//.test(pathname) || /^\/api\/rooms\/[^/]+\/(?:turns|stop)$/.test(pathname))) {
       const phoneLink = await androidAgentLink();
       if (phoneLink) {
-        const result = await phoneLink.request(pathname, method, options, state, () => save(state), requireUnlocked);
+        const result = await phoneLink.request(pathname, method, options, state, (current = state) => save(current), readPhoneWorkspace, addReceipt);
         if (result !== null) return result;
       }
     }
-    if (pathname === '/api/agents' && method === 'GET') return { agents: structuredClone(state.agents) };
+    if (pathname === '/api/agents' && method === 'GET') return { agents: state.agents };
     if (pathname === '/api/search' && method === 'GET') {
       const query = String(url.searchParams.get('q') || '').trim().slice(0, 120);
       if (query.length < 2) failure(400, 'Enter at least 2 characters to search.');
@@ -1717,15 +2221,13 @@
     }
     if (pathname === '/api/rooms' && method === 'GET') return { rooms: await publicRooms(state) };
     if (pathname === '/api/models' && method === 'GET') {
-      const models = state.providers.flatMap((provider) => (provider.modelMeta || provider.modelIds.map((modelId) => ({ id: modelId, label: modelId }))).map((model) => ({
+      const models = state.providers.map(publicProvider).flatMap((provider) => (provider.modelMeta || provider.modelIds.map((modelId) => ({ id: modelId, label: modelId }))).filter(model => !window.HexiGridCreationRoutes?.mediaOnly(provider,model.id)).map((model) => ({
         id: `provider:${provider.id}:${model.id}`,
         label: model.label || model.id,
         provider: provider.name,
         providerId: provider.id,
         local: Boolean(provider.local),
         browser: provider.kind === 'browser-webllm',
-        androidApp: model.kind === 'android-app',
-        packageName: model.packageName || '',
         modelMeta: model,
         pricing: model.pricing || null
       })));
@@ -1738,20 +2240,21 @@
     if (pathname === '/api/on-device/providers' && method === 'POST') {
       const body = bodyOf(options); const models = Array.isArray(body.models) ? body.models : [];
       if (!models.length) failure(400, 'Choose an on-device model.');
-      const safeModels = models.slice(0, 100).map((item) => {
-        if (item?.kind !== 'android-app') return item;
-        if (item.id !== 'meta-ai-app' || item.packageName !== 'com.facebook.aura') failure(400, 'This phone app connection is not supported.');
-        return { id: 'meta-ai-app', label: clean(item.label, 'Meta AI app').slice(0, 240), kind: 'android-app', packageName: 'com.facebook.aura' };
+      if (models.some(retiredAppModel)) failure(400, retiredAppMessage);
+      const safeModels = models.slice(0, 100).map(item => {
+        const modelId = clean(typeof item === 'string' ? item : item?.id || item?.model_id);
+        if (!modelId) failure(400, 'Choose an on-device model.');
+        return typeof item === 'string' ? { id: modelId } : { ...item, id: modelId };
       });
-      const usesPhoneApp = safeModels.some((item) => item?.kind === 'android-app');
-      const provider = { id: id('provider'), name: clean(body.name, 'This device'), kind: 'browser-webllm', deviceId: clean(body.deviceId), baseUrl: 'browser://webllm', apiStyle: 'browser-webllm', local: !usesPhoneApp, browser: true, enabled: true, capabilities: ['chat'], modelIds: safeModels.map((item) => item.id), modelMeta: safeModels, createdAt: now(), lastError: '' };
+      const provider = { id: id('provider'), name: clean(body.name, 'This device'), kind: 'browser-webllm', deviceId: clean(body.deviceId), baseUrl: 'browser://webllm', apiStyle: 'browser-webllm', local: true, browser: true, enabled: true, capabilities: ['chat'], modelIds: safeModels.map((item) => item.id), modelMeta: safeModels, createdAt: now(), lastError: '' };
       state.providers.push(provider); if (!state.settings.model) state.settings.model = `provider:${provider.id}:${provider.modelIds[0]}`;
-      addReceipt(state, { action: `provider:${provider.id}:connect`, capability: 'conversation', detail: usesPhoneApp ? `${provider.name} was added as a phone app; a room reply has not been verified yet.` : `${provider.name} was added without an API key.`, source: usesPhoneApp ? 'android-app-bridge' : 'browser-webllm' }); await save(state);
+      addReceipt(state, { action: `provider:${provider.id}:connect`, capability: 'conversation', detail: `${provider.name} was added without an API key.`, source: 'browser-webllm' }); await save(state);
       return { provider: publicProvider(provider) };
     }
 
     if (pathname === '/api/settings' && method === 'PATCH') {
       const patch = bodyOf(options);
+      if (Object.hasOwn(patch, 'approvalPolicy') && !approvalProfiles.some(p => p.id === patch.approvalPolicy)) failure(400, 'Choose a workspace access level.');
       if (Object.hasOwn(patch, 'workspaceTheme') && !/^[a-z-]{1,40}$/.test(typeof patch.workspaceTheme === 'string' ? patch.workspaceTheme : '')) {
         failure(400, 'Choose a valid appearance theme.');
       }
@@ -1774,11 +2277,12 @@
         catch (error) { provider.lastError = error.message; errors.push(`${provider.name}: ${error.message}`); }
       }
       await save(state);
-      const models = state.providers.flatMap((provider) => provider.modelIds.map((modelId) => ({ id: `provider:${provider.id}:${modelId}`, label: provider.modelMeta?.find((item) => item.id === modelId)?.label || modelId, provider: provider.name, providerId: provider.id, local: Boolean(provider.local) })));
+      const models = state.providers.map(publicProvider).flatMap((provider) => provider.modelIds.filter(id => !window.HexiGridCreationRoutes?.mediaOnly(provider,id)).map((modelId) => ({ id: `provider:${provider.id}:${modelId}`, label: provider.modelMeta?.find((item) => item.id === modelId)?.label || modelId, provider: provider.name, providerId: provider.id, local: Boolean(provider.local) })));
       return { models, selected: state.settings.model, policy: state.settings.modelPolicy, error: errors.join(' ') };
     }
     if (pathname === '/api/usage/browser' && method === 'POST') {
       const body = bodyOf(options);
+      if (routeForModel(state, body.model)?.provider.kind !== 'browser-webllm') failure(400, 'Choose a model that runs on this device.');
       if (body.failed === true) { abandonBrowserUsage(body.reservationId); return { ok: true, metering: 'unconfirmed-estimate-retained' }; }
       if (state.settings.tokenBudget7d != null && !body.reservationId) failure(409, 'Reserve the 7-day token allowance before on-device inference.', { code: 'USAGE_RESERVATION_REQUIRED' });
       if (body.reservationId) {
@@ -1810,8 +2314,11 @@
     }
     if (pathname === '/api/agents' && method === 'POST') {
       const body = bodyOf(options); const name = clean(body.name, `Agent ${state.agents.length + 1}`);
+      if (body.approvalPolicy !== undefined && body.approvalPolicy !== '' && !approvalProfiles.some(p => p.id === body.approvalPolicy)) failure(400, 'Choose an agent access level.');
       const voice = body.voiceProfile && typeof body.voiceProfile === 'object' ? body.voiceProfile : {};
       const agent = { id: id('agent'), name, accountLabel: clean(body.accountLabel, 'Standalone browser'), avatar: clean(body.avatar, name[0]?.toUpperCase() || 'A'), avatarImage: clean(body.avatarImage), color: clean(body.color, '#8d7dff'), status: 'local_ready', transport: 'browser', harness: '', ilandsAgentId: '', externalEmail: cleanEmail(body.externalEmail), runnerHome: '', workspacePath: '', personality: clean(body.personality), specialties: normalizeSpecialties(body.specialties ?? []), instructions: clean(body.instructions), rules: clean(body.rules), model: clean(body.model, state.settings.model), useGlobalCommunication: body.useGlobalCommunication !== false, voiceProfile: standaloneVoiceProfile(voice), tags: Array.isArray(body.tags) ? body.tags.slice(0, 12) : [], createdAt: now(), updatedAt: now() };
+      agent.useMemories = body.useMemories !== false;
+      if (body.approvalPolicy) agent.approvalPolicy = body.approvalPolicy;
       agent.appearanceDescription = typeof body.appearanceDescription === 'string' ? clean(body.appearanceDescription).slice(0, 600) : '';
       if (body.modelReasoningEffort !== undefined) agent.modelReasoningEffort = await checkedProviderEffort(state, agent.model, body.modelReasoningEffort);
       const lineage = window.HexiGridAndroidOwnerMemory?.createLineage?.(agent.id, agent.createdAt);
@@ -1825,7 +2332,7 @@
       const agentId = id('agent');
       const createdAt = now();
       const continuityLineage = window.HexiGridAndroidOwnerMemory?.createLineage?.(agentId, createdAt) || null;
-      const agent = { ...source, id: agentId, continuityLineage, name: `${source.name} copy`, externalEmail: '', createdAt, updatedAt: createdAt };
+      const agent = { ...source, approvalPolicy: '', id: agentId, continuityLineage, name: `${source.name} copy`, externalEmail: '', createdAt, updatedAt: createdAt };
       state.agents.push(agent);
       await save(state);
       return { agent };
@@ -1878,21 +2385,20 @@
       const updated = await publicState(requireUnlocked());
       return { agent: updated.agents.find(row => row.id === agentId), receipt: updated.receipts[0] };
     }
+    const continuation = pathname.match(/^\/api\/agents\/([^/]+)\/continue-independently$/);
+    if (continuation && method === 'POST') return continueDetachedProfile(state, decodeURIComponent(continuation[1]), bodyOf(options));
     const agentMatch = pathname.match(/^\/api\/agents\/([^/]+)$/);
     if (agentMatch) {
       const agent = state.agents.find((item) => item.id === agentMatch[1]); if (!agent) failure(404, 'Agent not found.');
       if (method === 'PATCH') {
         const patch = bodyOf(options);
         if (Object.hasOwn(patch, 'continuityLineage') || Object.hasOwn(patch, 'memoryLineageId')) failure(400, 'Memory history cannot be assigned through a profile edit.');
+        if (patch.approvalPolicy !== undefined && patch.approvalPolicy !== '' && !approvalProfiles.some(p => p.id === patch.approvalPolicy)) failure(400,'Choose an agent access level.');
+        if (patch.expectedApprovalPolicy !== undefined && patch.expectedApprovalPolicy !== (agent.approvalPolicy || '')) failure(409,'Agent access changed. Reopen the profile.');
+        delete patch.expectedApprovalPolicy;
         const requestedEffort = patch.modelReasoningEffort;
         if (typeof patch.model === 'string' && patch.model !== agent.model && patch.model.startsWith('provider:')) {
-          const provider = state.providers.find(item => item.modelIds?.some(modelId => patch.model === `provider:${item.id}:${modelId}`));
-          if (!provider?.enabled || provider.requiresLocalApproval || provider.invalid ||
-              (provider.capabilities && !provider.capabilities.includes('chat')) ||
-              (state.settings.modelPolicy === 'free-only' && !provider.local) ||
-              (providerRequiresKey(provider.baseUrl) && !provider.credentialRef && !provider.secret?.trim())) {
-            failure(400, 'The selected model is unavailable. Choose an available model.');
-          }
+          selectedChatProvider(state, patch.model);
           patch.codexPoolAccountId = '';
           patch.codexPoolWorkspaceRef = '';
           patch.modelReasoningEffort = '';
@@ -1903,6 +2409,20 @@
         if (patch.appearanceDescription !== undefined) patch.appearanceDescription = typeof patch.appearanceDescription === 'string' ? clean(patch.appearanceDescription).slice(0, 600) : '';
         if (patch.voiceProfile && typeof patch.voiceProfile === 'object') patch.voiceProfile = standaloneVoiceProfile(patch.voiceProfile, agent.voiceProfile);
         if (patch.externalEmail !== undefined) patch.externalEmail = cleanEmail(patch.externalEmail);
+        if (window.HexiGridAndroidProviderHttp && (patch.ilandsChatEmail !== undefined || patch.ilandsChatEmailSender !== undefined ||
+            (agent.ilandsChatEmail && patch.externalEmail !== undefined && patch.externalEmail !== agent.externalEmail))) {
+          if (patch.ilandsChatEmail === true) {
+            const phone = await androidAgentLink();
+            const sender = await phone?.sender({}, state, readPhoneWorkspace);
+            if (!sender?.email || sender.email !== patch.ilandsChatEmailSender ||
+                !phone.validInbox(patch.externalEmail ?? agent.externalEmail) ||
+                !(await phone.connections()).some(link => phone.ilandLink(link, agent.id)))
+              failure(409, 'Connect Gmail and confirm the inbox for this paired iLander.');
+          } else {
+            patch.ilandsChatEmail = false;
+            patch.ilandsChatEmailSender = '';
+          }
+        }
         Object.assign(agent, patch, { updatedAt: now() }); await save(state); return { agent };
       }
       if (method === 'DELETE') {
@@ -1922,8 +2442,19 @@
       const agentIds = body.agentIds === undefined ? [] : body.agentIds;
       if (!Array.isArray(agentIds) || agentIds.some(agentId => !state.agents.some(agent => agent.id === agentId))) failure(400, 'A selected agent is no longer available.');
       const room = { id: id('room'), name: clean(body.name, 'New room'), description: clean(body.description), agentIds: [...new Set(agentIds)], messages: [], createdAt: now(), workMode: 'converse' };
-      state.rooms.push(room);
-      await save(state);
+      const generation = authGeneration;
+      await vault().writeProjection(current => {
+        if (room.agentIds.some(agentId => !current.agents.some(agent => agent.id === agentId))) {
+          failure(409, 'A selected agent is no longer available.');
+        }
+        current.rooms.push(room);
+        return current;
+      }, current => {
+        if (generation !== authGeneration || current.localRestoreVersion !== state.localRestoreVersion ||
+            (googleWorkspaceOwner && window.HexiGridGoogle?.current()?.uid !== googleWorkspaceOwner)) {
+          failure(409, 'The workspace changed before the chat could be created.');
+        }
+      }, undefined, { queueIfBusy: true });
       return { room };
     }
     const chatModeMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/(work-mode|approval-policy)$/);
@@ -1936,18 +2467,39 @@
         modes.initializeChatWorkModes(current);
         const room = current.rooms.find(item => item.id === chatModeMatch[1]);
         if (field === 'workMode') modes.setChatWorkMode(room, body?.mode, body?.expectedMode);
-        else modes.setChatApprovalPolicy(room, body?.approvalPolicy, body?.expectedApprovalPolicy, current.settings.approvalPolicy);
+        else modes.setChatApprovalPolicy(room, body?.approvalPolicy, body?.expectedApprovalPolicy, current.settings.approvalPolicy, body?.expectedOverride);
         current.chatModeRevision = crypto.randomUUID();
         value = room[field];
         return current;
       });
-      return { [field]: value };
+      return { [field]: value ?? '' };
+    }
+    const reactionMatch = /^\/api\/rooms\/([^/]+)\/messages\/([^/]+)\/reactions$/.exec(pathname);
+    if (reactionMatch && method === 'PUT') {
+      const body = bodyOf(options);
+      const tools = window.HexiGridChatReactions;
+      if (!tools?.validChatReaction(body?.emoji) || typeof body.selected !== 'boolean') failure(400, 'Choose one emoji to react.');
+      let reactions;
+      await vault().writeProjection(current => {
+        const room = current.rooms.find(item => item.id === reactionMatch[1] && !item.archived);
+        const message = room?.messages.find(item => item.id === reactionMatch[2] && ['user', 'agent'].includes(item.role));
+        if (!message) failure(404, 'This chat message is unavailable.');
+        reactions = tools.setChatReaction(message, 'owner', body.emoji, body.selected);
+        return current;
+      });
+      return { reactions };
     }
     const roomMatch = pathname.match(/^\/api\/rooms\/([^/]+)$/);
     if (roomMatch && method === 'PATCH') {
       let room = state.rooms.find(item => item.id === roomMatch[1]);
       if (!room) failure(404, 'Room not found.');
       const body = bodyOf(options);
+      if (Object.hasOwn(body, 'archiveTranscript') &&
+          (body.archived !== true || Object.keys(body).length !== 2 || !body.archiveTranscript ||
+           window.HexiGridCallHistory?.transcriptSnapshot(room) !== body.archiveTranscript ||
+           roomTurns.has(room.id) || window.HexiGridLiveCall?.activeCall())) {
+        failure(409, 'Finish the current call or reply and review the transcript before archiving.');
+      }
       if (Object.hasOwn(body, 'memoryProjectId') && window.HexiGridAndroidOwnerMemory?.normalizeRoomProject) {
         if (room.archived || roomTurns.has(room.id) || room.messages.some(item => item.linkedTurn?.status === 'queued')) {
           failure(409, 'Finish the current reply before changing this chat’s Memory project.');
@@ -1991,6 +2543,7 @@
         ...(mode !== 'fork' ? { workspaceOriginRoomId: message.workspaceOriginRoomId || source.id } : {}),
         role: message.role, ...(message.agentId ? { agentId: message.agentId } : {}),
         ...(message.author ? { author: message.author } : {}), content: message.content,
+        ...(message.role === 'user' && message.attachments?.length ? { attachments: structuredClone(message.attachments) } : {}),
         ...(message.transport ? { transport: message.transport } : {}),
         ...(Object.hasOwn(message, 'memoryProjectId') ? { memoryProjectId: message.memoryProjectId } : {}),
         ...(message.delivery ? { delivery: message.delivery } : {}), createdAt: message.createdAt,
@@ -2020,8 +2573,25 @@
       window.dispatchEvent(new CustomEvent('hexigrid:room-updated', { detail: { roomId: destination.id } }));
       return { sourceRoom: source, destinationRoom: destination, createdRoom, organizedCount: selected.length };
     }
+    const original = pathname.match(/^\/api\/rooms\/([^/]+)\/messages\/([^/]+)\/attachments\/([^/]+)$/);
+    if (original && method === 'GET') {
+      const room = state.rooms.find(item => item.id === original[1]);
+      const message = room?.messages.find(item => item.id === original[2] && item.role === 'user');
+      const file = message?.attachments?.find(item => item.id === original[3]);
+      return { data: chatOriginal(state, file) };
+    }
     const userMessage = pathname.match(/^\/api\/rooms\/([^/]+)\/messages\/user$/);
     if (userMessage && method === 'POST') {
+      const body = bodyOf(options);
+      let input;
+      if (body.attachments !== undefined) {
+        input = await window.HexiGridBrowserChat.prepareModelAttachments(body.attachments);
+        const previous = state;
+        state = requireUnlocked();
+        if (stateSessions.get(previous) !== authGeneration || previous.localRestoreVersion !== state.localRestoreVersion) {
+          failure(409, 'The workspace changed while reading the files. Review the draft before sending.');
+        }
+      }
       let room = state.rooms.find(item => item.id === userMessage[1]);
       if (!room) failure(404, 'Room not found.');
       if (room.archived) failure(409, 'Restore this room before sending.');
@@ -2032,15 +2602,31 @@
         if (!room || room.archived) failure(409, 'This chat changed before sending.');
         assertWorkspaceReplyCanStart(room);
       }
-      const body = bodyOf(options);
       checkRoomProject(room, body);
-      const content = clean(body.content);
+      const count = input?.files.length;
+      const content = clean(body.content) || (count ? count === 1 ? 'Shared a file' : 'Shared ' + count + ' files' : '');
       if (!content) failure(400, 'Message is empty.');
       const selected = (Array.isArray(body.agentIds) ? body.agentIds : room.agentIds)
         .filter(agentId => state.agents.some(agent => agent.id === agentId));
       if (!selected.length) failure(400, 'Select at least one agent first.');
+      if (count) {
+        if (body.agentIds && selected.length !== body.agentIds.length) failure(409, 'An attachment recipient changed. Review the draft before sending.');
+        for (const agentId of selected) {
+          const agent = state.agents.find(item => item.id === agentId);
+          if (['agent-link', 'ilands-link'].includes(agent.transport)) failure(422, 'Phone Link supports text only. Remove the files or choose another responder.');
+          const route = routeForModel(state, agent.model);
+          if (!route || !['browser-cloud', 'browser-webllm'].includes(route.provider.kind)) failure(422, 'Choose a connected model for ' + agent.name + ' before attaching files.');
+          assertAvailableAccountModel(state, route);
+          if (input.images.length) {
+            if (state.settings.tokenBudget7d || route.provider.maxInputTokens != null) failure(422, 'This connection cannot count images against the configured token limits. Remove the images or choose another connection.');
+            if (route.provider.kind === 'browser-webllm' && !await window.HexiGridOnDevice?.supportsImages?.(route.model)) failure(422, 'Choose an on-device vision model or remove the images.');
+          }
+        }
+        options.signal?.throwIfAborted();
+      }
       room.agentIds = [...new Set([...room.agentIds, ...selected])];
       const message = { id: id('msg'), role: 'user', author: 'You', content, createdAt: now(), memoryProjectId: room.memoryProjectId || null };
+      if (count) saveChatOriginals(state, message, input.files, selected);
       room.messages.push(message);
       await save(state);
       return { room, ownerMessageId: message.id };
@@ -2049,8 +2635,9 @@
     if (browserMessage && method === 'POST') {
       const body = bodyOf(options);
       const content = clean(body.content).slice(0, 20000);
-      const replyHash = body.replyId && window.HexiGridAndroidOwnerMemory?.captureProposal ? await hashText(content) : null;
+      const replyHash = body.replyId ? await hashText(content) : null;
       return serializeUsageReservation(async () => {
+        if (vault().pendingProjection?.()) await waitForChatSave();
         const current = requireUnlocked();
         const room = current.rooms.find(item => item.id === browserMessage[1]);
         const agent = current.agents.find(item => item.id === body.agentId);
@@ -2059,9 +2646,7 @@
         if (!room.agentIds.includes(agent.id)) failure(403, 'That agent is not a participant in this room.');
         const route = routeForModel(current, agent.model);
         if (route?.provider.kind !== 'browser-webllm') failure(400, 'Choose an agent assigned to an on-device browser model.');
-        const modelMeta = (route.provider.modelMeta || []).find(item => item.id === route.model);
-        const phoneApp = modelMeta?.kind === 'android-app' && modelMeta.id === 'meta-ai-app' && modelMeta.packageName === 'com.facebook.aura';
-        const source = phoneApp ? 'android-app-bridge' : 'browser-webllm';
+        const source = 'browser-webllm';
         const replyError = clean(body.error).slice(0, 800);
         const usageReservationId = clean(body.usageReservationId).slice(0, 128);
         if (!content && !replyError) failure(400, 'The browser returned no reply.');
@@ -2079,16 +2664,17 @@
         const elapsedMs = Number.isSafeInteger(body.elapsedMs) && body.elapsedMs >= 0 && body.elapsedMs <= 86_400_000 ? body.elapsedMs : null;
         trace.parentMessageId = parentMessageId;
         trace.elapsedMs = elapsedMs;
-        const silent = !replyError && room.agentIds.length > 1 && content === '[NO_REPLY]';
+        const silent = !replyError && content === '[NO_REPLY]';
         const noReplyReceipts = Array.isArray(current.browserNoReplyReceipts)
           ? current.browserNoReplyReceipts : (current.browserNoReplyReceipts = []);
         const priorNoReply = replyId && noReplyReceipts.find(item => item.roomId === room.id && item.replyId === replyId);
         if (priorNoReply) {
-          if (priorNoReply.agentId !== agent.id || !silent) failure(409, 'That reply ID belongs to a different local reply.');
+          const matches = priorNoReply.contentHash ? priorNoReply.contentHash === replyHash : silent;
+          if (priorNoReply.agentId !== agent.id || !matches || replyError) failure(409, 'That reply ID belongs to a different local reply.');
           return { room, alreadySaved: true, silent: true };
         }
         const role = replyError ? 'system' : 'agent';
-        const text = replyError ? `${phoneApp ? 'Phone app' : 'On-device model'} unavailable: ${replyError}` : content;
+        const text = replyError ? `On-device model unavailable: ${replyError}` : content;
         const existing = replyId && room.messages.find(item => item.browserReplyId === replyId);
         if (existing) {
           const sameContent = existing.browserReplyContentHash
@@ -2108,16 +2694,17 @@
         } else if (current.settings.tokenBudget7d != null) {
           failure(409, 'Reserve the 7-day token allowance before on-device inference.', { code: 'USAGE_RESERVATION_REQUIRED' });
         }
-        const message = silent ? null : { id: id('msg'), role, agentId: agent.id, author: agent.name, content: text, transport: phoneApp ? 'android-app-bridge' : 'browser-webllm', delivery: replyError ? 'failed' : phoneApp ? 'phone-app' : 'local-only', createdAt: now(), ...safeTraceFields({ ...trace, elapsedMs: undefined }), ...(replyId ? { browserReplyId: replyId } : {}) };
+        const message = silent ? null : { id: id('msg'), role, agentId: agent.id, author: agent.name, content: text, transport: source, delivery: replyError ? 'failed' : 'local-only', createdAt: now(), ...safeTraceFields({ ...trace, elapsedMs: undefined }), ...(replyId ? { browserReplyId: replyId } : {}) };
         if (message) {
           window.HexiGridAndroidOwnerMemory?.captureProposal?.(current, room, agent, message, body.startedWorkMode);
           const proposalChangedReply = message.content !== text;
           window.HexiGridChatWorkMode?.applyAgentChatModeReply(room, message, body.startedWorkMode);
-          if (replyHash && proposalChangedReply) {
+          if (replyHash && (proposalChangedReply || message.content !== text)) {
             message.browserReplyContentHash = replyHash;
             delete message.browserReplyOriginalContent;
           }
-          room.messages.push(message);
+          if (message.content) room.messages.push(message);
+          else if (replyId) noReplyReceipts.push({ roomId: room.id, replyId, agentId: agent.id, contentHash: replyHash, createdAt: now() });
         }
         else if (replyId) noReplyReceipts.push({ roomId: room.id, replyId, agentId: agent.id, createdAt: now() });
         if (!replyError && !usageReservationSettled) {
@@ -2130,8 +2717,8 @@
         }
         if (usageRow && !usageReservationSettled) { current.usage.push(usageRow); current.usage = current.usage.slice(-10000); }
         if (message && usageRow?.id) message.usageId = usageRow.id;
-        const receipt = addReceipt(current, { agentId: agent.id, action: `${phoneApp ? 'phone-app' : 'browser-model'}:${route.model}`, capability: 'conversation', risk: replyError ? 'medium' : 'low', status: replyError ? 'failed' : 'completed', detail: replyError || `${agent.name} ${silent ? 'chose not to reply' : 'replied'} through ${phoneApp ? 'the connected Meta AI phone app' : 'the browser model'}.`, source, roomId: room.id, turnRequestId: traceFields.turnRequestId, parentMessageId, elapsedMs });
-        addActivity(current, 'chat', replyError ? `${agent.name} could not answer through the selected ${phoneApp ? 'phone app' : 'on-device model'}.` : silent ? `${agent.name} chose not to reply in this group.` : `${agent.name} answered through the selected ${phoneApp ? 'phone app' : 'on-device model'}.`);
+        const receipt = addReceipt(current, { agentId: agent.id, action: `browser-model:${route.model}`, capability: 'conversation', risk: replyError ? 'medium' : 'low', status: replyError ? 'failed' : 'completed', detail: replyError || `${agent.name} ${silent ? 'chose not to reply' : 'replied'} through the browser model.`, source, roomId: room.id, turnRequestId: traceFields.turnRequestId, parentMessageId, elapsedMs });
+        addActivity(current, 'chat', replyError ? `${agent.name} could not answer through the selected on-device model.` : silent ? `${agent.name} chose not to reply in this group.` : `${agent.name} answered through the selected on-device model.`);
         await save(current);
         return { room, ...(message ? { message } : {}), receipt, ...(silent ? { silent: true } : {}) };
       });
@@ -2360,7 +2947,7 @@
             result = await completeAgent(state, currentAgent, currentRoom, clean(body.imageDataUrl), signal, trace, discussion?.ROOM_DISCUSSION_GUIDANCE, dispatchGuard);
             parsed = discussion?.parseRoomDiscussionDecision(result.content);
             content = parsed?.text ?? result.content;
-            silent = parsed?.decision === 'NO_REPLY' || currentRoom.agentIds.length > 1 && String(result.content || '').trim() === '[NO_REPLY]';
+            silent = parsed?.decision === 'NO_REPLY' || String(result.content || '').trim() === '[NO_REPLY]';
             if (parsed?.decision && !silent && !content) throw new Error('The discussion responder returned an empty reply.');
           } catch (error) {
             if (signal.aborted) throw error;
@@ -2383,25 +2970,24 @@
                   source: usageSource, createdAt: now(), ...safeTraceFields({ ...trace, elapsedMs: result.elapsedMs ?? Date.now() - responderStartedAt }) };
                 state.usage.push(usage); state.usage = state.usage.slice(-10000); usageId = usage.id;
               }
-              const phoneApp = usageSource === 'android-app-bridge';
               if (!silent) {
                 const previousReply = latestRoom.messages.findLast(item => item.role === 'agent' && item.agentId === currentAgent.id && item.turnRequestId === turn.requestId);
                 if (parsed?.decision === 'INPUT') { steps.length = index + 1; followUpRequested = false; }
                 if (parsed?.decision === 'CONTINUE' && discussion.normalizeRoomDiscussionText(content) !== discussion.normalizeRoomDiscussionText(previousReply?.content)) followUpRequested = true;
                 const message = { id: id('msg'), role: 'agent', agentId: currentAgent.id, author: currentAgent.name, content,
-                  transport: phoneApp ? 'android-app-bridge' : 'direct-browser', delivery: phoneApp ? 'phone-app' : 'direct-browser', source: usageSource,
+                  transport: 'direct-browser', delivery: 'direct-browser', source: usageSource,
                   createdAt: now(), ...safeTraceFields(trace), ...(usageId ? { usageId } : {}) };
                 window.HexiGridAndroidOwnerMemory?.captureProposal?.(state, latestRoom, currentAgent, message, startedWorkMode);
                 window.HexiGridChatWorkMode?.applyAgentChatModeReply(latestRoom, message, startedWorkMode);
-                latestRoom.messages.push(message);
+                if (message.content) latestRoom.messages.push(message);
               }
-              addReceipt(state, { agentId: currentAgent.id, action: `${phoneApp ? 'phone-app' : 'model'}:${currentAgent.model}`, capability: 'conversation', source: usageSource,
-                detail: `${currentAgent.name} ${silent ? 'chose not to reply' : 'replied'} through ${phoneApp ? 'the connected phone app' : 'a direct browser HTTPS request'}.`,
+              addReceipt(state, { agentId: currentAgent.id, action: `model:${currentAgent.model}`, capability: 'conversation', source: usageSource,
+                detail: `${currentAgent.name} ${silent ? 'chose not to reply' : 'replied'} through a direct browser HTTPS request.`,
                 ...safeTraceFields({ ...trace, elapsedMs: result.elapsedMs ?? Date.now() - responderStartedAt }) });
             } else {
               responseOutcomes[currentAgent.id] = 'failed';
               const code = replyError?.code || replyError?.body?.code || '';
-              const detail = (['LOCAL_TOKEN_BUDGET_EXHAUSTED', 'LOCAL_TOKEN_BUDGET_ROUTE_UNSUPPORTED', 'PROVIDER_INPUT_CONTEXT_LIMIT', 'PROVIDER_MODEL_NO_QUOTA', 'PROVIDER_RATE_LIMITED', providerModelUnavailableCode].includes(code) ||
+              const detail = (['ANDROID_CONTENT_RESTRICTED', 'BROWSER_TURN_CHANGED', 'LOCAL_TOKEN_BUDGET_EXHAUSTED', 'LOCAL_TOKEN_BUDGET_ROUTE_UNSUPPORTED', 'PROVIDER_INPUT_CONTEXT_LIMIT', 'PROVIDER_MODEL_NO_QUOTA', 'PROVIDER_RATE_LIMITED', providerModelUnavailableCode].includes(code) ||
                   code.startsWith('subscription_sharing_') || code.startsWith('chatpass_v2_') || code === 'CHATGPT_PLAN_RESPONSE_FAILED')
                 ? String(replyError.message || '').slice(0, 500)
                 : `${currentAgent.name} could not reply. Check their model connection and try again.`;
@@ -2495,6 +3081,27 @@
     }
     if (pathname === '/api/communication/preview' && method === 'POST') { const body = bodyOf(options); return { content: `Got it — ${clean(body.message, 'I’ll keep replies clear, natural, and brief.')}` }; }
 
+    if (window.HexiGridAndroidProviderHttp && method === 'POST' && pathname === '/api/media/create/stop') {
+      const stopped = Boolean(mediaCreation && !mediaCreation.saving && mediaCreation.requestId === bodyOf(options).requestId);
+      if (stopped) mediaCreation.controller.abort();
+      return { stopped };
+    }
+    if (window.HexiGridAndroidProviderHttp && method === 'POST' && pathname === '/api/media/create') {
+      const body = bodyOf(options);
+      if (mediaCreation) failure(409, 'Finish or stop the current creation first.');
+      const job = mediaCreation = { requestId: body.requestId, controller: new AbortController() };
+      const generation = authGeneration;
+      const check = () => {
+        if (generation !== authGeneration || job !== mediaCreation) failure(409, 'The workspace changed.');
+      };
+      try {
+        const { generateAndroidMedia } = await import('/android-media-creation.mjs');
+        check();
+        return await generateAndroidMedia(body, job, { check, requireUnlocked, providerSecret, publicProvider, vault, addReceipt, failure });
+      } finally {
+        if (job === mediaCreation) mediaCreation = undefined;
+      }
+    }
     if (pathname === '/api/live/custom-voice' && method === 'POST') {
       const { createCustomVoice, customVoiceAccess } = await import('/custom-voice-provider.mjs');
       const body = bodyOf(options);
@@ -2549,7 +3156,7 @@
       return { media: { type: 'audio', audioBlob: result.audioBlob, mimeType: result.mimeType, model: clean(body.model), voice: clean(body.voice) } };
     }
 
-    if (pathname === '/api/live/transcripts' && method === 'GET') return { transcripts: structuredClone(state.liveTranscripts || []) };
+    if (pathname === '/api/live/transcripts' && method === 'GET') return { transcripts: state.liveTranscripts || [] };
     if (pathname === '/api/live/email-receipt' && method === 'POST') {
       const body = bodyOf(options); const agent = state.agents.find((item) => item.id === clean(body.agentId));
       const action = ['send', 'invite', 'check'].includes(body.action) ? body.action : ''; const receiptStatus = ['completed', 'failed'].includes(body.status) ? body.status : '';
@@ -2577,21 +3184,33 @@
     if (pathname === '/api/workspace-sync/media' && method === 'POST') {
       const subject = googleWorkspaceOwner;
       if (!googleWorkspaceRestoreAvailable(state) || options.headers?.['x-hexigrid-agent-sync-subject'] !== subject) failure(403, 'Open your signed-in workspace to sync media.');
-      const { projectWorkspaceMedia, checkWorkspaceMediaChange } = await import('/workspace-media.mjs');
+      const { projectWorkspaceMedia, checkWorkspaceMediaChange, workspaceMediaFilename } = await import('/workspace-media.mjs');
+      const { agentFileRecordKey, projectWorkspaceAgentFiles } = await import('/workspace-agent-files.mjs');
       const { key, record } = bodyOf(options);
-      state = requireUnlocked();
+      const dimensions = key?.startsWith?.('dimension-file:') && await import('/workspace-dimension-files.mjs');
+      state = requireUnlocked(undefined, key?.startsWith?.('attachment:') ? 'syncRead' : 'media');
       if (googleWorkspaceOwner !== subject || !googleWorkspaceRestoreAvailable(state)) failure(403, 'The Google account changed.');
+      if (agentFileRecordKey(key) || dimensions) {
+        const projected = (dimensions ? dimensions.projectDimensionFiles(state) : projectWorkspaceAgentFiles(state))[key];
+        if (!projected || projected.path !== record?.path || projected.sha256 !== record?.sha256 || projected.size !== record?.size) {
+          failure(409, 'The synced attachment changed.');
+        }
+        return { data: state.privateFiles.files.find(file => file.area === 'workspace' && file.path === projected.path).data };
+      }
       checkWorkspaceMediaChange(projectWorkspaceMedia(state), key, record);
-      const item = state.media.find(row => row.id === record.id);
-      return { data: state.privateFiles.files.find(file => file.area === 'media' && file.path === item.filename).data };
+      const filename = workspaceMediaFilename(state, key, record);
+      return { data: state.privateFiles.files.find(file => file.area === 'media' && file.path === filename).data };
     }
     if (pathname === '/api/workspace-sync/records' && ['GET', 'PUT'].includes(method)) {
       if (!googleWorkspaceRestoreAvailable(state)) failure(403, 'Open your signed-in Google workspace first.');
       const subject = googleWorkspaceOwner;
-      const { applyGoogleWorkspaceRecordChanges, datedMemoryRecordKey, projectGoogleWorkspaceBackupRecords, validGoogleWorkspaceFileId } = await import('/google-workspace-backup.mjs');
+      const { applyGoogleWorkspaceRecordChanges, datedMemoryRecordKey, deviceModelAgentIds, projectGoogleWorkspaceBackupRecords, validGoogleWorkspaceFileId, workspaceRecordCheckpoint } = await import('/google-workspace-backup.mjs');
       const revision = current => current.googleWorkspaceRecords?.subject === subject ? current.googleWorkspaceRecords.fileId : null;
       function authorize(current) {
-        if (googleWorkspaceOwner !== subject || !googleWorkspaceRestoreAvailable(current)) failure(403, 'The Google account or workspace changed.');
+        if (stateSessions.get(state) !== authGeneration || googleWorkspaceOwner !== subject || !googleWorkspaceRestoreAvailable(current)) {
+          failure(403, 'The Google account or workspace changed.');
+        }
+        if (current.localRestoreVersion !== state.localRestoreVersion) failure(409, 'The workspace was restored during sync.');
       }
       function assertMemoryRevision(current) {
         authorize(current);
@@ -2599,7 +3218,7 @@
           failure(409, 'The dated memories changed during sync. Your local edits were kept.');
         }
       }
-      authorize(requireUnlocked());
+      authorize(requireUnlocked('session'));
       if (method === 'GET') {
         if (state.memoryFacts?.length) {
           const { prepareLocalFactsForDatedBackup } = await import('/local-memory-facts.mjs');
@@ -2609,19 +3228,44 @@
             const areas = [...new Set([...(current.privateFiles?.areas || []), 'dated-memory'])];
             return { ...current, privateFiles: { ...current.privateFiles, areas,
               files: [...files, ...converted.files.filter(file => file.area === 'dated-memory')] }, memoryFacts: [], ownerMemoryVersion: crypto.randomUUID() };
-          }, assertMemoryRevision);
+          }, assertMemoryRevision, undefined, { previousView: 'syncWrite' });
         }
-        const current = requireUnlocked();
-        const records = await projectGoogleWorkspaceBackupRecords(current);
-        authorize(requireUnlocked());
-        return { records, datedMemoryLineages: [...new Set(current.agents.map(agent => agent.continuityLineage?.id).filter(Boolean))],
+        const current = state.memoryFacts?.length ? requireUnlocked(undefined, 'syncRead') : state;
+        const records = await projectGoogleWorkspaceBackupRecords(current, vault().readDatedEvents);
+        const lineages = [...new Set(current.agents.map(agent => agent.continuityLineage?.id).filter(Boolean))];
+        const logged = new Set((current.privateFiles?.files || []).filter(file => file.area === 'dated-memory')
+          .map(file => file.path.split('/')[0]));
+        authorize(requireUnlocked('session'));
+        return { records, deviceModelIds: deviceModelAgentIds(current.agents, records),
+          datedMemoryLineages: lineages, uninitializedMemoryLineages: lineages.filter(id => !logged.has(id)),
+          pendingAgentLinkIds: (current.agentLinks || []).filter(link => link.restoreLinkSyncPending === true).map(link => link.id),
+          agentLineages: current.agents.map(agent => [agent.id, agent.continuityLineage?.id ?? null]),
+          deferredLinkIds: revision(current) ? current.googleWorkspaceRecords.deferredLinkIds : undefined,
           fileId: revision(current), mediaReady: current.googleWorkspaceRecords?.mediaReady === true, documentsReady: current.googleWorkspaceRecords?.documentsReady === true };
       }
-      const { changes, expectedFileId, fileId, mediaData } = bodyOf(options);
+      const { changes, expectedFileId, fileId, mediaData, deferredLinkIds } = workspaceChanges ?? bodyOf(options);
       const notes = new Map();
-      if (!Array.isArray(changes) || changes.length > 50_000 || !validGoogleWorkspaceFileId(fileId)) failure(400, 'Invalid synced workspace records.');
+      if (!Array.isArray(changes) || changes.length > 50_000 || !validGoogleWorkspaceFileId(fileId) ||
+          new Set(changes.map(change => change?.key)).size !== changes.length) failure(400, 'Invalid synced workspace records.');
       const { mediaRecordKey, prepareWorkspaceMedia, updateVaultMedia } = await import('/workspace-media.mjs');
+      const { agentFileRecordKey, agentFilePath, decodeWorkspaceAgentFile } = await import('/workspace-agent-files.mjs');
       const prepared = await prepareWorkspaceMedia(changes, mediaData);
+      const dimensionChanges = changes.filter(change => change?.key?.startsWith?.('dimension-file:'));
+      const dimensions = dimensionChanges.length && await import('/workspace-dimension-files.mjs');
+      const dimensionFiles = new Map();
+      let dimensionBytes = 0;
+      for (const { key, after } of dimensionChanges) {
+        dimensionBytes += after?.size;
+        if (dimensionBytes > 128 * 1024 * 1024) failure(413, 'The Dimension update exceeds the 128 MiB private-file limit.');
+        const { bytes, ...file } = await dimensions.decodeWorkspaceDimensionFile(key, after, mediaData?.[after?.sha256]);
+        dimensionFiles.set(key, file);
+      }
+      const agentFiles = [];
+      for (const { key, after } of changes) {
+        if (!agentFileRecordKey(key)) continue;
+        const { bytes, ...file } = await decodeWorkspaceAgentFile(key, after, mediaData?.[after?.sha256]);
+        agentFiles.push(file);
+      }
       const historyChanges = changes.filter(change => datedMemoryRecordKey(change?.key));
       const datedMemoryFiles = [];
       if (historyChanges.length) {
@@ -2631,7 +3275,7 @@
           const lineageId = key.slice('dated-memory:'.length);
           if ((before !== null && !Array.isArray(before)) || !Array.isArray(after)) failure(400, 'Invalid dated memory history.');
           if (!state.agents.some(agent => agent.continuityLineage?.id === lineageId)) failure(409, 'The synced dated memory belongs to another agent lineage.');
-          const current = await datedMemoryBackupHistory(files, lineageId);
+          const current = await datedMemoryBackupHistory(files, lineageId, vault().readDatedEvents);
           const logs = await planDatedMemoryHistoryAppend(lineageId, current, after, before);
           for (const log of logs) datedMemoryFiles.push(await datedMemoryBackupFile(log));
         }
@@ -2641,24 +3285,60 @@
           notes.set(change.after.id, await window.HexiGridAndroidOwnerMemory?.normalizeSyncedNote?.(change.after));
         }
       }
+      let checkReplyStops = false;
+      const recordChanges = changes.filter(change => !mediaRecordKey(change.key) && !datedMemoryRecordKey(change.key) &&
+        !agentFileRecordKey(change.key) && !dimensionFiles.has(change.key));
       await vault().writeProjection(current => {
         if (revision(current) !== expectedFileId) failure(409, 'The workspace record revision changed. Your local edits were kept.');
-        const next = applyGoogleWorkspaceRecordChanges({ ...current, workspaceDocuments: current.workspaceDocuments || [] },
-          changes.filter(change => !mediaRecordKey(change.key) && !datedMemoryRecordKey(change.key)), {
+        // A checkpoint or file-only change has no chat records to merge.
+        const draft = { ...current, workspaceDocuments: current.workspaceDocuments || [] };
+        const next = recordChanges.length ? applyGoogleWorkspaceRecordChanges(draft, recordChanges, {
           busyChat: (id, kind) => roomTurns.has(id) || (kind === 'scope' &&
             current.rooms.find(room => room.id === id)?.messages.some(message => message.linkedTurn?.status === 'queued')),
           validateNote: note => notes.get(note.id),
-        });
+        }) : draft;
         // A chat or note save based on the previous snapshot must re-read these records.
         if (changes.some(change => !/^reply-(?:progress|stop):/.test(change.key))) next.ownerMemoryVersion = crypto.randomUUID();
-        updateVaultMedia(next, changes, prepared);
+        updateVaultMedia(next, changes, prepared, current);
+        if (dimensionChanges.length) {
+          const records = dimensions.projectDimensionFiles(current);
+          const bundle = next.privateFiles || { files: [], areas: [] };
+          const replacements = new Map();
+          for (const { key, before, after } of dimensionChanges) {
+            if (dimensions.checkWorkspaceDimensionChange(records, key, before, after)) {
+              replacements.set(after.path.toLowerCase(), dimensionFiles.get(key));
+            }
+          }
+          next.privateFiles = { ...bundle, areas: [...new Set([...(bundle.areas || []), 'workspace'])],
+            files: [...bundle.files.filter(file => file.area !== 'workspace' || !replacements.has(file.path.toLowerCase())),
+              ...replacements.values()] };
+        }
+        if (agentFiles.length) {
+          const bundle = next.privateFiles || { files: [], areas: [] };
+          const lineages = new Set(next.agents.map(agent => agent.continuityLineage?.id));
+          const paths = new Map();
+          for (const item of bundle.files) if (item.area === 'workspace' && !paths.has(item.path)) paths.set(item.path, item);
+          const additions = [];
+          for (const file of agentFiles) {
+            if (!lineages.has(agentFilePath(file.path).lineageId)) failure(409, 'The synced attachment belongs to a different agent lineage.');
+            const existing = paths.get(file.path);
+            if (existing && (existing.sha256 !== file.sha256 || existing.data !== file.data)) failure(409, 'A different attachment is already saved at this path.');
+            if (!existing) {
+              additions.push(file);
+              paths.set(file.path, file);
+            }
+          }
+          if (additions.length) next.privateFiles = { ...bundle, areas: [...new Set([...(bundle.areas || []), 'workspace'])],
+            files: [...bundle.files, ...additions] };
+        }
         if (datedMemoryFiles.length) {
           const bundle = next.privateFiles || { files: [], areas: [] };
           const paths = new Set(datedMemoryFiles.map(file => file.path));
           next.privateFiles = { ...bundle, areas: [...new Set([...(bundle.areas || []), 'dated-memory'])],
             files: [...bundle.files.filter(file => file.area !== 'dated-memory' || !paths.has(file.path)), ...datedMemoryFiles] };
         }
-        next.googleWorkspaceRecords = { subject, fileId, documentsReady: true, mediaReady: true };
+        next.googleWorkspaceRecords = workspaceRecordCheckpoint(current, subject, { fileId, deferredLinkIds });
+        checkReplyStops = next.workspaceAgentProfileSync?.subject === subject && next.rooms.some(room => room.syncedReplyStop);
         return next;
       }, current => {
         authorize(current);
@@ -2668,8 +3348,9 @@
             failure(409, 'A synced dated memory belongs to a different agent lineage.');
           }
         }
-      });
-      const current = requireUnlocked();
+      }, undefined, { previousView: 'syncWrite' });
+      // Only a pending stop needs a writable chat snapshot after the commit.
+      const current = checkReplyStops ? requireUnlocked() : requireUnlocked('session');
       authorize(current);
       let stopped = false;
       if (current.workspaceAgentProfileSync?.subject === subject) {
@@ -2685,11 +3366,12 @@
       if (!googleWorkspaceRestoreAvailable(state)) failure(403, 'Open your signed-in Google workspace first.');
       const subject = googleWorkspaceOwner;
       const checkpoint = current => current.googleWorkspaceSync?.subject === subject ? current.googleWorkspaceSync : null;
-      const { googleWorkspaceCheckpoint, googleWorkspaceFingerprint } = await import('/google-workspace-backup.mjs');
+      const { googleWorkspaceCheckpoint, googleWorkspaceFingerprint, validGoogleWorkspaceFileId } = await import('/google-workspace-backup.mjs');
       if (method === 'GET') {
         const fingerprint = await googleWorkspaceFingerprint(state);
-        if (googleWorkspaceOwner !== subject || !googleWorkspaceRestoreAvailable(requireUnlocked())) failure(401, 'The Google account changed.');
-        return { checkpoint: checkpoint(state), fingerprint };
+        if (googleWorkspaceOwner !== subject || !googleWorkspaceRestoreAvailable(requireUnlocked('session'))) failure(401, 'The Google account changed.');
+        const recordsFileId = state.googleWorkspaceRecords?.subject === subject ? state.googleWorkspaceRecords.fileId : undefined;
+        return { checkpoint: checkpoint(state), fingerprint, ...(validGoogleWorkspaceFileId(recordsFileId) && { recordsFileId }) };
       }
       const body = bodyOf(options);
       const next = googleWorkspaceCheckpoint(subject, body.fileId, body.fingerprint);
@@ -2698,7 +3380,7 @@
             (checkpoint(current)?.fileId ?? null) !== body.expectedFileId) {
           failure(409, 'The local workspace revision changed. Your edits were kept.');
         }
-      });
+      }, undefined, { previousView: 'syncCheckpoint' });
       return { checkpoint: next };
     }
     if (pathname === '/api/backup/export' && method === 'POST') {
@@ -2707,6 +3389,13 @@
       // The vault request already detached this state. Copy only the settings
       // we redact so a large media file is not cloned again before encryption.
       const backup = { ...state, settings: { ...state.settings } };
+      if (backup.rooms?.some(room => room.messages?.some(message => message.attachmentRecipients))) {
+        backup.rooms = (await import('/chat-attachments.mjs')).portableChatRooms(backup.rooms);
+      }
+      if (backup.agentLinks?.length) {
+        const { portableBackupLink } = await import('/google-workspace-backup.mjs');
+        backup.agentLinks = backup.agentLinks.map(portableBackupLink);
+      }
       delete backup.localRestoreVersion;
       delete backup.agentProfileSync;
       delete backup.workspaceAgentProfileSync;
@@ -2725,14 +3414,14 @@
         if (typeof body.theme === 'string' && /^[a-z-]{1,40}$/.test(body.theme)) backup.settings.workspaceTheme = body.theme;
         delete backup.backup;
         const envelope = await window.HexiGridBrowserCrypto.encryptWithPassphrase(backup, passphrase, 'google-workspace');
-        if (googleWorkspaceOwner !== subject || !googleWorkspaceRestoreAvailable(requireUnlocked())) failure(401, 'The Google account changed.');
+        if (googleWorkspaceOwner !== subject || !googleWorkspaceRestoreAvailable(requireUnlocked('session'))) failure(401, 'The Google account changed.');
         return { envelope, fingerprint };
       }
       const envelope = await window.HexiGridBrowserCrypto.encryptWithPassphrase({ format: 'hexigrid-standalone-backup', version: 1, state: backup }, passphrase);
       return { envelope, filename: `hexigrid-browser-backup-${new Date().toISOString().slice(0, 10)}.json` };
     }
     if (['/api/backup/import', '/api/backup/rollback'].includes(pathname) && method === 'POST') {
-      const body = bodyOf(options);
+      const body = workspaceImport ?? bodyOf(options);
       const importing = pathname === '/api/backup/import';
       const googleWorkspace = importing && (body.googleWorkspace === true || body.envelope?.purpose === 'google-workspace');
       const subject = googleWorkspace ? googleWorkspaceOwner : null;
@@ -2797,11 +3486,21 @@
         restoreState.settings = { ...state.settings, ...incoming.settings, auth: state.settings.auth, autoStart: false,
           approvalPolicy: state.settings.approvalPolicy,
           sync: defaults.settings.sync, plugins: defaults.settings.plugins };
+        if (restoreState.rooms.some(room => room.messages?.some?.(message => message?.attachmentRecipients))) {
+          restoreState.rooms = (await import('/chat-attachments.mjs')).portableChatRooms(restoreState.rooms);
+        }
+        if (restoreState.agentLinks?.length) {
+          const { localizeWorkspaceLink } = await import('/google-workspace-backup.mjs');
+          restoreState.agentLinks = restoreState.agentLinks.map(link => localizeWorkspaceLink(link, restoreState.agents.find(agent => agent.id === link.agentId)));
+        }
         for (const room of restoreState.rooms) delete room.approvalPolicy;
+        for (const agent of restoreState.agents || []) delete agent.approvalPolicy;
         restoreState.providers = incoming.providers.map(({ secret, credentialRef, ...provider }) => ({ ...provider, secret: '' }));
         if (googleWorkspace) {
-          const { restoredWorkspaceDocuments } = await import('/workspace-documents.mjs');
-          restoreState.workspaceDocuments = restoredWorkspaceDocuments(incoming);
+          const { restoredEditableWorkspaceDocuments } = await import('/workspace-documents.mjs');
+          const { restoredLinkedAgentMedia } = await import('/workspace-agent-files.mjs');
+          restoreState.workspaceDocuments = restoredEditableWorkspaceDocuments(incoming);
+          restoreState.linkedAgentMedia = restoredLinkedAgentMedia(incoming);
           restoreState.settings.setupAcknowledged = true;
           restoreState.providers = restoreState.providers.map(provider => ({ ...provider, hasKey: false,
             kind: provider.kind || 'browser-cloud', ...(provider.local && !provider.browser ? { enabled: false } : {}),
@@ -2813,7 +3512,7 @@
             const { googleWorkspaceCheckpoint, googleWorkspaceFingerprint, projectGoogleWorkspaceBackupRecords } = await import('/google-workspace-backup.mjs');
             restoreState.googleWorkspaceSync = googleWorkspaceCheckpoint(subject,
               body.googleWorkspaceFileId, await googleWorkspaceFingerprint(restoreState));
-            workspaceRecordBase = await projectGoogleWorkspaceBackupRecords(incoming);
+            workspaceRecordBase = await projectGoogleWorkspaceBackupRecords(incoming, vault().readDatedEvents);
           }
         }
         replaced = await vault().replaceFromBackup(restoreState, authorize);
@@ -2826,7 +3525,11 @@
         const retired = agentProfileSyncKeyRef(replaced, replaced.agentProfileSync.subject);
         if (retired) await keys.remove(retired);
       }
-      return { ok: true, state: await publicState(requireUnlocked()), ...(workspaceRecordBase && { workspaceRecordBase }) };
+      if (workspaceImport) {
+        requireUnlocked('session');
+        return { ok: true, workspaceRecordBase };
+      }
+      return { ok: true, state: await publicState(requireUnlocked(undefined, 'bootstrap')), ...(workspaceRecordBase && { workspaceRecordBase }) };
     }
 
     const unsupported = pathname.startsWith('/api/workspace') ? 'The browser sandbox cannot open operating-system project folders. Use downloaded/uploaded files or a paired desktop host.'
@@ -2845,7 +3548,13 @@
       && (response.status === 404 || response.status === 405) && !contentType.includes('application/json') && (!body || typeof body === 'string');
   }
 
-  window.HexiGridStandalone = Object.freeze({ request, resolveMediaUrl, shouldFallback, isActive: () => active,
+  window.HexiGridStandalone = Object.freeze({ request, resolveMediaUrl, attachmentUrl, chatAttachmentUrl, downloadChunk, shouldFallback, isActive: () => active,
+    get supportsMediaCreation() { return Boolean(window.HexiGridAndroidProviderHttp); },
+    mapRevision() {
+      if (!active || !window.HexiGridAndroidOwnerMemory || closingWorkspace ||
+          (googleWorkspaceOwner && window.HexiGridGoogle?.current()?.uid !== googleWorkspaceOwner)) return null;
+      return vault()?.viewRevision?.() ?? null;
+    },
     isTemporarySession: () => temporaryGoogleWorkspace,
     workspaceStorage: () => {
       if (!temporaryGoogleWorkspace) return window.localStorage;

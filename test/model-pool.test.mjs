@@ -313,9 +313,11 @@ test('an uncertain pool key creation reports that cleanup cannot be confirmed', 
 });
 
 test('quota-limited accounts can be assigned while Codex keys wait for usable quota', async () => {
+  const resetAt = new Date(Date.now() + 3600000).toISOString();
   const accounts = [
-    { accountId: 'plus', planType: 'plus', status: 'quota_exceeded', windowMinutesPrimary: 300, windowMinutesSecondary: 10080 },
-    { accountId: 'pro', planType: 'pro', status: 'rate_limited', windowMinutesSecondary: 10080 },
+    { accountId: 'plus', planType: 'plus', status: 'quota_exceeded', windowMinutesPrimary: 300, windowMinutesSecondary: 10080,
+      usage: { primaryRemainingPercent: 0, secondaryRemainingPercent: 45 }, resetAtPrimary: resetAt, resetAtSecondary: new Date(Date.now() + 7200000).toISOString() },
+    { accountId: 'pro', planType: 'pro', status: 'rate_limited', windowMinutesSecondary: 10080, resetAtSecondary: resetAt },
     { accountId: 'go', planType: 'go', status: 'active', windowMinutesMonthly: 43200 },
     { accountId: 'free', planType: 'free', status: 'reauth_required', windowMinutesMonthly: 43200 },
   ];
@@ -337,7 +339,12 @@ test('quota-limited accounts can be assigned while Codex keys wait for usable qu
   for (const accountId of ['plus', 'pro']) {
     const target = { accountId, model: 'codex-model', reasoningEffort: 'low' };
     assert.deepEqual(await pool.verifyPinnedTarget(target, { forAssignment: true }), target);
-    await assert.rejects(pool.createWorkerKey(target), /usage limit/);
+    await assert.rejects(pool.createWorkerKey(target), error => {
+      assert.match(error.message, /usage limit/);
+      assert.equal(error.accountLimited, true);
+      assert.equal(error.resetAt, accountId === 'plus' ? resetAt : undefined);
+      return true;
+    });
   }
   assert.ok(!calls.includes('/api/api-keys'));
 });

@@ -134,6 +134,7 @@ test('new agent form defaults to a provider-neutral local profile', async () => 
 
 test('AI connection choices do not recommend one vendor over local routes', async () => {
   const source = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
+  new vm.Script(source);
   assert.doesNotMatch(source, /OpenCode Zen · recommended|Recommended first cloud option/i);
   assert.match(source, /<strong>AI account on this computer<\/strong>/);
   assert.match(source, /<strong>API key<\/strong>/);
@@ -146,8 +147,67 @@ test('AI connection choices do not recommend one vendor over local routes', asyn
   assert.match(source, /<strong>This device<\/strong>/);
   const shell = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(shell, /<button class="connection-pill"[^>]*data-view="providers"[^>]*aria-label="Open AI connections to choose a model"/);
-  assert.match(source, /class="connection-kind hidden"[^>]*data-connection-kind="phone-app"/);
+  assert.doesNotMatch(source, /phone-app|phoneAppPanel|HexiGridAndroidAgentApps/);
   assert.match(source, /querySelectorAll\('\[data-connection-kind\]:not\(\.hidden\)'\)/);
+});
+
+test('a retired connection offers Link pairing and disconnection without model actions', () => {
+  const start = providerSource.indexOf('  const providers = saved.map((p) => {');
+  const end = providerSource.indexOf('  const rows = new Map(saved.map', start);
+  const [html] = vm.runInNewContext(providerSource.slice(start, end) + '\nproviders', {
+    saved: [{ id: 'old', name: 'Old connection', retired: true }], escapeHtml: String
+  });
+  assert.match(html, /data-provider-pair="muse"/);
+  assert.match(html, /data-provider-pair="ilands"/);
+  assert.match(html, /data-provider-remove="old"/);
+  assert.doesNotMatch(html, /data-provider-(assign|test|key)/);
+});
+
+test('Android offers Muse and iLands through Link without a model or app setup route', async () => {
+  const previous = globalThis.window;
+  globalThis.window = { HexiGridAndroidProviderHttp: {} };
+  try {
+    const { agentPairingOptions, connectionProviderGroups } = await import('../public/workspace-navigation.mjs?android');
+    const views = connectionProviderGroups.flatMap(group => group.views);
+    const section = providerSource.slice(providerSource.indexOf('    const nativeIlands = item.privatePairing'),
+      providerSource.indexOf("  } else if (item.view === 'connect-gemini')"));
+    for (const [view, platform, chat] of [['connect-muse', 'muse', 'Muse'], ['connect-ilanders', 'ilands', 'iLands']]) {
+      const item = views.find(option => option.view === view);
+      assert.equal(item.privatePairing, platform);
+      assert.ok(agentPairingOptions.includes(item));
+      assert.equal(item.kind || item.preset || item.harness, undefined);
+      const extra = {};
+      vm.runInNewContext(section, { extra, item, window, isStandaloneBrowser: () => true });
+      assert.ok(extra.innerHTML.includes(`data-provider-pair="${platform}">Pair Link`));
+      assert.ok(extra.innerHTML.includes(`private ${chat} chat`));
+      assert.match(extra.innerHTML, /signed Link supports messages and status/);
+    }
+    assert.ok(!views.some(item => item.kind === 'phone-app'));
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
+test('the model picker ignores retired app records and keeps working models on mixed connections', async () => {
+  const device = { name: 'This device', enabled: true, kind: 'browser-webllm', local: true };
+  const data = { settings: { modelPolicy: 'all-models' }, providers: [
+    { ...device, id: 'old', retired: true, modelIds: ['stale'] },
+    { ...device, id: 'mixed', modelIds: ['meta-ai-app', 'alias', 'flagged', 'tiny'],
+      modelMeta: [{ model_id: 'alias', kind: 'android-app' }, { id: 'flagged', androidApp: true }, { id: 'tiny', label: 'Tiny' }] },
+    { id: 'api', name: 'API', enabled: true, hasKey: true, kind: 'browser-cloud', modelIds: ['meta-ai-app'] }
+  ], modelCatalog: [{ id: 'saved-app', androidApp: true }, { id: 'provider:old:meta-ai-app', browser: true }] };
+  const context = vm.createContext({ state: { data }, escapeHtml: String });
+  context.window = context;
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  vm.runInContext(app.slice(app.indexOf('function providerUsesAccountSignIn('), app.indexOf('function activeRoom(')), context);
+  for (const file of ['model-cost-policy.js', 'model-selection.js']) {
+    vm.runInContext(await readFile(new URL(`../public/${file}`, import.meta.url), 'utf8'), context);
+  }
+  assert.deepEqual(Array.from(context.availableModels(), item => item.id), ['provider:mixed:tiny', 'provider:api:meta-ai-app']);
+  assert.equal(context.modelInfo('provider:mixed:meta-ai-app'), undefined);
+  assert.equal(context.modelInfo('provider:mixed:tiny').label, 'This device / Tiny');
+  assert.doesNotMatch(context.fallbackModelOptions(), /provider:mixed:|saved-app/);
 });
 
 test('provider connect stays disabled until required fields and API key are present', async () => {

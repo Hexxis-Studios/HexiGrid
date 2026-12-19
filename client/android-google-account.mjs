@@ -68,10 +68,10 @@ export function createAndroidGoogleAccount(bridge, fetchImpl = fetch, fetchDrive
       return result.token;
     },
     onChange: listener => { listeners.add(listener); return () => listeners.delete(listener); },
-    async workspaceKey(pin, create = false) {
+    async workspaceKey(pin, create = false, personal = false) {
       const uid = account?.uid;
       if (!uid) throw new Error('Continue with Google before unlocking this workspace.');
-      const result = await bridge.workspaceKey({ pin, create });
+      const result = await bridge.workspaceKey({ uid, pin, create, ...(personal ? { personal: true } : {}) });
       if (account?.uid !== uid) throw new Error('The Google account changed. Sign in again.');
       return result.key;
     },

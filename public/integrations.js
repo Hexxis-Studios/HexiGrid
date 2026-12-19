@@ -59,21 +59,25 @@ integrationPages.innerHTML = `
   </section>
   <section id="view-integrations" class="view workspace-view">
     <section class="panel integration-module" aria-labelledby="agentLinksTitle">
-      <header class="module-header"><h2 id="agentLinksTitle">Paired agents</h2><button type="button" class="primary-button" id="startAgentPairing">Pair an agent</button></header>
+      <header class="module-header"><h2 id="agentLinksTitle">Paired agents</h2></header>
+      <div class="module-actions"><label>Agent platform <select id="agentPairingProvider"></select></label><button type="button" class="primary-button" id="startAgentPairing">Pair Link</button></div>
       <p id="agentLinkFeedback" role="status" class="form-feedback"></p>
       <div id="agentLinks" class="connection-stack"></div>
     </section>
   </section>
   <section id="view-tailscale" class="view workspace-view">
     <section class="panel integration-module">
-      <header class="module-header"><h2>Tailscale</h2></header>
-      <p>Join both devices to the same tailnet, then open the private HexiGrid link.</p>
+      <header class="module-header"><h2>Tailscale</h2><button class="text-button" data-action="open-guide-topic" data-guide="tailscale" type="button">Setup help</button></header>
       <p id="tailnetLinkStatus" class="microcopy" role="status">Checking the private Tailscale route…</p>
-      <div class="module-actions"><button class="primary-button" id="tailnetLinkToggle" type="button">Open private Tailnet link</button><button class="secondary-button" id="tailnetLinkCopy" type="button" disabled>Copy private address</button><span id="tailnetLinkBadge" class="status-badge warn">OFF</span></div>
+      <div class="module-actions">
+        <a class="secondary-button" href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer" id="ilanderInstallTailscale" hidden>Get Tailscale</a>
+        <button class="primary-button" id="tailnetLinkToggle" type="button" hidden>Open private Tailnet link</button>
+        <button class="secondary-button" id="tailnetLinkCopy" type="button" hidden>Copy private address</button>
+        <span id="tailnetLinkBadge" class="status-badge warn" hidden></span>
+        <button class="secondary-button" type="button" id="ilanderRecheckTailscale">Check Tailscale</button>
+      </div>
       <p id="tailnetLinkFeedback" role="status" class="form-feedback"></p>
       <div class="module-actions" id="ilanderTailnetSetup" hidden>
-        <a class="secondary-button" href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer" id="ilanderInstallTailscale" hidden>Get Tailscale</a>
-        <button class="secondary-button" type="button" id="ilanderRecheckTailscale">Check Tailscale</button>
         <button class="primary-button" type="button" id="ilanderContinueSync" hidden>Continue to pairing</button>
       </div>
       <button type="button" class="text-button" data-view-target="integrations">Manage paired agents</button>
@@ -152,8 +156,8 @@ integrationPages.innerHTML = `
       <form id="mcpForm" class="stack-form compact-form">
         <div class="form-grid two-col"><label>Name<input id="mcpName" maxlength="100" placeholder="My tools" required></label><label>Connection type<select id="mcpTransport"><option value="stdio">Program on this computer</option><option value="http">Secure web server</option></select></label></div>
         <div id="mcpStdioFields"><label>Digest-pinned container image<input id="mcpImage" placeholder="registry.example/tools@sha256:…"></label><label>Command inside container (optional)<input id="mcpCommand" placeholder="server"></label><label>Options, one per line<textarea id="mcpArgs" rows="3" placeholder="--option&#10;value"></textarea></label><label>Workspace access<select id="mcpWorkspaceAccess"><option value="none">No files</option><option value="read">Read workspace</option><option value="write">Read and write workspace</option></select></label><p class="microcopy">Local tool servers run only in rootless Podman with no network and a read-only container. If Podman or the exact image is unavailable, HexiGrid refuses to start it.</p></div>
-        <div id="mcpHttpFields" class="hidden"><label>Server address<input id="mcpUrl" type="url" placeholder="https://tools.example.com/mcp"></label></div>
-        <div class="form-grid two-col"><label>Secret name (optional)<input id="mcpSecretName" placeholder="API_TOKEN"></label><label>Secret value<input id="mcpSecretValue" type="password" autocomplete="off" placeholder="Stored in OS vault"></label></div>
+        <div id="mcpHttpFields" class="hidden"><label>Server address<input id="mcpUrl" type="url" placeholder="https://tools.example.com/mcp"></label><label>Bearer token (optional)<input id="mcpBearerToken" type="password" autocomplete="off" placeholder="Stored in OS vault"></label></div>
+        <div id="mcpLocalCredentials" class="form-grid two-col"><label>Environment variable (optional)<input id="mcpSecretName" placeholder="API_TOKEN"></label><label>Secret value<input id="mcpSecretValue" type="password" autocomplete="off" placeholder="Stored in OS vault"></label></div>
         <button class="primary-button" type="submit">Add disabled server</button><p id="mcpFeedback" role="status"></p>
       </form>
       <div id="mcpServers" class="connection-stack"></div>
@@ -162,9 +166,21 @@ integrationPages.innerHTML = `
   </section>
   <section id="view-image-generator" class="view">
     <section class="panel integration-module media-module">
-      <header class="module-header"><h2>Generate an image</h2></header>
-      <p class="panel-copy">Images are saved on this computer. Cloud providers receive your description.</p>
-      <form id="imageForm" class="stack-form compact-form"><div class="form-grid two-col"><label>Provider<select id="imageProvider"></select></label><label>Image model<select id="imageModel"></select></label></div><label>Description<textarea id="imagePrompt" rows="5" maxlength="12000" placeholder="Describe the image clearly…" required></textarea></label><label>Size<select id="imageSize"><option>1024x1024</option><option>1536x1024</option><option>1024x1536</option><option>512x512</option></select></label><button class="primary-button" type="submit">Generate image</button><p id="imageFeedback" role="status"></p></form>
+      <header class="module-header"><h2>Generate media</h2></header>
+      <p class="panel-copy" id="imageStorageNote">Creations are saved on this computer. Cloud providers receive your description.</p>
+      <form id="imageForm" class="stack-form compact-form">
+        <div class="form-grid two-col">
+          <label>Output<select id="imageKind"><option value="image">Image</option><option value="video">Video</option><option value="music">Music</option></select></label>
+          <label>Account<select id="imageProvider" required></select></label>
+          <label>Model<select id="imageModel" required></select></label>
+          <label id="imageSizeField"><span id="imageSizeLabel">Size</span><select id="imageSize"></select></label>
+        </div>
+        <label>Description<textarea id="imagePrompt" rows="5" maxlength="12000" placeholder="Describe what you want to create…" required></textarea></label>
+        <small id="imageCost"></small>
+        <button class="primary-button" type="submit">Generate image</button>
+        <button class="secondary-button" type="button" id="imageStop" hidden>Stop generation</button>
+        <p id="imageFeedback" role="status"></p>
+      </form>
       <p id="imageProviderStatus" class="form-note" role="status" hidden></p>
       <div id="mediaGallery" class="media-gallery"></div>
     </section>
@@ -172,13 +188,65 @@ integrationPages.innerHTML = `
   <section id="view-setup-prompts" class="view"></section>`;
 const integrationSection = integrationPages.content.querySelector('#view-integrations');
 const sharingSection = integrationPages.content.querySelector('#view-device-sharing');
+const standaloneAndroidIntegrations = window.HexiGridAndroidProviderHttp && isStandaloneBrowser();
+const androidMedia = standaloneAndroidIntegrations && window.HexiGridStandalone?.supportsMediaCreation;
+if (standaloneAndroidIntegrations) {
+  const ilander = document.querySelector('#connectModal [data-action="open-ilander-sync"]');
+  ilander.querySelector('strong').textContent = 'Pair a native iLander';
+  ilander.querySelector('small').textContent = 'Use signed Link for messages and status on this phone. Keep your agent in iLands.';
+  const pages = integrationPages.content;
+  pages.querySelector('#refreshHexiSpaceLinks').classList.add('hidden');
+  pages.querySelector('#hexispaceLinks').innerHTML = '<p class="panel-copy" role="listitem">Open your PC workspace and sign in to review or revoke connected HexiSpace browsers.</p>';
+  for (const anchor of ['#hexispaceLinks', '#tailnetLinkStatus']) {
+    const computers = document.createElement('button');
+    computers.type = 'button';
+    computers.className = 'secondary-button';
+    computers.textContent = 'Open a PC workspace';
+    computers.addEventListener('click', () => {
+      showView('setup');
+      requestAnimationFrame(() => {
+        const title = document.getElementById('androidComputersTitle');
+        title?.focus({ preventScroll: true });
+        title?.scrollIntoView({ block: 'center' });
+      });
+    });
+    pages.querySelector(anchor).after(computers);
+  }
+  const mcp = pages.querySelector('#view-mcp-servers');
+  mcp.querySelector('h2').textContent = 'MCP servers';
+  mcp.querySelector('.panel-copy').textContent = 'Add servers and credentials in HexiGrid on your PC. Review each tool before you enable it.';
+  mcp.querySelector('#mcpForm').classList.add('hidden');
+  const page = integrationPages.content.querySelector('#view-image-generator');
+  if (androidMedia) {
+    page.querySelector('#imageKind option[value="music"]').remove();
+    page.querySelector('#imageStorageNote').textContent = 'Creations are saved on this device. xAI receives your description and may charge for generation.';
+  } else {
+    page.querySelector('#imageForm').classList.add('hidden');
+    page.querySelector('#imageStorageNote').textContent = 'To create and save images, sign in on your PC and open Tools & integrations → Image generator. Cloud providers receive your description.';
+    const guide = page.querySelector('#imageProviderStatus');
+    guide.innerHTML = '<button type="button" class="secondary-button" data-action="open-guide-topic" data-guide="images">How to generate images</button>';
+    guide.hidden = false;
+  }
+}
 const phoneAgentLinkPanel = document.createElement('section');
 phoneAgentLinkPanel.id = 'phoneAgentLinkHost';
 phoneAgentLinkPanel.className = 'hexispace-link-manager';
-phoneAgentLinkPanel.hidden = !window.HexiGridAndroidProviderHttp;
+phoneAgentLinkPanel.hidden = !standaloneAndroidIntegrations;
 phoneAgentLinkPanel.innerHTML = `<div class="hexispace-link-manager-head"><div><div class="eyebrow">THIS PHONE</div><h4>Keep agent connections on</h4><p class="panel-copy">This lets an agent with the HexiGrid Link client exchange messages with this phone while the app is in the background. It does not connect to another app’s private chat by itself.</p></div><span id="phoneAgentLinkBadge" class="status-badge warn">OFF</span></div><p class="microcopy">HexiGrid includes this phone's secure network connection and Companion Link. A one-time Tailnet sign-in may be needed to authorize the route.</p><a id="phoneAgentLinkLogin" class="secondary-button" target="_blank" rel="noopener" hidden>Authorize this phone</a><div class="module-actions"><button id="phoneAgentLinkStart" class="primary-button" type="button">Keep phone online</button><button id="phoneAgentLinkStop" class="secondary-button" type="button" disabled>Turn off</button></div><p id="phoneAgentLinkStatus" class="form-feedback" role="status" aria-live="polite">Agent connections are off.</p><label>Connect this agent profile<select id="phoneAgentLinkAgent"><option value="">Choose an agent profile</option></select></label><button id="phoneAgentLinkInvite" class="secondary-button" type="button" disabled>Create invitation</button><p class="microcopy">This phone currently grants conversation messages and connection status through Link. Other phone controls are not granted by pairing.</p>`;
-integrationSection.querySelector('.integration-module').append(phoneAgentLinkPanel);
-if (window.HexiGridAndroidProviderHttp) {
+integrationSection.querySelector('#agentLinks').before(phoneAgentLinkPanel);
+if (standaloneAndroidIntegrations) {
+  const help = sharingSection.querySelector('.integration-help-links');
+  const note = document.createElement('p');
+  note.className = 'panel-copy';
+  note.textContent = 'For screen, mouse and keyboard sharing, open Device sharing on your computer. To exchange messages directly on this phone, use Paired agents. No computer is needed for that.';
+  help.before(note);
+  const manage = document.createElement('button');
+  manage.type = 'button';
+  manage.className = 'text-button';
+  manage.dataset.viewTarget = 'integrations';
+  manage.textContent = 'Manage paired agents';
+  help.prepend(manage);
+  sharingSection.querySelector('#desktopBridgeBadge').hidden = true;
   sharingSection.querySelector('#desktopBridgeForm').hidden = true;
   sharingSection.querySelector('.bridge-call-settings').hidden = true;
   sharingSection.querySelector('#desktopBridgePreview').hidden = true;
@@ -195,18 +263,32 @@ if (!isHostBrowser()) {
 const memoryPanel = document.createElement('section');
 memoryPanel.id = 'agentMemoryPanel'; memoryPanel.className = 'agent-memory-panel hidden';
 memoryPanel.innerHTML = '<div class="memory-heading"><div><div class="eyebrow">OWNER-MANAGED MEMORY</div><h3>What this agent should remember</h3></div><span class="status-badge">ENCRYPTED LOCAL</span></div><p class="panel-copy">These private HexiGrid notes stay separate from the agent’s own memory in its provider app.</p><div class="memory-entry"><input id="memoryCategory" maxlength="60" placeholder="Category, e.g. Preferences"><select id="memoryImportance"><option value="3">Normal importance</option><option value="5">High importance</option><option value="1">Low importance</option></select><textarea id="memoryContent" rows="3" maxlength="4000" placeholder="A fact, preference, relationship, or ongoing context…"></textarea><input id="memoryValidWhile" maxlength="500" placeholder="Valid while (optional condition)"><input id="memoryVerifyBy" type="date" aria-label="Recheck external fact by date"><textarea id="memoryEvidenceExcerpt" rows="2" maxlength="2000" placeholder="Source evidence excerpt (optional; shown at recall depth 2)"></textarea><button class="secondary-button" id="addMemory" type="button">Add memory</button></div><div id="agentMemories" class="memory-list"></div><div class="memory-heading"><div><div class="eyebrow">DATED FACTS</div><h3>Inspect a fact and its conflicts</h3></div></div><div class="memory-entry"><input id="inspectMemoryFactId" maxlength="43" placeholder="Exact memory ID"><button class="secondary-button" id="inspectMemoryFact" type="button">Inspect fact</button></div><div class="memory-heading"><div><div class="eyebrow">AGENT PROPOSALS</div><h3>Review before this becomes memory</h3></div></div><div id="memoryProposals" class="memory-list"></div>';
-memoryPanel.insertAdjacentHTML('beforeend', '<div class="memory-heading"><div><div class="eyebrow">ENTITY LINKS</div><h3>Names and aliases for dated memory</h3></div><button class="secondary-button" id="addMemoryEntity" type="button">Add entity</button></div><p class="panel-copy">Only owner-confirmed names can expand a memory search. Suggested names stay pending until reviewed.</p><div id="agentMemoryEntities" class="memory-list"></div><button class="ghost-button hidden" id="moreMemoryEntities" type="button">Show more entities</button>');
+memoryPanel.insertAdjacentHTML('beforeend', '<div class="memory-heading"><div><div class="eyebrow">ENTITY LINKS</div><h3>Names and aliases for dated memory</h3></div><button class="secondary-button" id="addMemoryEntity" type="button">Add entity</button></div><p class="panel-copy">Confirm a person or agent’s name and nicknames to help recall saved facts in chat. Suggested names stay pending until reviewed.</p><div id="agentMemoryEntities" class="memory-list"></div><button class="ghost-button hidden" id="moreMemoryEntities" type="button">Show more entities</button>');
 memoryPanel.insertAdjacentHTML('beforeend', '<div class="memory-heading"><div><div class="eyebrow">RETRIEVAL HEALTH</div><h3>What this agent actually retrieved</h3></div><button class="secondary-button" id="loadMemoryMetrics" type="button">Check usage</button></div><p class="panel-copy">Local counts cover instrumented dated-memory reads. Usefulness is based on explicit agent feedback, not a guess. Candidates are for your review; nothing is deleted automatically.</p><label>Never retrieved after <input id="memoryMetricsDays" type="number" min="1" max="3650" value="30" class="memory-metrics-days"> days</label><div id="memoryMetricsSummary" class="memory-list" role="status" aria-live="polite"></div><div id="memoryMetricsReview" class="memory-list"></div><button class="ghost-button hidden" id="moreMemoryMetrics" type="button">Show more candidates</button>');
 document.querySelector('#agentMemoryDisclosureBody').append(memoryPanel);
 
 const modalRequest = window.HexiGridModal.create();
 window.hexigridModal = modalRequest;
 
+let phoneLinkConnected = false;
+let phoneInvitationPending = false;
+async function updatePhoneInvitationButton() {
+  if (phoneAgentLinkPanel.hidden) return;
+  const platform = (await pairingOptions).find(item => item.view === pairingProviderControl.value);
+  document.querySelector('#phoneAgentLinkInvite').disabled = phoneInvitationPending || !phoneLinkConnected ||
+    !platform?.privatePairing || !document.querySelector('#phoneAgentLinkAgent').value;
+}
+document.querySelector('#phoneAgentLinkAgent').addEventListener('change', updatePhoneInvitationButton);
+
 function renderPhoneAgentProfiles() {
+  if (phoneAgentLinkPanel.hidden) return;
   const select = document.querySelector('#phoneAgentLinkAgent'); if (!select) return;
   const selected = select.value;
-  select.innerHTML = `<option value="">Choose an agent profile</option>${(state.data?.agents || []).map(agent => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agent.name)}</option>`).join('')}`;
-  if ((state.data?.agents || []).some(agent => agent.id === selected)) select.value = selected;
+  const agents = state.data?.agents || [];
+  const hint = agents.length ? 'Choose an agent profile' : 'Create a profile in Agents → Agent profiles first';
+  select.innerHTML = `<option value="">${hint}</option>${agents.map(agent => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agent.name)}</option>`).join('')}`;
+  if (agents.some(agent => agent.id === selected)) select.value = selected;
+  void updatePhoneInvitationButton();
 }
 
 async function phoneAgentLinkApi() {
@@ -226,8 +308,9 @@ async function refreshPhoneAgentLinkStatus() {
     document.querySelector('#phoneAgentLinkStart').disabled = status.enabled && status.status !== 'error';
     document.querySelector('#phoneAgentLinkStart').textContent = status.enabled && status.status !== 'error' ? 'Phone connection on' : 'Keep phone online';
     document.querySelector('#phoneAgentLinkStop').disabled = !status.enabled;
-    document.querySelector('#phoneAgentLinkInvite').disabled = !status.connected || !state.data?.agents?.length;
+    phoneLinkConnected = Boolean(status.connected);
   } catch (error) {
+    phoneLinkConnected = false;
     const line = document.querySelector('#phoneAgentLinkStatus'); if (line) line.textContent = error.message;
   }
   renderPhoneAgentProfiles();
@@ -247,18 +330,38 @@ document.querySelector('#phoneAgentLinkStop')?.addEventListener('click', async (
   finally { await refreshPhoneAgentLinkStatus(); }
 });
 document.querySelector('#phoneAgentLinkInvite')?.addEventListener('click', async () => {
+  if (phoneInvitationPending) return;
+  const platform = (await pairingOptions).find(item => item.view === pairingProviderControl.value);
+  if (!platform?.privatePairing) {
+    document.querySelector('#phoneAgentLinkStatus').textContent = 'Choose a Link-compatible agent platform first.';
+    pairingProviderControl.focus();
+    return;
+  }
   const profile = document.querySelector('#phoneAgentLinkAgent'); const agentId = profile.value;
   if (!agentId) { document.querySelector('#phoneAgentLinkStatus').textContent = 'Choose the agent profile for this connection first.'; return; }
-  const accepted = await modalRequest({ title: 'Create an agent invitation?', message: `This single-use invitation connects ${profile.selectedOptions[0]?.textContent || 'this agent'} to this phone for messages and status.`, accept: 'Create invitation', danger: false });
-  if (!accepted) return;
+  const provider = platform.privatePairing;
+  const via = ` through ${platform.label}`;
+  const accepted = await modalRequest({ title: 'Create an agent invitation?', message: `This single-use invitation connects ${profile.selectedOptions[0]?.textContent || 'this agent'}${via} to this phone for messages and status.`, accept: 'Create invitation', danger: false });
+  if (!accepted || phoneInvitationPending || pairingProviderControl.value !== platform.view || profile.value !== agentId) return;
+  phoneInvitationPending = true;
   const button = document.querySelector('#phoneAgentLinkInvite'); button.disabled = true;
   try {
-    const result = await api('/api/agent-links/invites', { method: 'POST', body: JSON.stringify({ agentId, capabilities: ['messages', 'status'], approved: true }) });
-    document.querySelector('#phoneAgentLinkStatus').textContent = 'Invitation ready. Give it to the same agent in an environment that can run the HexiGrid Link client.';
-    await modalRequest({ title: 'Give this to your agent', message: 'The other app must support running the HexiGrid Link client. This invitation does not attach to that app’s private chat automatically.', accept: 'Done', fields: [{ label: 'Connection instructions', value: result.agentPrompt || result.invitationUrl, multiline: true, readonly: true, rows: 8 }] });
+    const result = await api('/api/agent-links/invites', { method: 'POST', body: JSON.stringify({ agentId, provider, capabilities: ['messages', 'status'], approved: true }) });
+    if (!result.agentPrompt?.trim()) throw new Error('Connection instructions were not returned. Try again before sharing the invitation.');
+    if (!/^https:\/\/[^/?#\s]+\/agent-link\/connect\?relay=1&transport=companion&device=device-[a-f0-9-]{36}&invite=link-invite-[a-f0-9-]{36}#secret=[\w-]{43}$/i.test(result.invitationUrl) ||
+        !result.agentPrompt.startsWith(result.invitationUrl + '\n')) {
+      throw new Error('The phone invitation is incomplete. Nothing was copied. Create another invitation.');
+    }
+    if (pairingProviderControl.value === platform.view) {
+      pairingProviderControl.value = '';
+      pairingProviderControl.dispatchEvent(new Event('change'));
+    }
+    const copied = await copyPlainText(result.agentPrompt).catch(() => false);
+    document.querySelector('#phoneAgentLinkStatus').textContent = 'Invitation ready. Paste the full instructions in your agent’s private chat.';
+    await modalRequest({ title: 'Give this to your agent', message: copied ? 'Paste the copied instructions in your agent’s private chat.' : 'Copy all the instructions below into your agent’s private chat.', accept: 'Done', fields: [{ label: 'Connection instructions', value: result.agentPrompt, multiline: true, readonly: true, rows: 8 }] });
     window.dispatchEvent(new CustomEvent('hexigrid:agent-link-updated'));
   } catch (error) { document.querySelector('#phoneAgentLinkStatus').textContent = error.message; }
-  finally { await refreshPhoneAgentLinkStatus(); }
+  finally { phoneInvitationPending = false; await refreshPhoneAgentLinkStatus(); }
 });
 window.addEventListener('hexigrid:agent-link-status', () => { void refreshPhoneAgentLinkStatus(); });
 window.addEventListener('hexigrid:agent-link-error', event => { const line = document.querySelector('#phoneAgentLinkStatus'); if (line) line.textContent = event.detail?.message || 'Phone Link message could not be processed.'; });
@@ -284,6 +387,7 @@ async function copyPlainText(value, container = document.body) {
 
 let sessionRecords = [];
 async function loadSessions() {
+  if (isStandaloneBrowser()) return;
   try { sessionRecords = (await api('/api/auth/sessions')).sessions || []; renderSessionSecurity(); } catch { sessionRecords = []; }
 }
 
@@ -495,6 +599,7 @@ function renderRunnerProfiles() {
 function renderMcpServers() {
   const root = document.querySelector('#mcpServers');
   const servers = state.data?.mcpServers || [];
+  if (standaloneAndroidIntegrations && !servers.length) { root.replaceChildren(); return; }
   root.innerHTML = servers.map((server) => {
     const tasks = (state.data?.mcpTasks || []).filter((task) => task.serverId === server.id)
       .sort((left, right) => Date.parse(right.updatedAt || '') - Date.parse(left.updatedAt || '')).slice(0, 20);
@@ -502,32 +607,117 @@ function renderMcpServers() {
   }).join('') || '<div class="empty-state"><strong>No MCP tool servers</strong><p>Add one above; HexiGrid will discover its real tools before it can be enabled.</p></div>';
 }
 
-function renderMediaLab() {
-  const imageProviders = (state.data?.providers || []).filter((provider) => provider.capabilities?.includes('image'));
-  const providers = imageProviders.filter((provider) => provider.enabled !== false);
-  const providerSelect = document.querySelector('#imageProvider');
-  const current = providerSelect.value;
-  providerSelect.innerHTML = providers.map((provider) => `<option value="${provider.id}">${escapeHtml(provider.name)}</option>`).join('') || '<option value="">Add an image provider first</option>';
-  if (providers.some((provider) => provider.id === current)) providerSelect.value = current;
-  const chosen = providers.find((provider) => provider.id === providerSelect.value) || providers[0];
-  document.querySelector('#imageModel').innerHTML = (chosen?.modelIds || []).map((model) => `<option value="${escapeHtml(model)}">${escapeHtml(model)}</option>`).join('');
-  const generate = document.querySelector('#imageForm button[type="submit"]');
-  generate.disabled = !chosen?.modelIds?.length;
-  generate.textContent = chosen?.modelIds?.length ? 'Generate image' : 'No image model available';
-  const providerStatus = document.querySelector('#imageProviderStatus');
-  if (!providers.length) {
-    providerStatus.innerHTML = `${imageProviders.length ? 'No active image provider is available.' : 'Connect an image-capable provider.'} <button type="button" class="text-button" data-view="providers">Open AI connections</button>.`;
-    providerStatus.hidden = false;
-  } else if (!chosen?.modelIds?.length) {
-    providerStatus.innerHTML = `No image model is available for ${escapeHtml(chosen?.name || 'this provider')}. <button type="button" class="text-button" data-view="providers">Open AI connections</button> to refresh its model list.`;
-    providerStatus.hidden = false;
-  } else {
-    providerStatus.textContent = '';
-    providerStatus.hidden = true;
+let imageAccount, imageAccountCheck, imageRequest, imageAccountError;
+const imageField = id => document.getElementById(id);
+
+function mediaOptionsForForm(includeBlocked = false) {
+  return window.HexiGridCreations.creationOptions(imageField('imageKind').value, imageAccount)
+    .filter(item => (!standaloneAndroidIntegrations || (androidMedia && item.route === 'xai')) &&
+      (includeBlocked || item.cost === 'plan' || window.HexiGridModelCostPolicy.providerAllowed(state.data.settings.modelPolicy,item.provider)));
+}
+
+function renderImageForm() {
+  if ((standaloneAndroidIntegrations && !androidMedia) || imageRequest) return;
+  const kind = imageField('imageKind').value;
+  const form = imageField('imageForm');
+  const provider = imageField('imageProvider'), model = imageField('imageModel'), size = imageField('imageSize');
+  const current = provider.value, selected = model.value;
+  const options = mediaOptionsForForm();
+  const providers = new Map(options.map(item => [item.provider.id, item]));
+  provider.replaceChildren(...Array.from(providers, ([id,item]) => new Option(item.cost === 'plan'
+    ? 'Codex CLI · ' + imageAccount.label : providerConnectionLabel(item.provider), id)));
+  if (providers.has(current)) provider.value = current;
+  else if (providers.size !== 1 || current || provider.dataset.pick === 'yes' || imageAccountCheck) {
+    provider.prepend(new Option(options.length ? 'Choose an account' : 'No compatible account', ''));
+    provider.value = '';
   }
+  provider.dataset.pick = !provider.value && options.length ? 'yes' : '';
+  const models = options.filter(item => item.provider.id === provider.value);
+  model.replaceChildren(...models.map(item => new Option(item.id,item.id)));
+  if (models.some(item => item.id === selected)) model.value = selected;
+  const choice = models.find(item => item.id === model.value);
+  const generate = form.querySelector('button[type="submit"]');
+  generate.disabled = !choice;
+  generate.textContent = 'Generate ' + kind;
+  imageField('imageSizeField').hidden = kind !== 'image';
+  if (kind === 'image') {
+    const previous = size.value;
+    const sizes = choice ? window.HexiGridCreationRoutes.imageSizes(choice.provider, choice.id) : [];
+    const aspect = choice?.route === 'google' || choice?.route === 'xai';
+    const preferred = choice?.cost === 'plan';
+    if (choice?.route !== 'images') sizes.unshift('');
+    imageField('imageSizeLabel').textContent = aspect ? 'Aspect ratio' : preferred ? 'Preferred size' : 'Size';
+    size.replaceChildren(...sizes.map(value => new Option(value || 'Automatic',value)));
+    if (sizes.includes(previous)) size.value = previous;
+    else if (previous && choice) {
+      const [w,h] = previous.split(/x|:/).map(Number);
+      const equivalent = sizes.find(value => {
+        const [width,height] = value.split(/x|:/).map(Number);
+        return width * h === height * w;
+      });
+      if (equivalent && (aspect || previous.includes(':'))) size.value = equivalent;
+      else imageField('imageFeedback').textContent = 'That size is unavailable. Check the new size before generating.';
+    }
+    size.disabled = !choice || sizes.length < 2;
+  }
+  imageField('imageCost').textContent = !choice ? '' : choice.cost === 'plan'
+    ? 'Uses your Codex plan. The final image size can vary.'
+    : choice.cost === 'api' ? 'This account may charge for ' + kind + ' generation.' : 'Uses your local service.';
+  const status = imageField('imageProviderStatus');
+  status.hidden = !!options.length;
+  if (!options.length) {
+    if (imageAccountCheck && kind === 'image') {
+      status.textContent = 'Checking the signed-in Codex account…';
+      return;
+    }
+    const help = window.HexiGridCreations.setupHelp(kind, {
+      blocked: mediaOptionsForForm(true).length > 0, androidMedia,
+      grok: state.data.providers?.some(p => p.baseUrl === 'https://api.x.ai/v1'),
+      accountError: imageAccountError
+    });
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'text-button';
+    link.dataset.view = help.view;
+    link.textContent = help.label;
+    status.replaceChildren(help.text + ' ', link);
+  }
+}
+
+async function checkImageAccount() {
+  if (standaloneAndroidIntegrations || isStandaloneBrowser() || imageRequest || imageAccountCheck ||
+      !window.HexiGridCreations.nativeImageModels().length) return;
+  const check = imageAccountCheck = api('/api/media/codex-account');
+  renderImageForm();
+  let errorMessage;
+  const account = await check.catch(error => { errorMessage = error.message; return null; });
+  if (imageAccountCheck !== check) return;
+  imageAccountCheck = null;
+  imageAccountError = errorMessage;
+  imageAccount = account;
+  renderImageForm();
+}
+
+function resetImageForm() {
+  imageAccount = imageAccountCheck = imageAccountError = imageRequest = null;
+  const form = imageField('imageForm');
+  form.reset();
+  delete imageField('imageProvider').dataset.pick;
+  for (const field of form.elements) field.disabled = false;
+  for (const id of ['imageProvider','imageModel','imageSize','imageFeedback','imageCost']) imageField(id).replaceChildren();
+  imageField('imageStop').hidden = true;
+}
+window.addEventListener('hexigrid:workspace-unlocked', resetImageForm);
+window.addEventListener('hexigrid:temporary-workspace-closed', resetImageForm);
+
+function renderMediaLab() {
+  window.HexiGridCreations?.render();
+  if (!standaloneAndroidIntegrations || androidMedia) renderImageForm();
   const gallery = document.querySelector('#mediaGallery');
-  const images = (state.data?.media || []).filter(item => item.type === 'image').slice(0, 12);
-  gallery.innerHTML = images.map(item => `<figure><img src="${escapeHtml(window.HexiGridStandalone?.resolveMediaUrl ? window.HexiGridStandalone.resolveMediaUrl(item.url) : item.url)}" alt="${escapeHtml(item.prompt || 'Generated image')}" loading="lazy"><figcaption><strong>${escapeHtml(item.model || 'Generated image')}</strong><span>${escapeHtml(new Date(item.createdAt).toLocaleString())}</span></figcaption></figure>`).join('') || '<div class="empty-state">Generated images will appear here.</div>';
+  const recent = (state.data?.media || []).filter(item => ['image','video','music'].includes(item.type) &&
+    /^media-[a-z0-9-]+$/.test(item.id) && typeof item.prompt === 'string').slice(0,12);
+  gallery.innerHTML = recent.map(item => window.HexiGridCreations.card(item)).join('') ||
+    '<div class="empty-state">Your recent creations will appear here.</div>';
   gallery.querySelectorAll('img').forEach(image => image.addEventListener('error', () => {
     const fallback = document.createElement('div');
     fallback.className = 'empty-state';
@@ -564,28 +754,129 @@ let desktopBridgeActionBusy = false;
 let desktopAdminStatus = null;
 let desktopVoiceCall = { status: 'idle', ownerMuted: false };
 let desktopVoiceTimer = 0;
+const tailnetAutoPreference = 'hexigrid.private-tailnet-closed';
+let tailnetAutoAttempted = false;
+let tailnetBusy = false;
+let tailnetChecking = false;
+
+// Host availability is device-local. Sharing an address and enabling an
+// agent's autonomy remain separate, explicit owner decisions.
+let hostView, hostPending = false, hostReadAt = 0;
+function renderDesktopHost() {
+  const bridge = window.hexigridHost;
+  const panel = document.querySelector('#desktopHostPanel');
+  if (!bridge || !panel || !isHostBrowser() || isStandaloneBrowser()) return;
+  const control = document.querySelector('#desktopHostEnabled');
+  const status = document.querySelector('#desktopHostStatus');
+  panel.hidden = false;
+  control.checked = hostView?.enabled === true;
+  control.disabled = hostPending || typeof hostView?.enabled !== 'boolean';
+  const net = state.network?.tailnet;
+  const reachable = net?.running && net.online && !net.unverified && !net.conflict && !net.statusUnavailable;
+  status.textContent = hostPending ? 'Checking this computer…' : hostView?.error || (control.checked
+    ? 'HexiGrid starts at sign-in and asks this computer to stay awake while it runs. ' +
+      (reachable ? 'Private link ready. Open this computer from your other device to use its live workspace.'
+        : 'Local only. Open the private Tailscale link for access from your other devices.')
+    : 'Starts HexiGrid at sign-in and prevents idle sleep while running. Existing schedules and agent permissions stay the same. Keep this computer powered on.');
+  async function refresh(next) {
+    if (hostPending) return;
+    hostPending = true;
+    renderDesktopHost();
+    try {
+      hostView = await (next === undefined ? bridge.status() : bridge.setEnabled(next));
+      if (next !== undefined && hostView?.enabled === next) window.dispatchEvent(new Event('hexigrid:host-changed'));
+    } catch { hostView = { error: 'Could not check hosting. Reopen Connections to try again.' }; }
+    finally { hostReadAt = Date.now(); hostPending = false; renderDesktopHost(); }
+  }
+  control.onchange = () => { void refresh(control.checked); };
+  if (!hostPending && Date.now() - hostReadAt > 30000) void refresh();
+}
+
 function renderTailnetLink() {
-  const tailnet = state.network?.tailnet || {};
+  if (window.hexigridHost) renderDesktopHost();
+  // Network discovery can finish after the first workspace render.
+  if (!window.HexiGridGoogle?.native) window.renderWorkspaceComputer?.();
+  const tailnet = state.network?.tailnet;
   const badge = document.querySelector('#tailnetLinkBadge');
   const status = document.querySelector('#tailnetLinkStatus');
   const toggle = document.querySelector('#tailnetLinkToggle');
   const copy = document.querySelector('#tailnetLinkCopy');
-  if (badge) { badge.textContent = tailnet.running ? 'PRIVATE HTTPS' : tailnet.available && !tailnet.statusUnavailable ? 'OFF' : 'UNAVAILABLE'; badge.classList.toggle('warn', !tailnet.running); }
-  if (status) status.textContent = tailnet.running ? `${tailnet.url} is available only inside this Tailscale tailnet.` : (tailnet.error || 'Open a private Tailscale route before inviting a remote agent.');
-  if (toggle) { toggle.textContent = tailnet.running ? 'Close private Tailnet link' : 'Open private Tailnet link'; toggle.disabled = !tailnet.online || !tailnet.url || tailnet.conflict || tailnet.statusUnavailable; }
-  if (copy) copy.disabled = !tailnet.running || !tailnet.url;
-  const setup = document.querySelector('#ilanderTailnetSetup');
-  if (setup && !setup.hidden) {
-    document.querySelector('#ilanderInstallTailscale').hidden = Boolean(tailnet.available);
-    document.querySelector('#ilanderContinueSync').hidden = !tailnet.running;
-    if (status && !tailnet.running && !tailnet.conflict && !tailnet.statusUnavailable) {
-      if (!tailnet.available) status.textContent = 'Install Tailscale, sign in, then choose Check Tailscale.';
-      else if (!tailnet.online) status.textContent = 'Sign in to Tailscale on this computer, then choose Check Tailscale.';
-      else if (tailnet.url) status.textContent = 'Choose Open private Tailnet link, then continue to pairing.';
-    }
+  const canManage = isHostBrowser() && !isStandaloneBrowser();
+  const canOpen = Boolean(tailnet?.online && tailnet.url && !tailnet.conflict && !tailnet.statusUnavailable);
+  badge.hidden = !tailnet;
+  badge.textContent = tailnet?.running ? 'Private HTTPS' : tailnet?.agentCheckRequired ? 'Agent check pending' : tailnet?.repair ? 'Repair needed' : tailnet?.statusUnavailable || tailnet?.unverified ? 'Check required' : 'Off';
+  badge.classList.toggle('warn', !tailnet?.running);
+  status.textContent = tailnetBusy ? 'Updating the private link…'
+    : tailnetChecking ? 'Checking Tailscale…'
+    : !tailnet && window.HexiGridAndroidProviderHttp && isStandaloneBrowser() ? 'To pair an agent directly with this phone, choose Manage paired agents. No PC needed. To open a PC workspace instead, connect both devices to the same Tailscale network and use the PC’s private HTTPS address.'
+    : tailnet?.running ? `${tailnet.url} · Available on your Tailscale network`
+    : tailnet?.available === false ? 'Tailscale isn’t installed on this computer. Install it, sign in, then choose Check Tailscale.'
+    : tailnet?.error || (tailnet ? 'The private link is off.' : 'Choose Check Tailscale to read its status.');
+  toggle.hidden = !canManage || (!canOpen && !tailnet?.repair);
+  toggle.disabled = tailnetBusy || tailnetChecking;
+  toggle.textContent = tailnet?.running || tailnet?.unverified ? 'Close private link' : tailnet?.repair ? 'Repair private link' : 'Open private link';
+  copy.hidden = !(tailnet?.running || tailnet?.agentCheckRequired) || !tailnet.url;
+  document.querySelector('#ilanderInstallTailscale').hidden = !canManage || tailnet?.available !== false;
+  document.querySelector('#ilanderContinueSync').hidden = !(tailnet?.running || tailnet?.agentCheckRequired);
+  const recheck = document.querySelector('#ilanderRecheckTailscale');
+  recheck.hidden = !canManage;
+  recheck.disabled = tailnetBusy || tailnetChecking;
+  if (canManage && ((state.activeView === 'tailscale' && canOpen) || tailnet?.repair?.owned) && !tailnet.running && !tailnet.unverified
+    && !tailnetAutoAttempted && !tailnetBusy && !tailnetChecking && localStorage.getItem(tailnetAutoPreference) !== 'true') {
+    tailnetAutoAttempted = true;
+    void changeTailnetLink(false);
   }
 }
 window.renderTailnetLink = renderTailnetLink;
+
+async function checkTailnetLink({ retry = false } = {}) {
+  if (!isHostBrowser() || isStandaloneBrowser() || tailnetBusy || tailnetChecking) return;
+  if (retry) tailnetAutoAttempted = false;
+  const feedback = document.querySelector('#tailnetLinkFeedback');
+  feedback.textContent = '';
+  tailnetChecking = true;
+  renderTailnetLink();
+  try {
+    const network = await api('/api/network');
+    state.network = network;
+  } catch (error) {
+    feedback.textContent = error.message;
+    state.network = { ...state.network, tailnet: null };
+  } finally {
+    tailnetChecking = false;
+    renderTailnetLink();
+  }
+}
+
+async function changeTailnetLink(close) {
+  if (tailnetBusy || tailnetChecking) return;
+  tailnetAutoAttempted = true;
+  tailnetBusy = true;
+  const feedback = document.querySelector('#tailnetLinkFeedback');
+  feedback.textContent = '';
+  renderTailnetLink();
+  try {
+    const current = state.network?.tailnet;
+    const repair = !close && current?.repair;
+    const body = repair ? { repairTarget: repair.oldTarget, repairUrl: current.url } : {};
+    if (repair && !repair.owned) {
+      if (!await modalRequest({ title: 'Repair private link?', message: 'Only continue if this Tailscale address belongs to HexiGrid. Replace the inactive route from ' + repair.oldTarget + ' with this app at ' + current.target + '? Your paired agents keep the same address.', accept: 'Repair private link' })) return;
+      body.approved = true;
+    }
+    const result = await approvedRequest('/api/network/tailnet', { method: close ? 'DELETE' : 'POST', body: JSON.stringify(body) },
+      close ? 'Close HexiGrid’s private Tailscale link?' : repair ? 'Restore this computer’s private HexiGrid route?' : 'Make HexiGrid reachable on your private Tailscale network?');
+    state.network = { ...state.network, tailnet: result.tailnet };
+    window.dispatchEvent(new Event('hexigrid:private-link-changed'));
+    if (close) localStorage.setItem(tailnetAutoPreference, 'true');
+    else localStorage.removeItem(tailnetAutoPreference);
+  } catch (error) {
+    if (error.body?.tailnet) state.network = { ...state.network, tailnet: error.body.tailnet };
+    feedback.textContent = error.message === state.network?.tailnet?.error ? '' : error.message;
+  } finally {
+    tailnetBusy = false;
+    renderTailnetLink();
+  }
+}
 
 
 function renderDesktopSpeakerState(media = {}) {
@@ -670,6 +961,7 @@ async function refreshDesktopBridgeFrame() {
   finally { desktopBridgeFrameBusy = false; }
 }
 function renderDesktopBridge() {
+  if (standaloneAndroidIntegrations) return;
   const bridgeRoot = state.data?.settings?.desktopBridge || {};
   let bridge = bridgeRoot;
   const select = document.querySelector('#desktopBridgeLink'); if (!select) return;
@@ -744,6 +1036,7 @@ function renderDesktopBridge() {
   if (bridgeLive) { desktopVoiceTimer = setInterval(refreshDesktopVoiceCall, 2000); void refreshDesktopVoiceCall(); }
 }
 async function renderHexiSpaceLinks(force = false) {
+  if (standaloneAndroidIntegrations) return;
   const root = document.querySelector('#hexispaceLinks'); if (!root) return;
   if (!force && hexispaceLinkCache && Date.now() - hexispaceLinkCacheAt < 30000) { paintHexiSpaceLinks(hexispaceLinkCache); return; }
   if (hexispaceLinkLoad) return hexispaceLinkLoad;
@@ -763,10 +1056,12 @@ async function renderHexiSpaceLinks(force = false) {
 
 function renderIntegrations() { renderRunnerProfiles(); renderMcpServers(); renderMediaLab(); renderTailnetLink(); renderDesktopBridge(); window.HexiGridAvatarStage?.render(); void loadSessions(); }
 window.addEventListener('hexigrid:view-change', ({ detail }) => {
+  if (detail.view === 'image-generator') void checkImageAccount();
+  if (detail.view === 'tailscale' && detail.previousView !== 'tailscale') void checkTailnetLink();
   if (detail.view === 'ilands-runner') refreshDeviceRunner();
   if (detail.view === 'connected-browsers') void renderHexiSpaceLinks();
   if (detail.previousView === 'device-sharing' && detail.view !== 'device-sharing') renderDesktopBridge();
-  if (detail.view === 'device-sharing') {
+  if (detail.view === 'device-sharing' && !standaloneAndroidIntegrations) {
     desktopAdminStatus = null;
     renderDesktopBridge();
     void api('/api/windows-admin/status').then(
@@ -774,6 +1069,9 @@ window.addEventListener('hexigrid:view-change', ({ detail }) => {
       error => { desktopAdminStatus = { error: error.message }; }
     ).finally(renderDesktopBridge);
   }
+});
+window.addEventListener('focus', () => {
+  if (state.activeView === 'tailscale' && !state.network?.tailnet?.online) void checkTailnetLink();
 });
 window.addEventListener('hexigrid:refresh-ilands-runner', refreshDeviceRunner);
 document.addEventListener('visibilitychange', () => { if (state.data) renderDesktopBridge(); });
@@ -812,6 +1110,7 @@ function renderProfileLinkPermissions(agentId) {
   }
   const grants = profile?.grantedCapabilities || link?.grantedCapabilities || link?.capabilities || [];
   const selfManagementEnabled = profile?.selfManagementEnabled ?? link?.selfManagementEnabled ?? false;
+  const missing = captureProfilePermissions(root, grants, selfManagementEnabled, links);
   const checkbox = field => `<label class="checkbox-control"><input type="checkbox" data-profile-grant="${escapeHtml(field[2])}" data-profile-grant-key="${escapeHtml(field[1])}" ${grants.includes(field[2]) ? 'checked' : ''}><span>${escapeHtml(field[3])}</span></label>`;
   const sections = profilePermissionGroups.map(group => {
     const fields = desktopLinkPermissionFields.filter(([, key]) => group.keys.includes(key));
@@ -820,7 +1119,7 @@ function renderProfileLinkPermissions(agentId) {
   const adminField = desktopLinkPermissionFields.find(([, , capability]) => capability === 'windows-admin-tasks');
   const adminAvailable = Boolean(desktopAdminStatus?.tasks?.length);
   const adminCheckbox = checkbox(adminField).replace('<input type="checkbox"', `<input type="checkbox" ${adminAvailable ? '' : 'disabled'}`);
-  root.innerHTML = `<p class="help">${agentId ? 'Save these changes here or with the profile.' : 'Permissions are saved when you create the profile.'}</p>
+  root.innerHTML = `<p class="help">${agentId ? 'Choose Save permissions to apply the checked permissions to paired Links. Paused access stays paused. Saving the profile also saves permission edits.' : 'Permissions are saved when you create the profile.'}<span data-profile-missing-grants>${escapeHtml(missing)}</span></p>
     <label class="checkbox-control profile-permission-all"><input type="checkbox" data-profile-grant-all><span>All standard capabilities</span></label>
     <p class="help">Includes project, team, device and host actions. Work mode and approvals still apply. Windows Admin is separate.</p>
     ${sections}
@@ -828,8 +1127,17 @@ function renderProfileLinkPermissions(agentId) {
     <label class="checkbox-control"><input type="checkbox" data-profile-self-manage ${selfManagementEnabled ? 'checked' : ''}><span>Let this agent manage its approved access</span></label>
     <button type="button" class="secondary-button" data-save-profile-permissions ${agentId ? '' : 'disabled'}>Save permissions</button><p role="status" data-profile-permission-status></p>`;
   root.dataset.agentId = agentId || '';
-  root.dataset.linkIds = JSON.stringify(links.map(item => item.id));
   syncProfilePermissionGroups(root);
+}
+
+function captureProfilePermissions(root, grants, selfManagementEnabled, links) {
+  const linkGrants = Object.fromEntries(links.map(link => [link.id, link.grantedCapabilities || link.capabilities || []]));
+  root.dataset.expectedPermissions = JSON.stringify({ grants, selfManagementEnabled, linkGrants });
+  const missing = grants.filter(grant => links.some(link =>
+    (link.purpose !== 'profile-return' || grant === 'own-profile-sync') && !linkGrants[link.id].includes(grant)));
+  if (!missing.length) return '';
+  const labels = missing.map(grant => desktopLinkPermissionFields.find(field => field[2] === grant)?.[3] || grant);
+  return ` Missing from one or more paired Links — ${labels.join(', ')}.`;
 }
 
 let phonePermissionsRequest = 0;
@@ -967,18 +1275,21 @@ async function saveProfilePermissionSelections(profile, { onlyIfChanged = false 
   const selections = inputs.map(input => ({ input, checked: input.checked }));
   if (onlyIfChanged && !selections.some(({ input, checked }) => checked !== input.defaultChecked)) return true;
   const status = root.querySelector('[data-profile-permission-status]');
-  const selectedLinks = JSON.parse(root.dataset.linkIds || '[]');
-  const links = (state.data.agentLinks || []).filter(item => selectedLinks.includes(item.id) && item.agentId === profile.id && item.authorizationStatus === 'connected');
-  const previous = profile.grantedCapabilities || links[0]?.grantedCapabilities || links[0]?.capabilities || [];
-  const managed = new Set(desktopLinkPermissionFields.map(([, , capability]) => capability));
-  const capabilities = previous.filter(capability => !managed.has(capability) && capability !== 'desktop-type');
+  const expectedPermissions = JSON.parse(root.dataset.expectedPermissions);
+  const previous = expectedPermissions.grants;
+  const selected = new Set(previous);
   for (const { input, checked } of selections) {
-    if (input.dataset.profileGrant && checked) capabilities.push(input.dataset.profileGrant);
+    const grant = input.dataset.profileGrant;
+    if (!grant || checked === input.defaultChecked) continue;
+    if (checked) selected.add(grant);
+    else selected.delete(grant);
+    if (grant === 'desktop-control') {
+      if (checked) selected.add('desktop-type');
+      else selected.delete('desktop-type');
+    }
   }
-  if (capabilities.includes('desktop-control')) {
-    if (!capabilities.includes('desktop-view')) throw new Error('Mouse and keyboard access also needs screen view.');
-    capabilities.push('desktop-type');
-  }
+  if (selected.has('desktop-control') && !selected.has('desktop-view')) throw new Error('Mouse and keyboard access also needs screen view.');
+  const capabilities = [...selected];
   const addingAdmin = capabilities.includes('windows-admin-tasks') && !previous.includes('windows-admin-tasks');
   if (addingAdmin && !desktopAdminStatus?.tasks?.length) {
     throw new Error('Admin needs at least one host-approved task.');
@@ -990,7 +1301,7 @@ async function saveProfilePermissionSelections(profile, { onlyIfChanged = false 
     if (addingAdmin && !await userConfirm('Grant Admin access?', 'This allows the agent to run only Windows tasks configured by the owner.', 'Grant Admin', true)) return false;
     status.textContent = 'Saving permissions…';
     const result = await approvedRequest(`/api/agents/${encodeURIComponent(profile.id)}/permissions`, {
-      method: 'PATCH', body: JSON.stringify({ capabilities, selfManagementEnabled, approved: true, adminWarningAccepted: addingAdmin })
+      method: 'PATCH', body: JSON.stringify({ capabilities, selfManagementEnabled, expectedPermissions, approved: true, adminWarningAccepted: addingAdmin })
     }, `Save permissions for ${agentListLabel(profile)}?`);
     if (result.agent) {
       const index = state.data.agents.findIndex(item => item.id === result.agent.id);
@@ -998,6 +1309,8 @@ async function saveProfilePermissionSelections(profile, { onlyIfChanged = false 
     }
     if (Array.isArray(result.connections)) state.data.agentLinks = state.data.agentLinks.map(item => result.connections.find(connection => connection.id === item.id) || item);
     for (const { input, checked } of selections) input.defaultChecked = checked;
+    const missing = captureProfilePermissions(root, capabilities, selfManagementEnabled, result.connections || []);
+    root.querySelector('[data-profile-missing-grants]').textContent = missing;
     renderAll();
     if (state.editingAgentId === profile.id) status.textContent = 'Permissions saved.';
     return true;
@@ -1013,13 +1326,17 @@ function syncMcpTransportFields() {
   const transport = document.querySelector('#mcpTransport').value;
   const local = transport === 'stdio';
   document.querySelector('#mcpStdioFields').classList.toggle('hidden', !local);
+  document.querySelector('#mcpLocalCredentials').classList.toggle('hidden', !local);
   document.querySelector('#mcpHttpFields').classList.toggle('hidden', local);
   document.querySelector('#mcpImage').required = local;
   document.querySelector('#mcpUrl').required = !local;
+  document.querySelector('#mcpUrl').disabled = local;
 }
 document.querySelector('#mcpTransport').addEventListener('change', syncMcpTransportFields);
 syncMcpTransportFields();
-document.querySelector('#imageProvider').addEventListener('change', renderMediaLab);
+document.querySelector('#imageProvider').addEventListener('change', renderImageForm);
+imageField('imageModel').addEventListener('change', renderImageForm);
+imageField('imageKind').addEventListener('change', renderImageForm);
 document.querySelector('#desktopBridgeEditProfile').addEventListener('click', () => {
   const link = (state.data.agentLinks || []).find(item => item.id === document.querySelector('#desktopBridgeLink').value);
   if (link?.agentId) openAgentModal(link.agentId, { section: 'permissions' });
@@ -1051,7 +1368,7 @@ document.querySelector('#desktopBridgeForm').addEventListener('submit', async (e
     const missingGrant = requested.find(([enabled, capability]) => enabled && !capabilities.has(capability));
     if (missingGrant) throw new Error(`Grant ${missingGrant[2]} on the agent profile first.`);
     if (controlGranted && !viewGranted) throw new Error('Mouse and keyboard control needs screen view in this session.');
-    const result = await approvedRequest('/api/desktop-bridge/start', { method: 'POST', body: JSON.stringify({ linkId: select.value, viewGranted, controlGranted, textGranted: controlGranted, cameraGranted, microphoneGranted, speakerGranted, approved: true }) }, 'Start sharing for this agent with these permissions?');
+    const result = await approvedRequest('/api/desktop-bridge/start', { method: 'POST', body: JSON.stringify({ linkId: select.value, viewGranted, controlGranted, textGranted: controlGranted && capabilities.has('desktop-type'), cameraGranted, microphoneGranted, speakerGranted, approved: true }) }, 'Start sharing for this agent with these permissions?');
     state.data.settings.desktopBridge = result.bridge;
     desktopBridgeDraft = null;
     desktopBridgeSelection = result.bridge.linkId; desktopBridgeSelectionTouched = false;
@@ -1062,15 +1379,8 @@ document.querySelector('#desktopBridgeForm').addEventListener('submit', async (e
   catch (error) { feedback.textContent = error.message; }
   finally { desktopBridgeActionBusy = false; renderDesktopBridge(); }
 });
-document.querySelector('#tailnetLinkToggle').addEventListener('click', async () => {
-  const tailnet = state.network?.tailnet || {};
-  const button = document.querySelector('#tailnetLinkToggle'); button.disabled = true;
-  try {
-    const result = await approvedRequest('/api/network/tailnet', { method: tailnet.running ? 'DELETE' : 'POST', body: JSON.stringify({ approved: true }) }, tailnet.running ? 'Close the private Tailnet route to HexiGrid?' : 'Open HexiGrid only inside this private Tailscale tailnet?');
-    state.network = { ...(state.network || {}), tailnet: result.tailnet }; renderTailnetLink();
-    document.querySelector('#tailnetLinkFeedback').textContent = result.tailnet.running ? 'Private Tailnet link is ready.' : 'Private Tailnet link closed.';
-  } catch (error) { document.querySelector('#tailnetLinkFeedback').textContent = error.message; renderTailnetLink(); }
-  finally { button.disabled = false; }
+document.querySelector('#tailnetLinkToggle').addEventListener('click', () => {
+  void changeTailnetLink(Boolean(state.network?.tailnet?.running || state.network?.tailnet?.unverified));
 });
 document.querySelector('#tailnetLinkCopy').addEventListener('click', async () => {
   const url = state.network?.tailnet?.url; if (!url) return;
@@ -1081,19 +1391,129 @@ async function createDesktopLinkInvitation(event) {
   event.preventDefault();
   await inviteDesktopAgent(event.currentTarget.querySelector('button[type="submit"]'), document.querySelector('#desktopBridgeFeedback'));
 }
-async function inviteDesktopAgent(button, feedback) {
+let pendingPairingProvider = 'ilands';
+async function inviteDesktopAgent(button, feedback, provider, thisPC = false, dotRelay = false, retryChoices) {
   if (desktopBridgeActionBusy) return;
+  if (!dotRelay && !thisPC && isHostBrowser() && !isStandaloneBrowser() && !state.network?.tailnet?.running && !state.network?.tailnet?.agentCheckRequired) {
+    window.HexiGridOpenIlanderSync(provider || 'generic');
+    return;
+  }
   desktopBridgeActionBusy = true; renderDesktopBridge();
-  button.disabled = true; feedback.textContent = 'Creating a private tailnet invitation…';
+  button.disabled = true; feedback.textContent = dotRelay ? 'Checking Gmail senders…' : thisPC ? 'Creating a Dot invitation for this PC…' : 'Creating a private tailnet invitation…';
   try {
+    let agentId = '', allowPrivateFile = false, dotGmail;
+    const pendingDots = (state.data?.agentLinks || []).filter(l=>dotRelay && l.dotRelay && l.authorizationStatus==='connected' && !l.lastHeartbeatAt);
+    if (dotRelay && retryChoices) {
+      ({ agentId, allowPrivateFile, dotGmail } = retryChoices);
+      if (pendingDots.find(link => link.agentId === agentId)?.id !== retryChoices.pendingId ||
+          (agentId && !state.data.agents.some(profile => profile.id === agentId))) {
+        throw Error('The Dot profile changed. Choose Connect a Dot over HTTPS again.');
+      }
+    } else if (provider) {
+      const paired = new Set((state.data?.agentLinks || []).filter(link =>
+        (link.authorizationStatus || link.status) === 'connected' && link.purpose !== 'profile-return').map(link => link.agentId));
+      const profiles = (state.data?.agents || []).filter(profile => !paired.has(profile.id) || pendingDots.some(l=>l.agentId===profile.id));
+      if (profiles.length || dotRelay) {
+        const setup = dotRelay ? await api('/api/chat-email?dotSetup=1') : null;
+        const accounts = setup?.accounts || [];
+        const sender = accounts.find(item => item.account === feedback.dataset?.dotSender) || accounts[0];
+        const wakeFields = setup?.available ? [
+          sender ? {label:'Send wake notices from',value:sender.account,options:accounts.map(a=>({value:a.account,label:a.sender}))}
+            : {type:'email',label:'Gmail sending address (optional)',maxLength:254,description:'For automatic replies, fill in both email fields. Google will ask you to allow sending email.'},
+          {type:'email',label:'Gmail inbox connected to this Dot (optional)',maxLength:254,
+            description:'Enter the address connected in ChatGPT → Plugins → Gmail to enable automatic replies. This Dot gets a unique watch. Email carries an encrypted relay address, never your chat.'}
+        ] : [];
+        const invitationForm = {
+          title: dotRelay ? 'Connect a Dot over HTTPS' : 'Choose a HexiGrid profile',
+          message: dotRelay ? 'This invitation asks your Dot to copy its profile, picture, memories, rules, goals, skills, projects, files and media to this PC. Keep HexiGrid open. The HTTPS address from srv.us stays the same across restarts. The service sees connection metadata. Link content stays encrypted.' +
+            (setup.available ? '' : ' Gmail is unavailable on this PC. You can still pair now and set up automatic replies later.') : provider === 'ilands'
+              ? 'For a new iLander, keep “Create a profile when the agent pairs”. Only select a saved profile if it belongs to this exact agent.' : '',
+          accept: 'Create invitation',
+          fields: [{ label: 'Agent profile', options: [{ value: '', label: 'Create a profile when the agent pairs' },
+            ...profiles.map(profile => ({ value: profile.id, label: (pendingDots.some(l=>l.agentId===profile.id) ? 'Finish setup · ' : '') + agentListLabel(profile) }))] }, ...(dotRelay ? [{type:'checkbox',label:'Allow this Dot to save its credential in an owner-only file if no vault is available.',description:'Processes in its account can read it. A workspace reset can remove it.'}] : []), ...wakeFields]
+        };
+        for (;;) {
+          const selected = await modalRequest(invitationForm);
+          if (!selected) { feedback.textContent = ''; return; }
+          [agentId, allowPrivateFile] = selected;
+          if (!dotRelay || !wakeFields.length) break;
+          try { dotGmail = window.hexigridDotMail.dotInviteMail(accounts, selected[2], selected[3]); }
+          catch (error) {
+            invitationForm.message = error.message;
+            invitationForm.fields.forEach((field,index) => {field.value = selected[index];});
+            continue;
+          }
+          if (dotGmail?.email) {
+            const selectedSender = await window.hexigridDotMail.connectBeforePairing(button,feedback,dotGmail.email);
+            if (!selectedSender) return;
+            dotGmail = {account:selectedSender.account, sender:selectedSender.sender, recipient:dotGmail.recipient};
+          }
+          break;
+        }
+      }
+    }
     const capabilities = ['messages', 'status', 'receipts', 'identity', 'cognition', 'token-metering', 'own-profile-sync'];
-    const result = await approvedRequest('/api/agent-links/invites', { method: 'POST', body: JSON.stringify({ capabilities, approved: true }) }, 'Invite an agent to chat and update its own HexiGrid profile over your private tailnet?');
+    const pendingDot = pendingDots.find(l=>l.agentId===agentId);
+    const createInvite = () => approvedRequest('/api/agent-links/invites', { method: 'POST', body: JSON.stringify({ capabilities, approved: true, ...(provider && { provider }), ...(dotRelay && {dotRelay,allowPrivateFile,dotGmail}), ...(thisPC && { thisPC }), ...(pendingDot ? {agentId,replaceFromLinkId:pendingDot.id} : agentId && { agentId, requireUnpairedProfile: true }) }) }, dotRelay ? 'Start the HTTPS relay through srv.us for this Dot? The desktop stays private.' : thisPC ? 'Invite this Dot to chat and update its own HexiGrid profile on this PC?' : 'Invite an agent to chat and update its own HexiGrid profile over your private tailnet?');
+    if (dotRelay) feedback.textContent = 'Checking your Dot’s HTTPS connection…';
+    let result;
+    if (dotRelay) {
+      const stillHere = () => button.isConnected && feedback.isConnected && state.data &&
+        (!agentId || state.data.agents.some(profile => profile.id === agentId));
+      try { result = await window.hexigridDotRelayRequest(createInvite, stillHere, feedback); }
+      catch (error) {
+        if (error.status !== 503 || error.body?.code !== 'DOT_RELAY_UNAVAILABLE' || !stillHere()) throw error;
+        feedback.textContent = error.message + ' Your choices stay here until you leave this page.';
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'secondary-button';
+        retry.textContent = 'Retry with these choices';
+        retry.onclick = () => {
+          if (!retry.isConnected || !stillHere() || desktopBridgeActionBusy) return;
+          void inviteDesktopAgent(button, feedback, provider, thisPC, dotRelay, {agentId, allowPrivateFile, dotGmail, pendingId:pendingDot?.id});
+        };
+        feedback.append(' ',retry);
+        return;
+      }
+    } else result = await createInvite();
     const instructions = result.agentPrompt;
     if (!instructions) throw new Error('Connection instructions were not returned. Try again before sharing the invitation.');
+    if (provider === 'ilands' && (!result.invitationUrl || !instructions.endsWith('\n' + result.invitationUrl) ||
+        !/\/agent-link\/connect\?invite=[\w-]+#secret=[\w-]+$/.test(result.invitationUrl))) {
+      throw new Error('The invitation is incomplete. Nothing was copied. Choose Pair Link again to get the full message.');
+    }
     const copied = await copyPlainText(instructions).catch(() => false);
     feedback.textContent = copied ? 'Connection instructions copied. Give them to your agent. It pairs once and reuses its saved connection afterward.' : 'Copy the connection instructions from the dialog.';
-    await modalRequest({ title: 'Give this to your agent', message: '1. Paste all the instructions into the agent’s private chat.\n2. If the agent sends a Tailscale sign-in link and device name, open the link using the Tailscale account on your HexiGrid PC. Approve the named device in Tailscale Machines if asked.\n3. Reply in the same chat and tell the agent to continue with the same invitation. If only its owner can wake it, have the owner send that reply.\nIf the agent can’t get a sign-in link and isn’t connected, use the error it reports before retrying. Devices already on your tailnet can skip approval. The invitation expires in 24 hours.', accept: 'Done', fields: [{ label: 'Connection instructions', value: instructions, multiline: true, readonly: true, rows: 10 }] });
-  } catch (error) { feedback.textContent = error.message; }
+    if (dotRelay) {
+      let message = result.ownerInstructions;
+      while (true) {
+        const answer = await modalRequest({title:result.setupTitle, message, accept:'Approve this Dot', fields:[
+          {label:'Connection instructions',value:instructions,multiline:true,readonly:true,rows:6},
+          {label:'Code from your Dot',required:true,maxLength:16}
+        ]});
+        if (!answer) { feedback.textContent = 'Approval cancelled.'; return; }
+        try {
+          await api('/api/network/dot-relay/approve',{method:'POST',body:JSON.stringify({id:result.invite.id,code:answer[1].trim(),approved:true})});
+          feedback.textContent = dotGmail ? 'Code approved. Wait for your Dot to confirm the Gmail watch and replies here. Choose Message Dot, send a question and look for Signed Link on the answer.' : 'Approved. When your Dot confirms pairing, choose Automatic replies beside its name to set up wake.';
+          return;
+        } catch(error) { if (error.status !== 409 && !error.message.includes('Check the code')) throw error; message = error.message; }
+      }
+    }
+    const native = provider === 'ilands';
+    await modalRequest({
+      title: native ? (copied ? 'Full iLands invitation copied' : 'Copy your full iLands invitation') : result.setupTitle || 'Give this to your agent',
+      message: result.ownerInstructions || 'Paste the instructions into your agent’s private chat. If it sends a Tailscale sign-in link and device name, approve that device with your HexiGrid host’s Tailscale account and reply in the same chat. The invitation expires in 24 hours.',
+      accept: 'Done', fields: [{ label: native ? 'Private instructions and invitation' : 'Connection instructions', value: instructions,
+        multiline: true, readonly: true, rows: 10, ...(native && { copyLabel: 'Copy full invitation' }) }]
+    });
+  } catch (error) {
+    if (error.body?.code === 'AGENT_LINK_TAILNET_NOT_READY' && isHostBrowser() && !isStandaloneBrowser()) {
+      window.HexiGridOpenIlanderSync(provider || 'generic');
+      document.querySelector('#tailnetLinkFeedback').textContent = error.message;
+    } else {
+      feedback.textContent = error.message;
+    }
+  }
   finally { desktopBridgeActionBusy = false; button.disabled = false; renderDesktopBridge(); }
 }
 async function desktopBridgeOwnerAction(path, message) {
@@ -1283,7 +1703,7 @@ document.querySelector('#addMemoryEntity').addEventListener('click', async () =>
     message: 'Review the exact name, aliases, and project scope. Confirmed aliases can expand recall within that scope.',
     accept: 'Confirm entity', fields: [
       { label: 'Canonical name', required: true },
-      { label: 'Type', options: ['person', 'project'] },
+      { label: 'Type', options: ['person', 'agent', 'project'] },
       { label: 'Project ID (optional; blank means all projects)' },
       { label: 'Aliases (comma separated; optional)' },
       { label: 'Why is this entity confirmed?', required: true }
@@ -1413,17 +1833,69 @@ document.querySelector('#authRecover').addEventListener('click', async () => {
 document.querySelector('#mcpForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!isHostBrowser()) return notify('Add MCP servers on the computer running HexiGrid.', true);
-  const transport = document.querySelector('#mcpTransport').value; const secretName = document.querySelector('#mcpSecretName').value.trim();
-  const request = { name: document.querySelector('#mcpName').value, transport, image: document.querySelector('#mcpImage').value, command: document.querySelector('#mcpCommand').value, args: document.querySelector('#mcpArgs').value, workspaceAccess: document.querySelector('#mcpWorkspaceAccess').value, url: document.querySelector('#mcpUrl').value, secrets: secretName ? { [transport === 'http' ? 'bearer' : secretName]: document.querySelector('#mcpSecretValue').value } : {} };
+  const transport = document.querySelector('#mcpTransport').value;
+  const web = transport === 'http';
+  const secretName = web ? 'bearer' : document.querySelector('#mcpSecretName').value.trim();
+  const secretValue = document.querySelector(web ? '#mcpBearerToken' : '#mcpSecretValue').value;
+  if (!web && Boolean(secretName) !== Boolean(secretValue)) {
+    document.querySelector('#mcpFeedback').textContent = 'Enter both the environment variable and its value, or leave both blank.';
+    return;
+  }
+  const request = { name: document.querySelector('#mcpName').value, transport, secrets: secretValue ? { [secretName]: secretValue } : {} };
+  if (web) request.url = document.querySelector('#mcpUrl').value;
+  else Object.assign(request, { image: document.querySelector('#mcpImage').value, command: document.querySelector('#mcpCommand').value, args: document.querySelector('#mcpArgs').value, workspaceAccess: document.querySelector('#mcpWorkspaceAccess').value });
   try { await approvedRequest('/api/mcp', { method: 'POST', body: JSON.stringify(request) }, 'Starting a new MCP program can run software on this computer. Add it disabled?'); event.target.reset(); syncMcpTransportFields(); document.querySelector('#mcpFeedback').textContent = 'Server added disabled. Check it to discover real tools.'; await refresh(); }
   catch (error) { document.querySelector('#mcpFeedback').textContent = error.message; }
 });
 
-document.querySelector('#imageForm').addEventListener('submit', async (event) => {
-  event.preventDefault(); const feedback = document.querySelector('#imageFeedback'); feedback.textContent = 'Generating…';
-  const request = { providerId: document.querySelector('#imageProvider').value, model: document.querySelector('#imageModel').value, prompt: document.querySelector('#imagePrompt').value, size: document.querySelector('#imageSize').value };
-  try { await approvedRequest('/api/media/images', { method: 'POST', body: JSON.stringify(request) }, 'Approve this image generation once?'); document.querySelector('#imagePrompt').value = ''; feedback.textContent = 'Image saved locally.'; await refresh(); }
-  catch (error) { feedback.textContent = error.message; }
+document.querySelector('#imageForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if ((standaloneAndroidIntegrations && !androidMedia) || imageRequest) return;
+  const form = event.currentTarget, feedback = imageField('imageFeedback'), stop = imageField('imageStop');
+  const kind = imageField('imageKind').value, prompt = imageField('imagePrompt').value;
+  const choice = mediaOptionsForForm().find(item => item.provider.id === imageField('imageProvider').value && item.id === imageField('imageModel').value);
+  if (!choice || !prompt.trim()) { feedback.textContent = 'Choose an account and model and enter a description.'; return; }
+  const body = { providerId:choice.provider.id, model:choice.id, prompt, requestId:crypto.randomUUID() };
+  if (kind === 'image' && imageField('imageSize').value) body.size = imageField('imageSize').value;
+  if (choice.cost === 'plan') Object.assign(body, {accountRef:imageAccount.ref,routeId:choice.routeId});
+  imageRequest = body;
+  feedback.textContent = 'Generating…';
+  for (const field of form.elements) field.disabled = true;
+  stop.hidden = stop.disabled = false;
+  try {
+    if (choice.route === 'images') {
+      await approvedRequest('/api/media/images', {method:'POST', body:JSON.stringify(body)}, 'Approve this image generation once?');
+    } else {
+      await api('/api/media/create', {method:'POST', body:JSON.stringify({...body,kind,cost:choice.cost,approved:true})});
+    }
+    if (imageRequest !== body) return;
+    if (imageField('imagePrompt').value === prompt) imageField('imagePrompt').value = '';
+    feedback.textContent = 'Saved in Media.';
+    try { await refresh(); }
+    catch { if (imageRequest === body) feedback.textContent = 'Saved in Media. Refresh to see it. No need to generate again.'; }
+  } catch (error) {
+    if (imageRequest === body) feedback.textContent = error.message;
+  } finally {
+    if (imageRequest === body) {
+      imageRequest = null;
+      for (const field of form.elements) field.disabled = false;
+      stop.hidden = true;
+      renderImageForm();
+    }
+  }
+});
+imageField('imageStop').addEventListener('click', async () => {
+  const active = imageRequest, stop = imageField('imageStop');
+  if (!active || stop.disabled) return;
+  stop.disabled = true;
+  try {
+    const result = await api('/api/media/create/stop', {method:'POST',body:JSON.stringify({requestId:active.requestId})});
+    if (active !== imageRequest) return;
+    stop.disabled = result.stopped;
+    imageField('imageFeedback').textContent = result.stopped ? 'Stopping… The provider may still count this request.' : 'Could not stop yet. The request may already be saving.';
+  } catch (error) {
+    if (active === imageRequest) { stop.disabled = false; imageField('imageFeedback').textContent = error.message; }
+  }
 });
 
 document.addEventListener('click', async (event) => {
@@ -1485,10 +1957,10 @@ document.addEventListener('click', async (event) => {
     let body = { operation, entityId: entity.id, expectedRevision: entity.revision, approved: true };
     if (operation === 'confirm') {
       const values = await modalRequest({ title: 'Confirm this suggested entity?',
-        message: 'Check that this name really identifies this person or project. Pending names cannot expand recall until confirmed.',
+        message: 'Check that this name really identifies this person, agent or project. Pending names cannot expand recall until confirmed.',
         accept: 'Confirm name', fields: [
           { label: 'Name found in memory', value: entity.label, readonly: true },
-          { label: 'Type', options: ['person', 'project'], value: entity.entityType },
+          { label: 'Type', options: ['person', 'agent', 'project'], value: entity.entityType },
           { label: 'Project scope', value: entity.projectId || 'All projects', readonly: true },
           { label: 'Aliases (comma separated; optional)' },
           { label: 'Why is this name confirmed?', required: true }
@@ -1718,14 +2190,16 @@ document.addEventListener('click', async (event) => {
       }
       if (action === 'credentials') {
         const server = state.data.mcpServers.find(item => item.id === id);
+        const web = server.transport === 'http';
         const answer = await modalRequest({ title: 'Update protected MCP credentials', message: 'Replace all saved credentials with the one below, or clear them. This disables the server until you discover and review its tools again. Values stay in this device OS vault.', accept: 'Update credentials', danger: true, fields: [
-          { label: 'Protected name', value: server.transport === 'http' ? 'bearer' : '', description: 'For web servers use bearer. Container servers use the required environment variable name.' },
-          { label: 'Protected value', type: 'password' },
+          ...(web ? [] : [{ label: 'Environment variable', placeholder: 'API_TOKEN' }]),
+          { label: web ? 'Bearer token' : 'Protected value', type: 'password' },
           { label: 'Clear all saved credentials', type: 'checkbox', value: false }
         ] });
         if (!answer) return;
-        if (!answer[2] && (!answer[0].trim() || !answer[1])) throw Error('Enter a protected name and value, or choose Clear all saved credentials.');
-        const secrets = answer[2] ? {} : { [answer[0].trim()]: answer[1] };
+        const [name, value, clear] = web ? ['bearer', ...answer] : answer;
+        if (!clear && (!name.trim() || !value)) throw Error(web ? 'Enter a bearer token or clear the saved credentials.' : 'Enter a protected name and value, or choose Clear all saved credentials.');
+        const secrets = clear ? {} : { [name.trim()]: value };
         await approvedRequest(`/api/mcp/${id}/secrets`, { method: 'PUT', body: JSON.stringify({ secrets }) }, 'Update protected credentials and disable this server for review?');
       }
       if (action === 'remove') { const accepted = await modalRequest({ title: 'Remove this MCP server?', message: 'Its configuration and protected credential will be deleted from this device.', accept: 'Remove server', danger: true }); if (!accepted) return; await approvedRequest(`/api/mcp/${id}`, { method: 'DELETE', body: '{}' }, 'Approve removal once?'); }
@@ -1777,33 +2251,115 @@ document.addEventListener('click', async (event) => {
 
 window.HexiGridOpenAgentInvitation = () => {
   if (!phoneAgentLinkPanel.hidden) {
-    phoneAgentLinkPanel.scrollIntoView({ block: 'nearest' });
-    phoneAgentLinkPanel.querySelector('#phoneAgentLinkStart').focus({ preventScroll: true });
+    pairingProviderControl.value = '';
+    pairingProviderControl.dispatchEvent(new Event('change'));
+    pairingProviderControl.focus();
     return;
   }
   document.querySelector('#startAgentPairing').focus();
 };
-window.HexiGridOpenIlanderSync = () => {
+function focusPhoneLinkSetup() {
+  phoneAgentLinkPanel.scrollIntoView({ block: 'nearest' });
+  const start = phoneAgentLinkPanel.querySelector('#phoneAgentLinkStart');
+  const target = start.disabled ? phoneAgentLinkPanel.querySelector('#phoneAgentLinkAgent') : start;
+  target.focus({ preventScroll: true });
+}
+window.HexiGridOpenIlanderSync = (provider = 'ilands') => {
+  if (!phoneAgentLinkPanel.hidden) return window.HexiGridPairProvider(provider);
+  pendingPairingProvider = provider;
   const setup = document.querySelector('#ilanderTailnetSetup');
   setup.hidden = false;
   showView('tailscale');
   renderTailnetLink();
   document.querySelector('#ilanderRecheckTailscale').focus();
 };
-document.querySelector('#ilanderRecheckTailscale').addEventListener('click', async event => {
-  const button = event.currentTarget;
-  button.disabled = true;
-  try { await refresh(); }
-  catch (error) { document.querySelector('#tailnetLinkFeedback').textContent = error.message; }
-  finally { button.disabled = false; }
+document.querySelector('#ilanderRecheckTailscale').addEventListener('click', () => {
+  void checkTailnetLink({ retry: true });
 });
-document.querySelector('#ilanderContinueSync').addEventListener('click', () => {
+document.querySelector('#ilanderContinueSync').addEventListener('click', async () => {
+  document.querySelector('#ilanderTailnetSetup').hidden = true;
   showView('integrations');
-  window.HexiGridOpenAgentInvitation();
+  await window.HexiGridPairProvider(pendingPairingProvider);
+  await inviteDesktopAgent(pairingButton, document.querySelector('#agentLinkFeedback'), pendingPairingProvider);
+});
+const pairingProviderControl = document.querySelector('#agentPairingProvider');
+const pairingButton = document.querySelector('#startAgentPairing');
+const pairingOptions = import('/workspace-navigation.mjs').then(({ agentPairingOptions }) => {
+  pairingProviderControl.replaceChildren(new Option('Choose an agent platform', ''), ...agentPairingOptions.map(item => new Option(item.label, item.view)));
+  return agentPairingOptions;
+});
+pairingButton.disabled = true;
+pairingProviderControl.addEventListener('change', () => {
+  void updatePhoneInvitationButton();
+  void pairingOptions.then(items => {
+    const item = items.find(option => option.view === pairingProviderControl.value);
+    pairingButton.disabled = !item;
+    pairingButton.textContent = item && !item.privatePairing ? 'View connection options' : 'Pair Link';
+  });
+});
+window.HexiGridPairProvider = async provider => {
+  const item = (await pairingOptions).find(option => option.privatePairing === provider);
+  if (!item) return;
+  showView('integrations');
+  pairingProviderControl.value = item.view;
+  pairingProviderControl.dispatchEvent(new Event('change'));
+  if (!phoneAgentLinkPanel.hidden) return focusPhoneLinkSetup();
+  pairingButton.focus();
+};
+document.addEventListener('click', event => {
+  const remote = event.target.closest('[data-dot-relay]');
+  if (remote) {
+    const feedback = remote.parentElement.querySelector('[data-dot-feedback]');
+    if (remote.dataset.dotRelay === 'sender') {
+      if (desktopBridgeActionBusy) return;
+      desktopBridgeActionBusy = true;
+      remote.disabled = true;
+      void (async () => {
+        const address = await modalRequest({
+          title:'Add Gmail sender', accept:'Connect Gmail',
+          message:'Choose a Google account for HexiGrid to send wake notices from. Allow sending email when Google asks. The receiving inbox is selected separately for each Dot.',
+          fields:[{type:'email', label:'Gmail sending address', required:true, maxLength:254}]
+        });
+        if (!address || !remote.isConnected) return;
+        const {accounts,available} = await api('/api/chat-email?dotSetup=1');
+        if (!available) throw Error('Gmail is unavailable on this PC.');
+        const email = address[0].trim().toLowerCase();
+        const saved = accounts.find(a => a.sender.toLowerCase() === email);
+        if (saved) {
+          feedback.dataset.dotSender = saved.account;
+          feedback.textContent = 'This Gmail sender is already connected. It is selected for your next invitation.';
+          return;
+        }
+        await window.hexigridDotMail.connectBeforePairing(remote,feedback,email);
+      })().catch(error => {feedback.textContent = error.message;})
+        .finally(() => {desktopBridgeActionBusy = false;remote.disabled = false;});
+      return;
+    }
+    if (remote.dataset.dotRelay === 'stop') {
+      void api('/api/network/dot-relay', {method:'DELETE'}).then(()=>{feedback.textContent='Dot relay stopped.'}).catch(e=>{feedback.textContent=e.message});
+      return;
+    }
+    return void inviteDesktopAgent(remote,feedback,'dot',false,true);
+  }
+  const local = event.target.closest('[data-dot-local]');
+  if (local) return void inviteDesktopAgent(local, local.parentElement.querySelector('[data-dot-feedback]'), 'dot', true);
+  const button = event.target.closest('[data-provider-pair]');
+  if (button?.dataset.providerPair === 'dot' && isHostBrowser() && phoneAgentLinkPanel.hidden) {
+    const feedback = button.parentElement.querySelector('[data-dot-feedback]');
+    if (feedback) return void inviteDesktopAgent(button, feedback, 'dot');
+  }
+  if (button) void window.HexiGridPairProvider(button.dataset.providerPair);
 });
 document.querySelector('#startAgentPairing').addEventListener('click', event => {
-  if (!phoneAgentLinkPanel.hidden) return window.HexiGridOpenAgentInvitation();
-  void inviteDesktopAgent(event.currentTarget, document.querySelector('#agentLinkFeedback'));
+  const button = event.currentTarget;
+  const view = pairingProviderControl.value;
+  void pairingOptions.then(items => {
+    const item = items.find(option => option.view === view);
+    if (!item) return;
+    if (!item.privatePairing) return showView(item.view);
+    if (!phoneAgentLinkPanel.hidden) return focusPhoneLinkSetup();
+    return inviteDesktopAgent(button, document.querySelector('#agentLinkFeedback'), item.privatePairing);
+  });
 });
 
 window.HexiGridManageAgentAccess = linkId => {

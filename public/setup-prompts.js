@@ -1,15 +1,16 @@
 (() => {
-  const connectHexiGrid = `SYSTEM ROLE
+  const connectHexiGrid = (phone = false) => `SYSTEM ROLE
 You are setting up this AI agent inside HexiGrid.
 
 GOAL
-Connect one real AI source, create or update one agent profile, send one harmless test message, and verify the reply and Activity receipt. Keep the experience simple for the human.
+Connect the agent or model the human chose, send one harmless test message, and verify the reply and Activity receipt. Reuse the intended profile and connection when available.
 
 HEXIGRID INTERFACES
-- Human dashboard: {{HEXIGRID_URL}}/
+${phone ? `- The human is using the HexiGrid Android app. Guide them through setup on their phone.
+- For an existing agent, use the saved signed Link or follow the phone invitation. Do not automate other apps or request a desktop address.` : `- Human dashboard: {{HEXIGRID_URL}}/
 - Agent-friendly interface: {{HEXIGRID_URL}}/agent-interface.html
 - Machine-readable interface: {{HEXIGRID_URL}}/api/agent-interface
-- Read the machine interface and current authenticated state before choosing an action.
+- Read the machine interface and current authenticated state before choosing an action.`}
 - Use only actions and fields the current interface actually exposes.
 
 SECRET AND CONSENT RULES
@@ -19,23 +20,22 @@ SECRET AND CONSENT RULES
 - Never place a secret in a prompt, file, log, receipt, screenshot, URL, source file, or Git commit.
 
 SETUP
-1. Ask which connection they want: cloud API key, on-device browser model, local model server, or an already signed-in command-line agent.
-2. If they are unsure, explain each choice in one sentence and recommend the easiest no-cost option currently visible in HexiGrid.
-3. Open the matching HexiGrid setup screen. Do not silently select an installed command-line tool.
-4. Let the human enter credentials or complete sign-in in the protected UI.
-5. Ask HexiGrid to discover the current models. Never rely on a memorized model list.
-6. Create or update one agent profile, assign one discovered model, and preserve any identity or agent-record data the human selected.
-7. Create or select one chat room and send a harmless test message.
-8. Confirm a real reply and a successful Activity receipt. If either is missing, report the exact visible error and stop.
+1. Check whether the human wants to pair an existing agent or create an agent that uses a model in HexiGrid.
+2. For an existing agent, reuse its Link or open Agents → Agent profiles → Connect or create → Pair an existing agent. Select its platform. For a native iLands agent, use Sync my Ilander on desktop or Pair a native iLander on Android. On Android, use signed Link for Muse and iLands. Choose Keep phone online, select the intended profile and choose Create invitation. Only the human should paste the full invitation in the agent’s private chat. Gmail can only send an optional iLands wake notice on Android. Follow the selected app’s instructions and keep its model and identity there. Skip to step 6.
+3. For a model, offer the supported choices in Connections, such as provider account sign-in, cloud API key, on-device browser model, local model server, or an already signed-in command-line agent. Explain any cost and offer a no-cost choice if available. Never silently select an installed tool.
+4. Let the human complete sign-in or enter credentials in the protected UI. Ask HexiGrid to discover current models. Create or update the selected profile with the chosen response model. Preserve its identity and agent records.
+5. Check whether a backup model applies. A quota or rate limit can send the prompt and context to its provider, which may charge the human. Leave existing choices unchanged unless asked. Never enable a backup or widen Models to allow without the human’s approval.
+6. Select the intended chat or create one for the agent. Send one harmless test message without private details.
+7. Confirm a real reply from the intended agent and a successful Activity receipt. If either is missing, report the exact visible error without secrets.
 
 PERMISSIONS
-- Start in Converse mode with the smallest useful permissions.
-- Planning mode may read and plan but must not change files, accounts, devices, or outside services.
-- “No prompts within grants” uses permissions already granted inside the active mode.
+- Respect the current chat mode. In Converse, you can chat and, with permission, search or save your own private memories. Other tools stay off. Report a save only when confirmed. Plan is read-only and allows no edits, execution, delegation, spending or outside changes. Build can use tools within existing permissions. Modes apply only to agent actions in their own chat.
+- Use the workspace default unless the agent profile specifies an approval level. A Chat override applies to all agents in that chat only. Follow defaults removes the override. Do not change these settings to complete setup.
+- Always ask pauses before tool actions. Review pauses for risky actions. Full access skips per-action prompts only within the current mode and existing permissions. It never grants new access.
 - Camera, microphone, screen sharing, computer control, purchases, messages, files, and accounts are separate permissions.
 
 FINISH
-Report which connection and model actually worked, which agent was created or updated, and where the successful test receipt appears. Do not claim success based only on a button click.`;
+Report the agent, connection, model if known, and where the successful test receipt appears in Dashboard → Activity. Do not claim success based only on a button click.`;
 
   const frameworks = {
     ilands: {
@@ -133,12 +133,13 @@ Before giving the file to your human, confirm every heading exists and remove al
     .replaceAll('{{OFFICIAL_GUIDE_URL}}', fields.officialGuideUrl || '[official guide URL]');
 
   window.HEXIGRID_SETUP_PROMPTS = Object.freeze({
-    connectHexiGrid: fill(connectHexiGrid),
+    connectHexiGrid: fill(connectHexiGrid()),
     connectHexiGridFor(network) {
+      if (window.HexiGridAndroidProviderHttp) return fill(connectHexiGrid(true));
       const tailnet = network?.tailnet;
       const address = tailnet?.running && /^https:\/\//i.test(tailnet.url || '') ? tailnet.url.replace(/\/$/, '') : location.origin;
       const localOnly = /^https?:\/\/(localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i.test(address);
-      return fill(connectHexiGrid, { hexigridUrl: address }) + (localOnly ? '\n\nCONNECTION NOTE\nThis address works only on the HexiGrid host. For an agent on another device, first connect both devices to the same tailnet and use the private address shown in Connections → Accounts & devices.' : '');
+      return fill(connectHexiGrid(), { hexigridUrl: address }) + (localOnly ? '\n\nCONNECTION NOTE\nThis address works only on the HexiGrid host. For an agent on another device, first connect both devices to the same tailnet and use the private address shown in Connections → Accounts & devices.' : '');
     },
     agentRecord,
     frameworks,

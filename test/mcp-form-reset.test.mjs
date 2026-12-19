@@ -7,7 +7,7 @@ import vm from 'node:vm';
 async function ownerForm(failure = false, initialTransport = 'http') {
   const source = await readFile(new URL('../public/integrations.js', import.meta.url), 'utf8');
   const fields = new Map();
-  for (const id of ['mcpTransport', 'mcpName', 'mcpImage', 'mcpCommand', 'mcpArgs', 'mcpWorkspaceAccess', 'mcpUrl', 'mcpSecretName', 'mcpSecretValue', 'mcpFeedback', 'mcpStdioFields', 'mcpHttpFields']) {
+  for (const id of ['mcpTransport', 'mcpName', 'mcpImage', 'mcpCommand', 'mcpArgs', 'mcpWorkspaceAccess', 'mcpUrl', 'mcpSecretName', 'mcpSecretValue', 'mcpBearerToken', 'mcpLocalCredentials', 'mcpFeedback', 'mcpStdioFields', 'mcpHttpFields']) {
     const classes = new Set();
     fields.set(`#${id}`, { value: '', textContent: '', classList: { toggle(name, on) { on ? classes.add(name) : classes.delete(name); }, contains(name) { return classes.has(name); } }, addEventListener() {} });
   }

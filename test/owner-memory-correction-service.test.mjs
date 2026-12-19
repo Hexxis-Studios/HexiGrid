@@ -4,6 +4,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatedMemoryStore } from '../lib/dated-memory.mjs';
+import { LocalMemoryRag } from '../lib/local-memory-rag.mjs';
+import { createMemoryDispatch } from '../lib/memory-dispatch.mjs';
+import { buildSharedMemoryMistakeWarnings } from '../lib/memory-mistake-ledger.mjs';
+import { grantMemoryShare } from '../lib/memory-sharing.mjs';
+import { buildMemoryTurnContext } from '../lib/memory-turn-context.mjs';
 import { createOwnerMemory, normalizeOwnerMemory, reviseOwnerMemory } from '../lib/owner-memory.mjs';
 import { captureOwnerMemoryCorrection, normalizeOwnerMemoryCaptureIntent,
   prepareOwnerMemoryCorrection } from '../lib/owner-memory-correction-service.mjs';
@@ -31,6 +36,73 @@ function allow() { return { allowed: true }; }
 function prepare(current = makeNote(), correction = request, selectedAuthority = authority) {
   return prepareOwnerMemoryCorrection({ current, request: correction, authority: selectedAuthority, assertAuthorized: allow });
 }
+
+test('reopened private warnings require the current signed note, its ownership, standing and conditions', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-owner-note-correction-'));
+  const writer = new DatedMemoryStore({ root });
+  const store = new DatedMemoryStore({ root });
+  const rag = new LocalMemoryRag({ root: path.join(root, 'index'), store });
+  t.after(async () => { await rag.close(); await rm(root, { recursive: true, force: true }); });
+  const first = prepare();
+  const saved = await captureOwnerMemoryCorrection({ store: writer, currentNote: first.revisedNote,
+    intent: first.captureIntent, assertAuthorized: allow });
+  const state = { memories: [first.revisedNote] };
+  const agent = { id: agentId };
+  const { memoryTurnContextForAgent } = createMemoryDispatch({ getState: () => state,
+    findAgent: id => id === agentId ? agent : null, currentActiveMemoryLineage: () => lineageId,
+    ownerReplyMemoryPolicy: () => null, datedMemoryStore: store, localMemoryRag: rag });
+  const latestMessage = 'Which ledger date should I use?';
+  const turn = () => memoryTurnContextForAgent(agent, { latestMessage, includeOwnerNoteWarnings: true });
+  assert.ok((await turn()).text.includes(saved.id));
+  const scope = { projectId: 'owner-notes', topicId: agentId };
+  const shares = [];
+  const share = grantMemoryShare(shares, { sourceAgentId: agentId, sourceLineageId: lineageId,
+    targetAgentId: 'agent-recipient', targetLineageId: 'lineage-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    targetLinkId: 'link-cccccccc-cccc-4ccc-8ccc-cccccccccccc', scope, by: 'owner:qa' }).share;
+  const shared = buildSharedMemoryMistakeWarnings({ ...share, shares, shareId: share.id,
+    sourceLineageActive: true, targetLineageActive: true, records: [saved.record] });
+  assert.equal(shared.warnings.length, 0, 'a project grant cannot turn a private owner-note receipt into a shared warning');
+  for (const asOf of [undefined, request.createdAt]) {
+    const ordinary = await buildMemoryTurnContext({ store, rag, scope, latestMessage, lineageId, asOf });
+    assert.equal(ordinary.text, '', 'a selected project cannot grant private note access');
+  }
+  const revise = patch => reviseOwnerMemory(first.revisedNote, patch, {
+    by: 'owner:qa', why: 'The ledger changed.', at: '2026-10-03T10:00:00.000Z' });
+  const condition = 'Only for the monthly archive.';
+  state.memories = [revise({ status: 'conditional', valid_while: condition })];
+  assert.ok((await turn()).text.includes(condition));
+  for (const memories of [[], [{ ...first.revisedNote, agentId: 'agent-elsewhere' }],
+    [revise({ status: 'historical' })], [revise({ verify_by: '2026-10-01' })],
+    [revise({ content: 'The ledger has moved to another archive.' })]]) {
+    state.memories = memories;
+    assert.equal((await turn()).text, '');
+  }
+  const replacement = prepare(first.revisedNote, { ...request, expectedRevision: 1,
+    createdAt: '2026-10-04T11:00:00.000Z', text: 'Check the annual ledger date.',
+    expectedNextBehavior: 'Read the annual ledger.' });
+  const second = await captureOwnerMemoryCorrection({ store: writer, currentNote: replacement.revisedNote,
+    intent: replacement.captureIntent, assertAuthorized: allow });
+  state.memories = [replacement.revisedNote];
+  const current = await turn();
+  assert.ok(current.text.includes(second.id) && !current.text.includes(saved.id));
+  assert.equal(current.mistakeCount, 1);
+  assert.ok(!current.text.includes(source.text));
+  const retired = prepare(makeNote(), { ...request, createdAt: '2026-10-05T11:00:00.000Z' });
+  await captureOwnerMemoryCorrection({ store: writer, currentNote: retired.revisedNote,
+    intent: retired.captureIntent, assertAuthorized: allow });
+  const list = store.listMemoryMistakes.bind(store);
+  store.listMemoryMistakes = options => list({ ...options, limit: 1 });
+  assert.ok((await turn()).text.includes(second.id), 'a newer removed note cannot fill the page before the live note');
+  store.listMemoryMistakes = list;
+  const rank = rag.scoreCandidates.bind(rag);
+  rag.scoreCandidates = async options => {
+    const scores = await rank(options);
+    state.memories = [];
+    return scores;
+  };
+  assert.equal((await turn()).text, '', 'a note removed during ranking cannot return through the warning');
+  assert.equal((await store.listMemoryMistakes({ lineageId, agentId, contextScope: scope })).length, 3);
+});
 
 test('owner-note preparation preserves signed evidence in append-only history and capture is idempotent in the canonical dated store', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-owner-note-correction-'));

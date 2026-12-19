@@ -277,9 +277,9 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
     }
     assert.fail('Timed out waiting for the chat state.');
   }
-  await waitFor(() => request('/api/bootstrap').catch(() => null));
+  await waitFor(() => request('/api/auth/status').catch(() => null));
   cookie = (await request('/api/auth/setup', 'POST', { password: 'public-disposable-QA-fixture-only' })).cookie;
-  await request('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
+  await request('/api/settings', 'PATCH', { approvalPolicy: 'full' });
   const { result: { provider } } = await request('/api/providers', 'POST', {
     name: 'QA model by Codex', baseUrl: `http://127.0.0.1:${modelHost.address().port}/v1`, models: 'worker\npeer\nprojects'
   });
@@ -287,22 +287,28 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
     const { result } = await request('/api/agents', 'POST', { name, transport: 'local-opencode', model: `provider:${provider.id}:${model}`, learnFromConversations: false });
     return result.agent.id;
   }
+  async function createBuildRoom(body) {
+    const created = await request('/api/rooms', 'POST', body);
+    const room = created.result.room;
+    await request(`/api/rooms/${room.id}/work-mode`, 'PATCH', { mode: 'build', expectedMode: room.workMode });
+    return created;
+  }
   const worker = await addAgent('QA worker by Codex', 'worker');
   const peer = await addAgent('QA peer by Codex', 'peer');
-  const { result: { room } } = await request('/api/rooms', 'POST', { name: 'QA chat approvals by Codex', agentIds: [worker, peer] });
+  const { result: { room } } = await createBuildRoom({ name: 'QA chat approvals by Codex', agentIds: [worker, peer] });
   const roomUrl = `/api/rooms/${room.id}`;
   const messages = async () => (await request('/api/rooms')).result.rooms.find(item => item.id === room.id).messages;
   const decide = (id, decision, folder) => request(`${roomUrl}/approvals/${id}`, 'POST', { decision, folder });
   const send = (content, requestId) => request(`${roomUrl}/turns`, 'POST', { content, requestId, agentIds: [worker, peer] });
 
-  const { result: { room: modeRoom } } = await request('/api/rooms', 'POST', {
+  const { result: { room: modeRoom } } = await request('/api/rooms', 'POST',{
     name: 'QA chat modes by Codex', agentIds: [worker, peer]
   });
   const modeUrl = `/api/rooms/${modeRoom.id}`;
   const changeMode = (mode, expectedMode, status) =>
     request(`${modeUrl}/work-mode`, 'PATCH', { mode, expectedMode }, status);
   const modeReply = async (content, agentIds) => (await request(`${modeUrl}/messages`, 'POST', { content, agentIds })).result.replies;
-  await changeMode('research', 'build', 200);
+  await changeMode('research', 'converse', 200);
   await changeMode('watch', 'build', 409);
   const groupModes = await modeReply('Verify this agent’s chat mode.', [worker, peer]);
   assert.deepEqual(groupModes.map(reply => reply.content), ['Research', 'Research']);
@@ -316,7 +322,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   const { result: { rooms: modeRooms } } = await request('/api/rooms');
   assert.equal(modeRooms.find(item => item.id === modeRoom.id).workMode, 'plan');
   assert.equal(modeRooms.find(item => item.id === room.id).workMode, 'build');
-  assert.equal((await request('/api/bootstrap')).result.settings.workMode, 'build');
+  assert.equal(modeRoom.workMode, 'converse');
 
   await send('Read the project note and replace it.', 'qa-read-and-edit');
   const first = await waitFor(async () => {
@@ -346,7 +352,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   await writeFile(file, 'original');
   await request(`/api/agents/${worker}`, 'PATCH', { projectReadFolder: project, approved: true });
   await request(`/api/agents/${worker}/permissions`, 'PATCH', { capabilities: ['workspace-read'], selfManagementEnabled: false, approved: true });
-  const profileRoom = (await request('/api/rooms', 'POST', { name: 'QA profile folder grant by Codex', agentIds: [worker] })).result.room;
+  const profileRoom = (await createBuildRoom({ name: 'QA profile folder grant by Codex', agentIds: [worker] })).result.room;
   const profileRoute = `/api/rooms/${profileRoom.id}`;
   const profileMessages = async () => (await request('/api/rooms')).result.rooms.find(item => item.id === profileRoom.id).messages;
   await request(profileRoute + '/turns', 'POST', { content: 'Read the project note and replace it.', requestId: 'qa-profile-replace' });
@@ -358,7 +364,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   assert.equal(await readFile(file, 'utf8'), 'replacement');
   await writeFile(file, 'original');
   await request(`/api/agents/${worker}/permissions`, 'PATCH', { capabilities: ['workspace-read', 'workspace-write'], selfManagementEnabled: false, approved: true });
-  const writableRoom = (await request('/api/rooms', 'POST', { name: 'QA profile write grant by Codex', agentIds: [worker] })).result.room;
+  const writableRoom = (await createBuildRoom({ name: 'QA profile write grant by Codex', agentIds: [worker] })).result.room;
   const writableMessages = async () => (await request('/api/rooms')).result.rooms.find(item => item.id === writableRoom.id).messages;
   await request(`/api/rooms/${writableRoom.id}/turns`, 'POST', { content: 'Read the project note and replace it.', requestId: 'qa-granted-replace' });
   await waitFor(async () => (await writableMessages()).some(item => item.content === 'Saved the edit.'));
@@ -370,7 +376,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   const revisedProject = path.join(directory, 'revised-project');
   await mkdir(revisedProject);
   await request(`/api/agents/${worker}`, 'PATCH', { projectReadFolder: project, approved: true });
-  const { result: { room: accessRoom } } = await request('/api/rooms', 'POST', {
+  const { result: { room: accessRoom } } = await createBuildRoom({
     name: 'QA changed project access by Codex', agentIds: [worker]
   });
   const accessRoute = `/api/rooms/${accessRoom.id}`;
@@ -495,7 +501,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   });
   const learnedIds = [];
   const assignRoom = async (project, fact, requestId) => {
-    const { result: { room: scoped } } = await request('/api/rooms', 'POST', { name: `QA ${project} by Codex`, agentIds: [projectAgent] });
+    const { result: { room: scoped } } = await createBuildRoom({ name: `QA ${project} by Codex`, agentIds: [projectAgent] });
     const { result } = await request(`/api/rooms/${scoped.id}`, 'PATCH', { memoryProjectId: project });
     const projectId = project.replaceAll(' ', '-');
     assert.equal(result.room.memoryProjectId, projectId);
@@ -508,7 +514,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   await assignRoom('Copper Observatory', projectFacts[0], 'qa-learn-copper');
   await assignRoom('Ceramic Observatory', projectFacts[1], 'qa-learn-ceramic');
   for (const [index, project] of ['Copper Observatory', 'Ceramic Observatory', null].entries()) {
-    const { result: { room: otherChat } } = await request('/api/rooms', 'POST', {
+    const { result: { room: otherChat } } = await createBuildRoom({
       name: `QA recall ${project || 'general'} by Codex`, memoryProjectId: project, agentIds: [projectAgent]
     });
     await request(`/api/rooms/${otherChat.id}/turns`, 'POST', { content: 'QA recall telescope mounting brackets', requestId: `qa-recall-${index}` });
@@ -549,7 +555,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   await request(`/api/agents/${scopedAgent.id}/permissions`, 'PATCH', {
     capabilities: ['workspace-read'], selfManagementEnabled: false, approved: true
   });
-  const { result: { room: scopedRoom } } = await request('/api/rooms', 'POST', {
+  const { result: { room: scopedRoom } } = await createBuildRoom({
     name: 'QA held workspace dispatch by Codex', agentIds: [scopedAgent.id]
   });
   const scopePrompt = 'Compare the azimuth and elevation calibration values in brass-calibration.txt and ceramic-calibration.txt.';
@@ -611,7 +617,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   assert.deepEqual(scopeReceipts.map(receipt => receipt.status).sort(), ['completed', 'completed', 'failed']);
   t.diagnostic('Workspace scope fixture observed zero first sends after revocation, zero retries after revocation, and one retry with unchanged scope.');
 
-  const resumeRoom = (await request('/api/rooms', 'POST', {
+  const resumeRoom = (await createBuildRoom({
     name: 'QA project resume by Codex', memoryProjectId: 'Copper-Observatory', agentIds: [projectAgent]
   })).result.room;
   const memoryRoute = `/api/agents/${projectAgent}/memory-commit`;
@@ -659,7 +665,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   assert.equal(fork.memoryProjectId, 'Ceramic-Observatory');
   assert.equal(fork.messages[0].memoryProjectId, 'Ceramic-Observatory');
   await continueProject(3, fork);
-  const { result: { room: generalRoom } } = await request('/api/rooms', 'POST', {
+  const { result: { room: generalRoom } } = await createBuildRoom({
     name: 'QA moved project history by Codex', agentIds: [projectAgent]
   });
   const { result: { destinationRoom } } = await organize({ mode: 'move', messageIds: [originalRequest.id], destinationRoomId: generalRoom.id });
@@ -684,13 +690,16 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   assert.doesNotMatch(resumePrompts[2], /BRASS-EVIDENCE-404|RESUME-NOISE-717/);
   assert.equal(workspaceExcerpts[3], workspaceExcerpts[2], 'the fork resumes with the same cited evidence');
   assert.equal(workspaceExcerpts[4], '', 'moving a project request to a general chat preserves history without treating it as a general retrieval query');
-  assert.match(resumePrompts[4], /You: Check elevation in ceramic-calibration\.txt\./);
+  assert.equal(destinationRoom.messages[0].content, 'Check elevation in ceramic-calibration.txt.');
+  assert.match(resumePrompts[4], /You: Please continue\./);
+  assert.doesNotMatch(resumePrompts[4], /Check elevation in ceramic-calibration\.txt\.|CERAMIC-EVIDENCE-902/,
+    'the moved message stays visible in history but a general follow-up cannot inherit private project context');
   const excerptBytes = workspaceExcerpts.map(excerpt => Buffer.byteLength(excerpt, 'utf8'));
   t.diagnostic(`Project resume Workspace prompts by turn: ${excerptBytes.join(', ')} bytes (including headings); ${resumePrompts.length} model calls total.`);
   t.diagnostic(`Generic-query baseline: scanned ${genericSearch.scannedFiles} files and ${genericSearch.scannedBytes} UTF-8 bytes and returned one unrelated excerpt.`);
 
   await writeFile(path.join(project, 'cited.txt'), 'OUTSIDE RANGE MARKER\nCHECKED RANGE MARKER\n');
-  const rangeRoom = (await request('/api/rooms', 'POST', {
+  const rangeRoom = (await createBuildRoom({
     name: 'QA cited workspace read by Codex', agentIds: [worker]
   })).result.room;
   const rangeRoute = `/api/rooms/${rangeRoom.id}`;
@@ -951,7 +960,7 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   await request(skillRoute, 'POST', { name: 'Brass anchor balancing', whenToUse: 'When balancing brass anchors.',
     procedure: 'Use the QA-OTHER-PROJECT-TOOL.', successCheck: 'The anchor is level.', why: 'Seed a distinct QA procedure.', approved: true });
   await request(`/api/agents/${projectAgent}`, 'PATCH', { model: `provider:${provider.id}:projects` });
-  const revisionRoom = (await request('/api/rooms', 'POST', { name: 'QA current record context by Codex',
+  const revisionRoom = (await createBuildRoom({ name: 'QA current record context by Codex',
     memoryProjectId: revisionProject, agentIds: [projectAgent] })).result.room;
   await request(`/api/rooms/${revisionRoom.id}/messages/user`, 'POST', { content: 'How should we check ceramic lens cradle tolerance?' });
   const firstRevisionPrompt = resumePrompts.length;
@@ -1006,6 +1015,9 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   currentCallRoom.workMode = workMode;
   await context.sendToAgent('Please continue.');
   assert.equal(browserPrompts.length, callCountBeforeRevision + 3);
-  assert.doesNotMatch(browserPrompts.at(-1)[0].content, /QA-(CURRENT|PREVIOUS)-TOLERANCE|QA-(OLD|NEW)-GAUGE|QA-OTHER-PROJECT-/);
+  const conversePrompt = browserPrompts.at(-1)[0].content;
+  assert.match(conversePrompt, /Current chat mode: converse/);
+  assert.equal(conversePrompt.split(revisedFact).length - 1, 1, 'Converse retains the current project fact as reply context');
+  assert.doesNotMatch(conversePrompt, /QA-PREVIOUS-TOLERANCE|QA-(OLD|NEW)-GAUGE|QA-OTHER-PROJECT-/);
   t.diagnostic(`Revised-record Chat prompts: baseline ${promptSize([{ content: beforeRevision }])}; after correction ${promptSize([{ content: currentChatPrompt }])}. First Calls prompt after correction: ${promptSize(currentCallPrompt)}. Fixture calls reported no usage.`);
 });

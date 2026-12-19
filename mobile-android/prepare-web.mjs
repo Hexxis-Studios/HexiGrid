@@ -10,10 +10,14 @@ import '../public/pwa-policy.js';
 
 const mobile = import.meta.dirname;
 const root = path.resolve(mobile, '..');
+const { version: appVersion } = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
 const output = path.join(mobile, 'www');
 const { stdout } = await promisify(execFile)('git', ['ls-files', '-z', '--', 'public'], { cwd: root });
 const files = [...new Set([
   ...stdout.split('\0').filter(Boolean),
+  // Lazy VM artwork and redistribution notices are outside the offline shell.
+  'public/hexos-assembly.webp', 'public/hexos-heartbeat.webp', 'public/hexos-rotation.webp',
+  'public/licenses/emojibase.txt', 'public/vendor/three-LICENSE.txt', 'public/vendor/web-llm-LICENSE.txt',
   ...[...globalThis.HexiGridPwaPolicy.SHELL_ASSETS, ...globalThis.HexiGridPwaPolicy.LAZY_STATIC_ASSETS]
     .map(url => url === '/' ? 'public/index.html' : 'public' + url)
 ])];
@@ -54,8 +58,10 @@ const index = path.join(output, 'index.html');
 const html = await fs.readFile(index, 'utf8');
 const runtime = '<script src="/standalone-runtime.js" defer></script>';
 if (!html.includes(runtime)) throw new Error('Standalone runtime script was not found.');
-await fs.writeFile(index, html.replace(runtime, '<script src="/android-owner-memory.js" defer></script>\n    ' + `${runtime}\n    <script src="/android-start.js" defer></script>`));
+await fs.copyFile(path.join(mobile, 'android-content-policy.js'), path.join(output, 'android-content-policy.js'));
+await fs.writeFile(index, html.replace(runtime, '<script src="/android-content-policy.js" defer></script>\n    <script src="/android-owner-memory.js" defer></script>\n    ' + `${runtime}\n    <script src="/android-start.js" defer></script>`));
 await fs.writeFile(path.join(output, 'android-start.js'), `
+window.HexiGridAppVersion = ${JSON.stringify(appVersion)};
 window.HexiGridStandalone.activate();
 window.HexiGridConnectivity?.markOnline();
 // The APK supplies its own assets. Retire the older browser shell worker.
@@ -80,7 +86,6 @@ await fs.copyFile(path.join(mobile, 'android-link-core.js'), path.join(output, '
 await fs.copyFile(path.join(mobile, 'android-companion-endpoint.mjs'), path.join(output, 'android-companion-endpoint.mjs'));
 await fs.copyFile(path.join(mobile, 'android-link-vault.js'), path.join(output, 'android-link-vault.js'));
 await fs.copyFile(path.join(mobile, 'android-agent-link-runtime.mjs'), path.join(output, 'android-agent-link-runtime.mjs'));
-await fs.copyFile(path.join(mobile, 'android-ilands-room.mjs'), path.join(output, 'android-ilands-room.mjs'));
 const hashLicense = await fs.readFile(new URL('../LICENSE', import.meta.resolve('@noble/hashes/sha256')), 'utf8');
 await build({
   entryPoints: [path.join(root, 'lib', 'linked-room-chat-core.mjs')],
@@ -95,11 +100,12 @@ await fs.mkdir(companionAssets, { recursive: true });
 for (const file of await fs.readdir(path.join(mobile, 'relay-worker', 'assets'))) await fs.copyFile(path.join(mobile, 'relay-worker', 'assets', file), path.join(companionAssets, file));
 await fs.copyFile(path.join(mobile, 'android-share.js'), path.join(output, 'android-share.js'));
 await fs.copyFile(path.join(mobile, 'android-chat-sharing.js'), path.join(output, 'android-chat-sharing.js'));
-await fs.copyFile(path.join(mobile, 'android-agent-apps.js'), path.join(output, 'android-agent-apps.js'));
+await fs.copyFile(path.join(mobile, 'android-privacy.js'), path.join(output, 'android-privacy.js'));
+await fs.copyFile(path.join(mobile, 'privacy.html'), path.join(output, 'privacy.html'));
 const chatScript = '<script src="/chat-ui.js" defer></script>';
 const withAndroidShare = await fs.readFile(index, 'utf8');
 if (!withAndroidShare.includes(chatScript)) throw new Error('Chat script was not found.');
-await fs.writeFile(index, withAndroidShare.replace(chatScript, `<script src="/android-share.js" defer></script>\n    <script src="/android-chat-sharing.js" defer></script>\n    <script src="/android-agent-apps.js" defer></script>\n    ${chatScript}`));
+await fs.writeFile(index, withAndroidShare.replace(chatScript, `<script src="/android-share.js" defer></script>\n    <script src="/android-chat-sharing.js" defer></script>\n    <script src="/android-privacy.js" defer></script>\n    ${chatScript}`));
 const callScript = '<script src="/live-call.js" defer></script>';
 const withSpeech = await fs.readFile(index, 'utf8');
 if (!withSpeech.includes(callScript)) throw new Error('Live call script was not found.');
@@ -135,4 +141,18 @@ const backupScript = '<script src="/backup-ui.js" defer></script>';
 const withBackup = await fs.readFile(index, 'utf8');
 if (!withBackup.includes(backupScript)) throw new Error('Backup script was not found.');
 await fs.writeFile(index, withBackup.replace(backupScript, `<script src="/android-backup.js" defer></script>\n    ${backupScript}`));
+// Android shares the GPU with the compositor. Bound outstanding text prefill
+// work so cancelling a long turn does not leave seconds of queued GPU work.
+const inferencePath = path.join(output, 'vendor', 'web-llm.js');
+const inference = await fs.readFile(inferencePath, 'utf8');
+const chunkCall = 'getChunkedPrefillInputData(inputData, this.prefillChunkSize, getEmbedSize)';
+const forward = 'logits = this.tvm.detachFromCurrentScope(yield this.embedAndForward(chunk, chunkLen));';
+if (![chunkCall, forward].every(marker => inference.includes(marker))) throw new Error('Review Android WebLLM prefill integration.');
+await fs.writeFile(inferencePath, inference
+  .replace(chunkCall, 'getChunkedPrefillInputData(inputData, inputData.every(Array.isArray) ? Math.min(64, this.prefillChunkSize) : this.prefillChunkSize, getEmbedSize)')
+  .replace(forward, forward + `
+                if (i + 1 < chunks.length) {
+                    yield this.device.sync();
+                    logits.dispose();
+                }`));
 console.log(`Prepared ${files.length} browser asset entries for Android.`);

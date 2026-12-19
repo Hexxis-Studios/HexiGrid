@@ -1,10 +1,106 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { beginChatGPTAuthorization, finishChatGPTAuthorization, chatGPTConnectionRecord, chatGPTModelMetadata, createChatGPTSessions, completeWithChatGPTPlan, registeredChatGPTClientId } from '../public/chatgpt-plan.mjs';
+import { beginChatGPTAuthorization, finishChatGPTAuthorization, chatGPTConnectionForAuthorization, chatGPTConnectionRecord, chatGPTModelMetadata, chatGPTRegistrationKey, createChatGPTSessions, completeWithChatGPTPlan, registeredChatGPTClientId, restoreSavedChatGPTProviderStatus } from '../public/chatgpt-plan.mjs';
 
 const callback = 'http://127.0.0.1:4318/auth/chatgpt/callback';
 const hostId = `urn:uuid:${crypto.randomUUID()}`;
+
+test('an invalid first authorization code can be replaced under its issued client', async () => {
+  const first = await beginChatGPTAuthorization({ callback, hostId });
+  const returned = new URL(callback);
+  returned.search = new URLSearchParams({ state: first.pending.state, code: 'rejected-once', client_id: 'oaiapp_retry' });
+  let issued;
+  await assert.rejects(finishChatGPTAuthorization(first.pending, returned, async () =>
+    Response.json({ error: 'invalid_grant' }, { status: 400 })), error => {
+    issued = error.retryClientId;
+    return error.code === 'CHATGPT_INVALID_GRANT' && issued === 'oaiapp_retry';
+  });
+  const next = await beginChatGPTAuthorization({ callback, hostId, retryClientId: issued });
+  const params = new URL(next.url).searchParams;
+  assert.equal(params.get('client_id'), issued);
+  assert.equal(params.get('ext_agent_host_id'), hostId);
+  assert.equal(params.has('agent_name_hint'), false);
+  assert.notEqual(next.pending.state, first.pending.state);
+  assert.notEqual(next.pending.verifier, first.pending.verifier);
+  await assert.rejects(finishChatGPTAuthorization(next.pending, returned, () => assert.fail('old callback must not be exchanged')), /expired or did not match/);
+});
+
+test('workspace-less reconnect uses the exact dynamic registration, even when emails match', async () => {
+  const personal = { clientId: 'oaiapp_personal', subject: 'owner', useInstallationId: true };
+  const business = { ...personal, clientId: 'oaiapp_business' };
+  const key = await chatGPTRegistrationKey(personal);
+  assert.notEqual(key, await chatGPTRegistrationKey(business));
+  assert.equal(await chatGPTRegistrationKey({ ...personal, useInstallationId: false }), '');
+  const first = { id: `provider-chatgpt-registration-${key}`, apiStyle: 'chatgpt-plan', enabled: false, requiresLocalApproval: true };
+  const second = { ...first, id: `provider-chatgpt-registration-${await chatGPTRegistrationKey(business)}` };
+  const sessions = createChatGPTSessions({ read: () => JSON.stringify(personal) });
+  assert.equal(await restoreSavedChatGPTProviderStatus([first, second], sessions), true);
+  assert.equal(first.hasKey, true);
+  assert.equal(first.enabled, true);
+  assert.equal(second.hasKey, undefined);
+  assert.equal(chatGPTConnectionForAuthorization([first, second], personal, undefined, new Set([first])), first);
+});
+
+test('restores assignable status only when this device vault has the matching ChatGPT workspace', async () => {
+  const values = new Map([['saved', JSON.stringify({ clientId: 'oaiapp_saved', subject: 'saved-subject', workspaceRef: 'provider-chatgpt-0123456789abcdef0123456789abcdef' })]]);
+  const sessions = createChatGPTSessions({ read: id => values.get(id), write: async () => {}, remove: async () => {} });
+  const matching = { id: 'saved', apiStyle: 'chatgpt-plan', chatGPTWorkspaceRef: 'provider-chatgpt-0123456789abcdef0123456789abcdef', hasKey: false, requiresLocalApproval: true };
+  const noCredential = { id: 'missing', apiStyle: 'chatgpt-plan', chatGPTWorkspaceRef: matching.chatGPTWorkspaceRef, hasKey: false, requiresLocalApproval: true };
+  const mismatched = { id: 'saved', apiStyle: 'chatgpt-plan', chatGPTWorkspaceRef: 'provider-chatgpt-abcdef0123456789abcdef0123456789', hasKey: false };
+  assert.equal(await restoreSavedChatGPTProviderStatus([matching, noCredential, mismatched], sessions), true);
+  assert.equal(matching.hasKey, true);
+  assert.equal(matching.requiresLocalApproval, undefined);
+  assert.equal(noCredential.hasKey, false);
+  assert.equal(noCredential.requiresLocalApproval, true);
+  assert.equal(mismatched.hasKey, false);
+});
+
+test('a workspace reauthorized under a new OAuth client keeps its saved assignment ID', async () => {
+  const id = 'provider-chatgpt-' + 'a'.repeat(32);
+  const workspaceRef = 'provider-chatgpt-' + 'b'.repeat(32);
+  const chatGPTWorkspaceKey = 'c'.repeat(32);
+  const session = { clientId: 'oaiapp_current', subject: 'owner', workspaceRef, chatGPTWorkspaceKey };
+  const existing = { id, apiStyle: 'chatgpt-plan', chatGPTWorkspaceKey };
+  assert.equal(chatGPTConnectionForAuthorization([existing], session), existing);
+
+  const saved = { ...chatGPTConnectionRecord(id, session, [], new Date().toISOString()), hasKey: false };
+  const sessions = createChatGPTSessions({ read: key => key === id ? JSON.stringify(session) : undefined });
+  assert.equal(await restoreSavedChatGPTProviderStatus([saved], sessions), true);
+  assert.equal(saved.id, id);
+  assert.equal(saved.hasKey, true);
+  assert.equal(chatGPTConnectionForAuthorization([saved], session), saved);
+  const synced = { ...existing, enabled: false, hasKey: false, requiresLocalApproval: true };
+  assert.equal(await restoreSavedChatGPTProviderStatus([synced], sessions), true);
+  assert.equal(synced.enabled, true);
+  assert.equal(synced.chatGPTWorkspaceRef, workspaceRef);
+  const different = { ...saved, chatGPTWorkspaceKey: 'd'.repeat(32) };
+  assert.equal(chatGPTConnectionForAuthorization([different], session), undefined);
+});
+
+test('explicit reconnect can recover a legacy row after local credential loss without guessing a workspace', () => {
+  const saved = { id: 'provider-legacy', apiStyle: 'chatgpt-plan', name: 'owner@example.com', hasKey: false };
+  const session = { email: 'Owner@example.com', emailVerified: true };
+  assert.throws(() => chatGPTConnectionForAuthorization([saved], session), /choose Reconnect/);
+  assert.equal(chatGPTConnectionForAuthorization([saved], session, saved.id), saved);
+  assert.throws(() => chatGPTConnectionForAuthorization([saved], { ...session, emailVerified: false }, saved.id), /same ChatGPT account/);
+  assert.throws(() => chatGPTConnectionForAuthorization([saved], { ...session, email: 'other@example.com' }, saved.id), /same ChatGPT account/);
+  const bound = { ...saved, chatGPTWorkspaceKey: 'a'.repeat(32) };
+  assert.throws(() => chatGPTConnectionForAuthorization([bound], { ...session, chatGPTWorkspaceKey: 'b'.repeat(32) }, bound.id), /same ChatGPT account/);
+});
+
+test('forget removes the protected session only when the saved connection removal succeeds', async () => {
+  const credentials = new Map([['existing', JSON.stringify({ refreshToken: 'synthetic' })]]);
+  const sessions = createChatGPTSessions({
+    read: id => credentials.get(id), write: (id, value) => credentials.set(id, value), remove: id => credentials.delete(id),
+    fetcher: () => assert.fail('Removing a local connection must not revoke another provider registration')
+  });
+  await assert.rejects(sessions.forget('existing', () => { throw new Error('Write failed'); }), /Write failed/);
+  assert.ok(credentials.has('existing'));
+  assert.equal(await sessions.forget('existing', () => 'removed'), 'removed');
+  assert.equal(credentials.has('existing'), false);
+  assert.equal(await sessions.forget('missing', () => 'removed stale row'), 'removed stale row');
+});
 
 test('ChatGPT credit references pick the cheapest available model without adding models or inventing rates', () => {
   const models = chatGPTModelMetadata([{ id: 'gpt-6.2-sol', label: 'Sol' }, { id: 'gpt-6-luna', label: 'Luna' }],
@@ -73,6 +169,7 @@ test('ChatGPT OAuth validates state, nonce, signature and granted plan scope bef
 
 test('first sign-in opens provider registration and saves the issued client for the selected workspace', async () => {
   const { pending, url } = await beginChatGPTAuthorization({ callback, hostId });
+  assert.ok(pending.expiresAt - Date.now() >= 14 * 60_000, 'the browser authorization flow has time to complete');
   const query = new URL(url).searchParams;
   assert.equal(query.get('client_id'), 'dynamic_agent_client');
   assert.equal(query.get('agent_name_hint'), 'HexiGrid');

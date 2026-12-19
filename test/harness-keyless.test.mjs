@@ -2,7 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-import { grokModelsFromStatus, harnessCanConnect } from '../lib/harnesses.mjs';
+import { grokModelsFromStatus, harnessCanConnect, newOpenCodeConsoleAccount } from '../lib/harnesses.mjs';
+
+test('OpenCode sign-in identifies the credential added by the approval', () => {
+  const saved = { id: 'saved-account', label: 'Existing team' };
+  const approved = { id: 'new-account', label: 'Approved team' };
+  assert.equal(newOpenCodeConsoleAccount([saved], [saved]), null);
+  assert.equal(newOpenCodeConsoleAccount([saved], [approved, saved]), approved);
+  assert.equal(newOpenCodeConsoleAccount([saved], [approved, { id: 'other-account' }, saved]), null);
+});
 
 test('Grok model choices use valid models reported by an authenticated CLI', () => {
   const modelState = { availableModels: [
@@ -122,4 +130,24 @@ test('a failed sign-in does not connect an account', async () => {
   assert.deepEqual(calls, ['/api/harnesses/grok/login']);
   assert.equal(feedback.textContent, 'Sign-in cancelled');
   assert.equal(button.disabled, false);
+});
+
+test('OpenCode Connect starts provider sign-in only when the installed tool has no available models', async () => {
+  let clickHandler;
+  const calls = [];
+  const feedback = { textContent: '', classList: { add() {}, remove() {} }, replaceChildren() {} };
+  const button = { dataset: { harnessConnect: 'opencode' }, disabled: false, hasAttribute: attribute => attribute === 'data-harness-connect' };
+  let models = [];
+  const context = vm.createContext({
+    document: { addEventListener: (_, handler) => { clickHandler = handler; }, querySelector: () => feedback, createElement: () => ({ append() {} }), createTextNode: text => text },
+    AbortController, setTimeout: () => 1, clearTimeout() {},
+    api: async url => { calls.push(url); return url.endsWith('/login') ? { connectionVersion: 1 } : { harness: { version: 'opencode v2.5.1' }, models }; },
+    refresh: async () => { calls.push('refresh'); }
+  });
+  vm.runInContext(await readFile(new URL('../public/harnesses.js', import.meta.url), 'utf8'), context);
+  await clickHandler({ target: { closest: () => button } });
+  assert.deepEqual(calls.splice(0), ['/api/harnesses/opencode', '/api/harnesses/opencode/login', '/api/harnesses/opencode', 'refresh']);
+  models = [{ harnessId: 'opencode' }];
+  await clickHandler({ target: { closest: () => button } });
+  assert.deepEqual(calls, ['/api/harnesses/opencode', 'refresh']);
 });

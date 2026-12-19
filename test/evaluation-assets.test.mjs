@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { serveStaticAsset } from '../lib/static-assets.mjs';
 import { createEvaluationFingerprints } from '../public/evaluation-fingerprints.mjs';
+import { evaluateTaskOutput } from '../public/task-output-checks.mjs';
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -88,6 +89,82 @@ test('evaluation data waits until the panel opens and successful retry clears th
   assert.equal(requests, 2);
   assert.equal(feedback.textContent, '');
   assert.equal(document.querySelector('#evaluationRunAll').disabled, true);
+});
+
+test('Skills and Neural Map open the exact comparison once without running a model or resetting a selection', async () => {
+  const { body } = await fetchAsset('/evaluations-ui.js');
+  const nodes = new Map(), requests = [];
+  let focused = '', generation = 0;
+  const state = { activeView: 'skills', data: { agents: [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two', model: 'local' }] } };
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, {
+      open: false, value: '', textContent: '', dataset: {}, events: {}, writes: 0,
+      addEventListener(name, fn) { this.events[name] = fn; },
+      matches: () => id === '#evaluationCandidateSkill', focus() { focused = id; }, scrollIntoView() {},
+      set innerHTML(text) { this.html = text; this.writes++; this.value = text.match(/<option value="([^"]*)"/)?.[1] || '';
+        this.options = [...text.matchAll(/<option value="([^"]*)"/g)].map(match => ({ value: match[1] })); }
+    });
+    return nodes.get(id);
+  };
+  const panel = node('#evaluationPanel'), result = node('run');
+  result.dataset.evaluationRunId = 'run-two';
+  const draft = { id: 'skill', revision: 2, baselineRevision: 1 };
+  const context = vm.createContext({ window: {}, state, document: { readyState: 'loading', addEventListener() {},
+    querySelector: node, querySelectorAll: () => [result] }, escapeHtml: String, agentListLabel: agent => agent.name,
+    availableModels: () => [{ id: 'local', providerId: 'local', label: 'Local' }], showView(view) { state.activeView = view; },
+    api: async (route, options) => {
+      assert.equal(options, undefined);
+      requests.push(route);
+      if (route === '/api/evaluations') return { cases: [{ id: 'case', name: 'Example', input: 'Compare' }],
+        runs: [{ id: 'run-two', startedAt: '2026-12-15', agentId: 'two', status: 'interrupted',
+          results: [{ status: 'interrupted', verification: { passed: 1, total: 1 } }] }] };
+      assert.equal(route, '/api/agents/two/skills?evaluation=1');
+      return { choices: [{ skillId: 'skill', skillName: 'Procedure', previewDraft: true, revision: 2 + generation, baselineRevision: 1 }] };
+    } });
+  vm.runInContext(body, context);
+  const ui = context.window.HexiGridEvaluationsUi;
+  const opening = ui.open({ agentId: 'two', draft });
+  panel.events.toggle({ currentTarget: panel });
+  await opening;
+  assert.equal(panel.open, true);
+  assert.equal(state.activeView, 'tasks');
+  assert.equal(node('#evaluationAgent').value, 'two');
+  assert.equal(node('#evaluationCandidateSkill').value, 'skill|2|draft', node('#evaluationFeedback').textContent);
+  assert.equal(focused, '#evaluationCandidateSkill');
+  assert.match(node('#evaluationRunAll').textContent, /2 calls/);
+  assert.match(node('#evaluationRuns').html, /Interrupted/);
+  assert.equal(requests.length, 2);
+  const writes = node('#evaluationRuns').writes;
+  ui.render();
+  assert.equal(node('#evaluationRuns').writes, writes);
+  generation++;
+  await ui.open({ agentId: 'two', draft });
+  assert.equal(node('#evaluationCandidateSkill').value, '');
+  assert.match(node('#evaluationFeedback').textContent, /draft has changed/);
+  await ui.open({ agentId: 'two', runId: 'run-two' });
+  assert.equal(focused, 'run');
+  assert.equal(requests.length, 6);
+});
+
+test('the same pass count still identifies each repaired and newly broken case by ID', async () => {
+  const { body } = await fetchAsset('/evaluations-ui.js');
+  const compare = vm.runInNewContext(body.slice(body.indexOf('function compareCases('), body.indexOf('function taskChecksMatch(')) + '\ncompareCases');
+  const row = (caseId, status) => ({ caseId, verification: { status } });
+  const latest = [row('memory', 'failed'), row('handoff', 'passed')];
+  const baseline = [row('handoff', 'failed'), row('memory', 'passed')];
+  const labels = new Map();
+  assert.equal(compare(baseline, latest, labels), '1 fixed · 1 new failure');
+  assert.equal(labels.get(latest[0]), 'New failure');
+  assert.equal(labels.get(latest[1]), 'Now passes');
+  assert.equal(compare(baseline, baseline, labels), 'Same cases passed');
+  assert.equal(compare(baseline, latest.slice(1), labels), '');
+  const score = output => ({ caseId: 'delivery', verification: evaluateTaskOutput(
+    { mustInclude: ['receipt'], mustAvoid: ['unconfirmed'] }, output, 0, { includeFailedChecks: true }) });
+  const first = score('waiting'), next = score('unconfirmed receipt');
+  assert.equal(first.verification.passed, next.verification.passed);
+  assert.equal(compare([first], [next], labels), '1 check fixed · 1 newly failed check');
+  assert.equal(labels.get(next), '1 check fixed · 1 newly failed check');
+  assert.equal(compare([next], [next], labels), 'Same cases passed');
 });
 
 test('saved-memory evaluation cases have a different repeatability fingerprint', async () => {

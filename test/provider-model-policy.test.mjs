@@ -10,15 +10,20 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { requiresProviderKey } from '../lib/providers.mjs';
 import { providerReasoningForModel } from '../public/provider-reasoning.mjs';
+import '../public/model-cost-policy.js';
 const source = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
 const from = source.indexOf('function allowedModel('), to = source.indexOf('\nfunction isSafeMemoryLearningModelId(', from);
 assert.ok(from >= 0 && to > from);
 function fixture(policy, overrides = {}) {
   const provider = { id: 'synthetic', baseUrl: 'https://api.openai.com/v1', local: false, enabled: true, hasKey: true, modelIds: ['known'], ...overrides };
-  const context = vm.createContext({ state: { providers: [provider], settings: { modelPolicy: policy } }, modelCatalog: [{ id: 'native-free', free: true }, { id: 'native-paid', free: false }], requiresProviderKey, isOnDeviceProvider: () => false, accountSessionsByStyle: new Map(), providerReasoningForModel });
+  const context = vm.createContext({ state: { providers: [provider], settings: { modelPolicy: policy } }, modelCatalog: [{ id: 'native-free', free: true }, { id: 'native-paid', free: false }], requiresProviderKey, isOnDeviceProvider: () => false, accountSessionsByStyle: new Map(), providerReasoningForModel, HexiGridCreationRoutes: globalThis.HexiGridCreationRoutes, HexiGridModelCostPolicy: globalThis.HexiGridModelCostPolicy });
   vm.runInContext(source.slice(from, to), context);
   return context;
 }
+test('media tools cannot be selected as chat models', () => {
+  const ctx = fixture('all', { modelIds: ['gpt-image-2'] });
+  assert.equal(ctx.allowedModel('provider:synthetic:gpt-image-2'), null);
+});
 test('server routing applies no-cost policy to configured remote providers as well as native catalog models', () => {
   const restricted = fixture('free-only');
   assert.equal(restricted.allowedModel('provider:synthetic:known'), null);
@@ -34,6 +39,20 @@ test('changing the current model policy immediately blocks a retained cloud choi
   assert.equal(context.allowedModel('provider:synthetic:known'), null);
   for (const override of [{ enabled: false }, { hasKey: false }]) assert.equal(fixture('all-models', override).allowedModel('provider:synthetic:known'), null);
   assert.equal(fixture('all-models').allowedModel('provider:synthetic:unknown'), null);
+});
+
+test('no-cost mode allows only the enabled models on a confirmed ChatGPT Free connection', () => {
+  const free = { apiStyle: 'chatgpt-plan', chatGPTPlanAtSignIn: 'free' };
+  const route = 'provider:synthetic:known';
+  assert.equal(fixture('free-only', free).allowedModel(route).remoteModel, 'known');
+  assert.equal(fixture('free-only', free).allowedModel('provider:synthetic:unknown'), null);
+  for (const denied of [{ hasKey: false }, { enabled: false }, { chatGPTPlanAtSignIn: '', chatGPTPlanLabel: 'free' },
+    { chatGPTReportedPlan: 'plus', chatGPTPlanReportedAt: '2026-12-10T00:00:00Z' },
+    { apiStyle: 'openai-responses' }, { baseUrl: 'https://other.example/v1' }]) {
+    assert.equal(fixture('free-only', { ...free, ...denied }).allowedModel(route), null);
+  }
+  assert.ok(fixture('free-only', { apiStyle: 'chatgpt-plan', chatGPTPlanAtSignIn: 'plus',
+    chatGPTReportedPlan: 'free', chatGPTPlanReportedAt: '2026-12-10T00:00:00Z' }).allowedModel(route));
 });
 
 test('provider chat capability is a real route scope while legacy providers default to chat', () => {
@@ -53,6 +72,31 @@ test('policy fallback selects an available permitted provider and never falls ba
   assert.equal(context.firstAllowedModelId(), '');
   context.state.settings.modelPolicy = 'all-models';
   assert.equal(context.firstAllowedModelId(), 'native-paid');
+});
+
+test('plan mode keeps enabled ChatGPT account models separate from keys and manual labels', () => {
+  const route = 'provider:synthetic:known';
+  const account = { apiStyle: 'chatgpt-plan' };
+  for (const plan of ['free', 'go', 'plus', 'pro', 'business', 'enterprise', 'edu', '']) {
+    const ctx = fixture('free-and-plans', { ...account, chatGPTPlanAtSignIn: plan });
+    assert.equal(ctx.allowedModel(route).remoteModel, 'known');
+    assert.equal(ctx.allowedModel('provider:synthetic:unlisted'), null);
+    assert.equal(ctx.allowedModel('native-paid'), null);
+    assert.ok(ctx.allowedModel('native-free'));
+  }
+  for (const denied of [{ apiStyle: 'openai-responses', chatGPTPlanLabel: 'go' },
+    { baseUrl: 'https://other.example/v1' }, { requiresLocalApproval: true },
+    { enabled: false }, { hasKey: false }, { invalid: true }]) {
+    assert.equal(fixture('free-and-plans', { ...account, ...denied }).allowedModel(route), null);
+  }
+  const ctx = fixture('free-and-plans');
+  ctx.modelCatalog = [{ id: 'codex', harnessId: 'codex', free: false, planAccess: true }];
+  assert.ok(ctx.allowedModel('codex'));
+  ctx.modelCatalog[0].planAccess = false;
+  assert.equal(ctx.allowedModel('codex'), null);
+  ctx.modelCatalog[0].planAccess = true;
+  ctx.state.settings.modelPolicy = 'free-only';
+  assert.equal(ctx.allowedModel('codex'), null);
 });
 
 test('actual owner APIs refuse cloud model selection and fall back to a configured local model under no-cost policy', { timeout: 30000 }, async () => {
@@ -81,7 +125,7 @@ test('actual owner APIs refuse cloud model selection and fall back to a configur
     assert.ok(ready, 'owned synthetic server started');
     await call('/api/auth/status'); await call('/api/auth/setup', 'POST', { password: 'synthetic-provider-policy-only' });
     // Explicit model IDs avoid discovery. No model server exists and no inference is requested.
-    const local = (await call('/api/providers', 'POST', { name: 'Synthetic local', baseUrl: 'http://127.0.0.1:1/v1', models: 'cpu' })).provider;
+    const local = (await call('/api/providers', 'POST', { name: 'Synthetic local', baseUrl: 'http://127.0.0.1:1/v1', models: 'cpu,spare' })).provider;
     const cloud = (await call('/api/providers', 'POST', { name: 'Synthetic remote', baseUrl: 'https://model-policy.invalid/v1', models: 'remote' })).provider;
     const localId = `provider:${local.id}:cpu`, cloudId = `provider:${cloud.id}:remote`;
     await call('/api/settings', 'PATCH', { modelPolicy: 'free-only', model: localId });
@@ -89,9 +133,27 @@ test('actual owner APIs refuse cloud model selection and fall back to a configur
     await call('/api/agents', 'POST', { name: 'Policy fixture', model: cloudId, useMemories: false, learnFromConversations: false }, 400);
     const agent = (await call('/api/agents', 'POST', { name: 'Policy fixture', model: localId, useMemories: false, learnFromConversations: false }, 201)).agent;
     assert.equal(agent.model, localId);
+    const spare = `provider:${local.id}:spare`;
+    await call('/api/settings','PATCH',{fallbackModel:cloudId},400);
+    await call('/api/settings','PATCH',{fallbackModel:'unknown'},400);
+    assert.equal((await call('/api/settings','PATCH',{fallbackModel:spare})).settings.fallbackModel,spare);
+    await call(`/api/agents/${agent.id}`,'PATCH',{fallbackModel:localId},400);
+    await call(`/api/agents/${agent.id}`,'PATCH',{fallbackModel:cloudId},400);
+    for(const fallbackModel of [spare,'off','']) {
+      await call(`/api/agents/${agent.id}`,'PATCH',{fallbackModel});
+      const saved = (await call('/api/agents')).agents.find(item => item.id === agent.id);
+      assert.equal(saved.fallbackModel,fallbackModel);
+      assert.equal(saved.model,localId);
+    }
+    assert.equal((await call('/api/settings','PATCH',{fallbackModel:''})).settings.fallbackModel,'');
     await call(`/api/agents/${agent.id}`, 'PATCH', { model: cloudId }, 400);
     assert.equal((await call('/api/agents')).agents.find(item => item.id === agent.id).model, localId);
     assert.equal((await call('/api/settings', 'PATCH', { modelPolicy: 'all-models', model: cloudId })).settings.model, cloudId);
+    const plans = (await call('/api/settings', 'PATCH', { modelPolicy: 'free-and-plans', model: cloudId })).settings;
+    assert.equal(plans.modelPolicy, 'free-and-plans');
+    assert.equal(plans.model, localId);
+    await call(`/api/agents/${agent.id}`, 'PATCH', { model: cloudId }, 400);
+    await call('/api/settings', 'PATCH', { modelPolicy: 'all-models', model: cloudId });
     assert.equal((await call('/api/settings', 'PATCH', { modelPolicy: 'free-only' })).settings.model, localId);
   } finally {
     const exited = child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : new Promise(resolve => child.once('close', resolve));

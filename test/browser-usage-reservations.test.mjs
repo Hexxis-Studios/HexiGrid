@@ -5,14 +5,22 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { createTokenBudgetReservations, estimateTaskInputTokens } from '../lib/task-token-budget.mjs';
 import { usageBudgetFeedback } from '../lib/budget-feedback.mjs';
+import { createOnDeviceProvider, isOnDeviceModel, isOnDeviceProvider, isRetiredOnDeviceRoute } from '../lib/on-device.mjs';
+import { requiresProviderKey } from '../lib/providers.mjs';
+import { providerReasoningForModel } from '../public/provider-reasoning.mjs';
+import '../public/model-cost-policy.js';
 
 const source = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
 const start = source.indexOf('function pruneBrowserUsageReservations(');
 const end = source.indexOf('\nfunction taskTokenBudgetForRun(', start);
 assert.ok(start >= 0 && end > start);
+const routeStart = source.indexOf('async function refreshModelCatalog()');
+const routeEnd = source.indexOf('\nfunction isSafeMemoryLearningModelId(', routeStart);
+assert.ok(routeStart >= 0 && routeEnd > routeStart);
 
-function fixture({ limit = 1000, providerKind = 'browser-webllm', saveState = async () => {} } = {}) {
-  const state = { settings: { tokenBudget7d: limit }, providers: [{ id: 'device', modelMeta: [{ id: 'small', kind: providerKind }] }],
+function fixture({ limit = 1000, saveState = async () => {} } = {}) {
+  const state = { settings: { tokenBudget7d: limit, modelPolicy: 'all-models' },
+    harnessConnections: [], providers: [createOnDeviceProvider({ models: ['small'] }, { id: 'device' })],
     agents: [{ id: 'agent-a' }], usage: [] };
   const browserUsageReservations = new Map();
   let usageId = 0;
@@ -21,10 +29,12 @@ function fixture({ limit = 1000, providerKind = 'browser-webllm', saveState = as
     state.usage.push(row);
     return row;
   }
-  const reserve = vm.runInNewContext(`${source.slice(start, end)}; ({ reserveBrowserUsage, settleBrowserUsage, abandonBrowserUsage })`, {
+  const reserve = vm.runInNewContext(`${source.slice(routeStart, routeEnd)}\n${source.slice(start, end)}; ({ refreshModelCatalog, reserveBrowserUsage, settleBrowserUsage, abandonBrowserUsage })`, {
     state, crypto, browserUsageReservations, BROWSER_USAGE_RESERVATION_TTL_MS: 900_000, MAX_BROWSER_USAGE_RESERVATIONS: 512,
     globalTokenReservations: createTokenBudgetReservations(), usageBudgetFeedback, estimateTaskInputTokens,
-    allowedModel: model => model === 'provider:device:small' ? { id: model, providerId: 'device', remoteModel: 'small', browser: true } : null,
+    modelCatalog: [], modelCatalogError: '', accountSessionsByStyle: new Map(), requiresProviderKey, providerReasoningForModel,
+    isOnDeviceModel, isOnDeviceProvider, isRetiredOnDeviceRoute,
+    HexiGridModelCostPolicy: globalThis.HexiGridModelCostPolicy, HexiGridCreationRoutes: globalThis.HexiGridCreationRoutes,
     findAgent: id => state.agents.find(agent => agent.id === id), recordUsage, saveState
   });
   return { state, ...reserve };
@@ -88,12 +98,27 @@ test('revoked prepared context does not consume the token budget before inferenc
   assert.equal(f.state.usage.length, 0);
 });
 
-test('phone-app providers cannot claim a limit they cannot apply', async () => {
-  const f = fixture({ providerKind: 'android-app' });
-  await assert.rejects(() => f.reserveBrowserUsage({ model: 'provider:device:small', inputText: 'prompt', maxOutputTokens: 512 }), {
-    code: 'LOCAL_TOKEN_BUDGET_ROUTE_UNSUPPORTED', status: 422
-  });
-  assert.equal(f.state.usage.length, 0);
+test('catalog refresh does not silently replace a retired selection with another model', async () => {
+  const f = fixture();
+  f.state.settings.model = 'provider:device:meta-ai-app';
+  await f.refreshModelCatalog();
+  assert.equal(f.state.settings.model, 'provider:device:meta-ai-app');
+  f.state.settings.model = '';
+  await f.refreshModelCatalog();
+  assert.equal(f.state.settings.model, 'provider:device:small');
+});
+
+test('retired browser routes cannot start inference with or without a token limit', async () => {
+  for (const limit of [null, 1000]) {
+    const f = fixture({ limit });
+    const provider = f.state.providers[0];
+    provider.modelIds.push('meta-ai-app');
+    provider.modelMeta[0].kind = 'android-app';
+    for (const model of ['provider:device:meta-ai-app', 'provider:device:small']) {
+      await assert.rejects(() => f.reserveBrowserUsage({ model, inputText: 'prompt', maxOutputTokens: 512 }), { status: 400 });
+    }
+    assert.equal(f.state.usage.length, 0);
+  }
 });
 
 test('failed browser inference abandons its one-time token but retains the estimate', async () => {

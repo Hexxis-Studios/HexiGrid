@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {cancelRestoredRoomWork,createRoomContinuations} from '../lib/room-continuation.mjs';
-import {isFocusedCodeReview,roomProjectAssignmentBrief,roomTurnContext} from '../lib/room-turn-context.mjs';
+import {roomContextSummary,isFocusedCodeReview,roomProjectAssignmentBrief,roomTurnContext} from '../lib/room-turn-context.mjs';
+
+test('reply evidence counts actual context sources without copying their contents or IDs', () => {
+  const summary = roomContextSummary({prompt: 'private', scope: {projectId:'private'}, memoryPrompt:'private',
+    dimensionContext:'private', requestedMemory:'private', workspaceFiles: 2, projectAssignmentBrief: 'private',
+    contextNodes: ['HG:memory-fact:private','HG:agent-skill:private','HG:agent-skill:private','HG:memory-note:private']});
+  assert.match(summary, /Project chat.*7 prompt characters.*saved facts 1.*owner notes 1.*skills 1.*workspace excerpts 2.*Dimensions.*assignment brief/);
+  assert.doesNotMatch(summary,/private/);
+  assert.equal(roomContextSummary({prompt:'ok',contextNodes:[]}), 'Chat · 2 prompt characters');
+});
 
 test('focused code reviews need supplied code and an explicit read-only request', () => {
   assert.equal(isFocusedCodeReview('Final read-only check. Compare `findLast` and `[...messages].reverse().find`.'), true);
@@ -27,8 +36,8 @@ test('paired turns retain the current request, relevant earlier turns and curren
   assert.match(review,/Agree on three millimeters\?/);
   assert.match(review,/Current request — user: Check the ceramic cradle height again/);
   assert.doesNotMatch(review,/UNRELATED PROJECT VALUE|Unrelated old request|Future owner question/);
-  room.messages.push({id:'math',role:'user',memoryProjectId:'active',content:'Serenity, what is 14 + 9?'});
-  assert.equal(roomTurnContext(room,{parentId:'math',linked:true}),'Current request — user: Serenity, what is 14 + 9?');
+  room.messages.push({id:'math',role:'user',memoryProjectId:'active',content:'Aster, what is 14 + 9?'});
+  assert.equal(roomTurnContext(room,{parentId:'math',linked:true}),'Current request — user: Aster, what is 14 + 9?');
 });
 import {acceptLinkedRoomReply,queueLinkedRoomTurn} from '../lib/linked-room-chat.mjs';
 import {LINKED_ROOM_DISCUSSION_WAIT_MS} from '../lib/room-discussion.mjs';
@@ -48,9 +57,9 @@ import {handoffFingerprint} from '../lib/room-handoff.mjs';
 import {roomOwnerAddressesAgent, roomOwnerAddressesAgentForReply} from '../lib/room-workspace-actions.mjs';
 
 test('a direct address after a preface is recognized for replies without broadening folder authorization', () => {
-  const message = 'QA check by Codex: Tracie, ask Serenity to verify the result.';
+  const message = 'QA check by Codex: Tracie, ask Aster to verify the result.';
   assert.equal(roomOwnerAddressesAgentForReply(message, 'Tracie'), true);
-  assert.equal(roomOwnerAddressesAgentForReply(message, 'Serenity'), false);
+  assert.equal(roomOwnerAddressesAgentForReply(message, 'Aster'), false);
   assert.equal(roomOwnerAddressesAgent(message, 'Tracie'), false);
   assert.equal(roomOwnerAddressesAgentForReply('Please ask Tracie, if available.', 'Tracie'), false);
 });
@@ -293,6 +302,25 @@ test('a resume brief uses only the exact room, project and assignee and cites re
   assert.equal(roomProjectAssignmentBrief({ ...room, archived: true }, 'worker', tasks, runs), '');
 });
 
+test('paused revisions cite only the retained submission and the assigned reviewer’s matching decision', () => {
+  const room = { id: 'room', memoryProjectId: 'project', agentIds: ['worker', 'reviewer'] };
+  const task = { id: 'task', name: 'Correct labels', kind: 'assignment', status: 'paused',
+    agentId: 'worker', reviewerAgentId: 'reviewer', originRoomId: room.id, originProjectId: room.memoryProjectId,
+    lastRunId: 'submission', review: { verdict: 'needs_changes', sourceRunId: 'submission', runId: 'review',
+      reviewerAgentId: 'reviewer', note: 'Private change list' } };
+  const submission = { id: 'submission', taskId: task.id, status: 'completed', agentId: 'worker' };
+  const review = { id: 'review', taskId: task.id, status: 'completed', kind: 'review', agentId: 'reviewer' };
+  const brief = (runs, overrides = {}) => roomProjectAssignmentBrief(room, 'worker', [{ ...task, ...overrides }], runs);
+  assert.match(brief([review, submission]), /Check with the owner.*"revision":\{"sourceRunId":"submission","reviewRunId":"review"/);
+  assert.doesNotMatch(brief([review, submission]), /Private|lastVerifiedAssignment/);
+  for (const runs of [[submission], [review], [submission, { ...review, agentId: 'other' }],
+    [submission, { ...review, agentId: undefined }], [{ ...submission, agentId: undefined }, review],
+    [{ ...submission, kind: 'review' }, review], [{ ...submission, agentId: 'other' }, review],
+    [submission, { ...review, status: 'interrupted' }]]) assert.doesNotMatch(brief(runs), /revision/);
+  for (const changes of [{ lastRunId: 'review' }, { reviewerAgentId: 'other' },
+    { review: { ...task.review, sourceRunId: 'stale' } }]) assert.doesNotMatch(brief([submission, review], changes), /revision/);
+});
+
 test('resume checks retained run history once and skips newer reviews with missing evidence', () => {
   const room = { id: 'room', memoryProjectId: 'project', agentIds: ['worker'] };
   const assignments = Array.from({ length: 12 }, (_, index) => ({
@@ -353,6 +381,8 @@ test('a local agent can direct a question to a paired Link and receive its signe
   const handoff=f.room.messages.find(item=>item.messageType==='agent-handoff');
   const pending=f.room.messages.find(item=>item.linkedTurn?.ownerMessageId===handoff?.id);
   assert.ok(handoff);
+  assert.equal(handoff.handoffParentMessageId,'owner');
+  assert.match(f.queued.at(-1).transcript,/Owner request for this handoff \(owner\).*Harmless QA/);
   assert.equal(pending.linkedTurn.status,'queued');
   assert.equal(f.links[0].events.length,2);
   assert.match(f.queued.at(-1).transcript,/@External A: Can you verify this from your perspective\?/);
@@ -928,4 +958,72 @@ test('a question for a delayed peer does not ask the owner or dispatch that peer
   assert.equal(f.room.replyChain.needsOwnerInput,undefined);
   assert.equal(f.queued.length,1);
   assert.equal(f.room.messages.filter(item=>item.role==='agent').length,1);
+});
+
+test('a restored handoff queue skips final decisions and dispatches a repeated pending entry only once', async () => {
+  const f = fixture({ withLocalPeer: true });
+  f.room.replyChain.status = 'completed';
+  const entries = ['cancelled', 'declined', 'answered', 'failed', 'pending'].map(status => ({
+    id: status, messageType: 'agent-handoff', handoffFromAgentId: 'local', handoffToAgentId: 'local-peer',
+    content: 'Review this.', handoffStatus: status
+  }));
+  f.room.messages.push(...entries);
+  f.room.pendingHandoffs = [...entries, entries.at(-1)].map(({ id }) => ({ messageId: id }));
+  await f.manager.recover();
+  await f.manager.settled(f.room);
+  assert.deepEqual(entries.slice(0, 4).map(item => item.handoffStatus), ['cancelled', 'declined', 'answered', 'failed']);
+  assert.equal(f.calls.filter(id => id === 'local-peer').length, 1);
+  assert.equal(f.room.pendingHandoffs.length, 0);
+  assert.equal((await f.manager.handoff(f.room, entries[0])).duplicate, true);
+});
+
+import { createLinkedRoomWaiters } from '../lib/linked-room-wait.mjs';
+import { cancelRemovedParticipants, cancelQueuedLinks, replyRequestIds } from '../lib/room-reply-cancellation.mjs';
+
+test('Stop cancels live and earlier round IDs and rejects a delayed signed answer and email', async () => {
+  const waiters = createLinkedRoomWaiters();
+  const waiting = Promise.withResolvers();
+  const f = fixture({waitImpl: options => {
+    waiting.resolve();
+    return waiters.wait(options);
+  }});
+  const chain = f.room.replyChain;
+  chain.discussion = true;
+  chain.discussionRoundRequests = { '1:external-b': 'prior-round' };
+  const queue = requestId => queueLinkedRoomTurn({ room:f.room, agent:f.agents[1], connection:f.links[1],
+    requestId, ownerMessageId:'owner', transcript:'Review this.' });
+  const prior = queue('prior-round');
+  const unrelated = queue('unrelated');
+  f.manager.kick(f.room);
+  await waiting.promise;
+  const active = f.queued[0].item;
+  assert.notEqual(active.linkedTurn.requestId, chain.requestId);
+  assert.ok(replyRequestIds(chain, chain.requestId).has(active.linkedTurn.requestId));
+  await f.manager.stop(f.room);
+  await f.manager.settled(f.room);
+  assert.equal(prior.linkedTurn.status, 'cancelled');
+  assert.equal(unrelated.linkedTurn.status, 'queued');
+  assert.equal(active.linkedTurn.status, 'cancelled');
+  for (const email of [false,true]) {
+    assert.throws(() => acceptLinkedRoomReply({rooms:[f.room],connection:f.links[0],agent:f.agents[0],email,
+      body:{roomId:f.room.id,eventId:active.linkedTurn.eventId,text:'Late answer'}}), /cancelled/);
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test('isolated cancellation, membership changes, archive and restore retire only the intended pending turns', async () => {
+  const f = fixture();
+  f.manager.kick(f.room);
+  await f.manager.settled(f.room);
+  const restored = cancelRestoredRoomWork(f.room);
+  assert.deepEqual(restored.messages.filter(m => m.linkedTurn).map(m => m.linkedTurn.status), ['cancelled','cancelled']);
+  const [first,second] = f.queued.map(entry => entry.item.linkedTurn);
+  assert.equal(first.status,'queued');
+  const ids = replyRequestIds(f.room.replyChain, 'unrelated');
+  assert.equal(cancelQueuedLinks(f.room, item => ids.has(item.linkedTurn.requestId)).length,0);
+  cancelRemovedParticipants(f.room, ['external-b','local'], false);
+  assert.equal(first.status,'cancelled');
+  assert.equal(second.status,'queued');
+  cancelRemovedParticipants(f.room, f.room.agentIds, true);
+  assert.equal(second.status,'cancelled');
 });

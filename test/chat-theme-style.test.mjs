@@ -59,8 +59,9 @@ test('desktop room context uses saved room events and truthful responder states'
   assert.match(html, /id="roomMembers"/);
   assert.match(identityCss, /#view-room\s+\.room-layout\s*\{[^}]*grid-template-columns:\s*clamp\([^)]*\)\s+minmax\(\s*0,\s*1fr\s*\)\s+clamp\(/);
   assert.match(identityCss, /@media\s*\(\s*max-width:\s*900px\s*\)[\s\S]*?#view-room\s+\.room-context\s*\{\s*display:\s*none/);
-  assert.match(roomUi, /selectedRoom\.messages[^;]*slice\(-4\)\.reverse\(\)/);
+  assert.match(roomUi, /const \{ roomMessages,[^}]+\} = roomMessageSummary\(room\?\.messages \|\| \[\]\)/);
+  assert.match(roomUi, /const recent = roomMessages\.slice\(-4\)\.reverse\(\)/);
   assert.match(roomUi, /\{ running: 'Working', waiting: 'Waiting', ready: 'Queued' \}/);
   assert.match(roomUi, /const status = activityLabel[^;]+waitingApproval && 'Needs approval'[^;]+linkStatus \|\| responderState \|\| outcome \|\| standing\.label/);
-  assert.match(roomUi, /queued: 'Waiting for Link', offered: 'Awaiting reply', acknowledged: 'Awaiting reply'/);
+  assert.match(roomUi, /queued: 'Awaiting reply', offered: 'Awaiting reply', acknowledged: 'Awaiting reply'/);
 });

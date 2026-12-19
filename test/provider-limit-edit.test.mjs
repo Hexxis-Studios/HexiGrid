@@ -147,14 +147,14 @@ test('standalone router commits supported limits without model or provider disco
 });
 
 test('host owner gate, browser editor and both agent catalogs expose the focused route', async () => {
-  const [server, browser, hostCatalog, standalone] = await Promise.all([
-    readFile(new URL('../server.mjs', import.meta.url), 'utf8'),
+  const [routes, browser, hostCatalog, standalone] = await Promise.all([
+    readFile(new URL('../lib/provider-settings-routes.mjs', import.meta.url), 'utf8'),
     readFile(new URL('../public/providers.js', import.meta.url), 'utf8'),
     readFile(new URL('../lib/agent-interface.mjs', import.meta.url), 'utf8'),
     readFile(new URL('../public/standalone-runtime.js', import.meta.url), 'utf8')
   ]);
-  assert.match(server, /method === 'PATCH' && providerMatch\[2\] === 'limits' && \(!isHostRequest\(req\) \|\| !authenticatedMemoryOwner\(req\)\)/);
-  assert.match(server, /isOnDeviceProvider\(provider\)/);
+  assert.match(routes, /method === 'PATCH' && providerMatch\[2\] === 'limits' && \(!isHostRequest\(req\) \|\| !authenticatedMemoryOwner\(req\)\)/);
+  assert.match(routes, /isOnDeviceProvider\(provider\)/);
   assert.match(browser, /<summary>Edit token limits<\/summary>/);
   assert.match(browser, /data-provider-limits-save/);
   assert.match(browser, /createProviderLimitRequest\(id/);
@@ -193,7 +193,7 @@ test('provider limit editor submits through the owner route and recovers from in
       renderProviders() { renders++; },
       notify(message, error) { notices.push({ message, error }); }
     });
-    vm.runInNewContext(handler, context);
+    vm.runInContext(`const providerActionsPending = new Set();${handler}`, context);
     let prevented = false;
     await listeners[0]({
       target: { closest(selector) { assert.match(selector, /data-provider-limits-save/); return button; } },

@@ -17,6 +17,17 @@
     'aveniq-button-sounds'
   ]);
   const memory = new Map();
+  // Keep only a device timestamp under an opaque account key, never the Google ID or email.
+  async function workspaceSyncTime(uid, time) {
+    if (!uid || scope.HexiGridStandalone?.isTemporarySession?.() || !scope.crypto?.subtle) return;
+    const digest = await scope.crypto.subtle.digest('SHA-256', new TextEncoder().encode(uid));
+    const key = 'hexigrid-sync-' + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    try {
+      if (Number.isSafeInteger(time) && time > 0) scope.localStorage.setItem(key, String(time));
+      const saved = Number(scope.localStorage.getItem(key));
+      if (Number.isSafeInteger(saved) && saved > 0 && saved <= Date.now()) return saved;
+    } catch { /* Device storage can be disabled. The current session still has its timestamp. */ }
+  }
   const session = new Map();
   const sessionPreference = key => scope.HexiGridStandalone?.isTemporarySession?.() &&
     !['hexigrid-signed-out', 'hexigrid-android-workspace', 'hexigrid-android-temporary-session'].includes(key);
@@ -45,10 +56,13 @@
   }
 
   const resolveTheme = theme => themes.includes(theme) ? theme : 'aurora-light';
-  scope.HexiGridPreferences = Object.freeze({ getItem, setItem, themes, resolveTheme, clearTemporary: () => session.clear() });
+  scope.HexiGridPreferences = Object.freeze({ getItem, setItem, workspaceSyncTime, themes, resolveTheme, clearTemporary: () => session.clear() });
   const root = scope.document?.documentElement;
   if (root?.hasAttribute('data-use-workspace-theme')) {
-    const syncTheme = () => { root.dataset.theme = resolveTheme(getItem('hexigrid-theme')); };
+    // A phone workbench shares its parent's temporary, in-memory theme.
+    // Apply it in the head so a second theme never flashes during startup.
+    const dialog = scope.frameElement?.closest?.('dialog#phoneWorkbench');
+    const syncTheme = () => { root.dataset.theme = resolveTheme(dialog?.ownerDocument.documentElement.dataset.theme || getItem('hexigrid-theme')); };
     syncTheme();
     scope.addEventListener('storage', event => {
       if (event.key === 'hexigrid-theme' || event.key === null) syncTheme();

@@ -4,9 +4,24 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createWorkspaceDocumentSync } from '../lib/workspace-document-sync.mjs';
+import { restoredEditableWorkspaceDocuments, workspaceDocumentDigest } from '../public/workspace-documents.mjs';
 import { applyGoogleWorkspaceRecordChanges, googleWorkspaceRecordCloud, projectGoogleWorkspaceRecords,
   synchronizeGoogleWorkspaceRecords } from '../public/google-workspace-backup.mjs';
 import '../public/browser-crypto.js';
+
+test('legacy editable copies cannot overwrite a restored agent attachment, including Windows case aliases', async () => {
+  const html = '<h1>Original</h1>';
+  const sha256 = await workspaceDocumentDigest(html);
+  const folder = 'agent-files/lineage-11111111-1111-4111-8111-111111111111/0123456789abcdef0123/';
+  const file = { area: 'workspace', path: folder + sha256 + '/Home.html', size: html.length, sha256, data: btoa(html) };
+  const privateFiles = { files: [file] };
+  const standalone = { path: folder + sha256 + '/README.md', content: 'Legacy text only' };
+  const note = { path: 'Notes/Draft.md', content: 'Updated offline' };
+  assert.deepEqual(restoredEditableWorkspaceDocuments({ privateFiles }), []);
+  const workspaceDocuments = [{ path: file.path.toLowerCase(), content: 'Stale copy' }, standalone, note];
+  assert.deepEqual(restoredEditableWorkspaceDocuments({ privateFiles, workspaceDocuments }), [standalone, note]);
+  assert.equal(atob(file.data), html);
+});
 
 test('the existing encrypted workspace migrates its documents and saves later text changes on both devices', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'hexigrid-doc-sync-'));

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { evaluatePolicy } from '../public/policy.mjs';
 import {
@@ -50,6 +50,8 @@ test('signed desktop observation and control check their own grants and policy',
   assert.throws(() => authorize(ctx, connection, { control: true }), { status: 403 });
   connection.capabilities = ['desktop-control'];
   assert.throws(() => authorize(ctx, connection), { status: 403 });
+  ctx.connectorPolicy = () => null;
+  assert.throws(() => authorize(ctx, connection, { control: true }), { status: 403 });
 });
 
 test('owner desktop bridge start honors the effective policy and start/stop produce receipts', async () => {
@@ -142,9 +144,9 @@ test('saved media grants survive normalization but stop and owner-pause remain e
 });
 
 test('legacy media grants migrate only from the same connected owner-approved Link policy', () => {
-  const bridge = { enabled: true, ownerApproved: true, viewGranted: true, linkId: 'serenity-link' };
+  const bridge = { enabled: true, ownerApproved: true, viewGranted: true, linkId: 'aster-link' };
   const link = {
-    id: 'serenity-link', status: 'connected', trustLevel: 'owner',
+    id: 'aster-link', status: 'connected', trustLevel: 'owner',
     capabilities: ['desktop-view', 'camera-view', 'microphone-listen', 'speaker-output'],
     ownerGrantedCapabilities: ['desktop-view', 'camera-view', 'microphone-listen', 'speaker-output']
   };
@@ -180,6 +182,9 @@ test('desktop bridge requires the exact granted link and validates input kinds',
   assert.deepEqual(normalizeDesktopInput({ kind: 'key.press', key: 'Win' }), { kind: 'key.press', key: 'Win', keyCode: 91 });
   assert.deepEqual(normalizeDesktopInput({ kind: 'mouse.scroll', steps: -3 }), { kind: 'mouse.scroll', steps: -3 });
   assert.deepEqual(normalizeDesktopInput({ kind: 'text.type', text: 'Hello 🌿' }), { kind: 'text.type', text: 'Hello 🌿' });
+  assert.throws(() => normalizeDesktopInput({ kind: ' text.type', text: 'Hi' }), /Only mouse/);
+  assert.throws(() => normalizeDesktopInput({ kind: 'key.press', key: ' Win' }), /not allowed/);
+  assert.throws(() => normalizeDesktopInput({ kind: 'mouse.move', coordinateSpace: 'screen', x: 1, y: 1 }), /frame or desktop/);
   assert.throws(() => normalizeDesktopInput({ kind: 'text.type', text: `x${'a'.repeat(1000)}` }), /1 to 1000 printable/);
   assert.throws(() => normalizeDesktopInput({ kind: 'text.type', text: 'safe\u0007unsafe' }), /printable/);
   assert.throws(() => normalizeDesktopInput({ kind: 'mouse.scroll', steps: 11 }), /-10 to 10/);
@@ -195,6 +200,27 @@ test('desktop native helpers expose honest platform boundaries', async () => {
   assert.equal(malformed.linkId, 'link-1');
 });
 
+const nativeSession = { linkId: 'focus-guard', authorize: () => ({ startedAt: 'focus-session', controlLeaseId: 'lease-a' }) };
+const nativeBounds = { x: -1920, y: -100, width: 3840, height: 1180 };
+const observationFor = handle => ({ window: `1:2:${handle}:4`, keyboard: '1:2', inputTick: 0xffffffff });
+function observeNative(overrides = {}, session = nativeSession) {
+  return coordinateDesktopRequest({ ...session, observe: true }, () => captureDesktopFrame({
+    platform: 'win32', spawnFn(command, args) {
+      assert.equal(args.at(-2), '-OutputPath');
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      writeFile(args.at(-1), Buffer.from('89504e470d0a1a0a', 'hex')).then(() => {
+        child.stdout.emit('data', JSON.stringify({ ...observationFor(3), cursor: { x: -20, y: 30 }, bounds: nativeBounds, ...overrides }));
+        child.emit('close', 0);
+      }, error => child.emit('error', error));
+      return child;
+    }
+  }));
+}
+function sendNative(input, spawnFn, session = nativeSession) {
+  return coordinateDesktopRequest(session, authorize => dispatchDesktopInput(input, { platform: 'win32', spawnFn, authorize }));
+}
+
 test('desktop input requires a verified native receipt and returns cursor telemetry', async () => {
   const spawnFn = () => {
     const child = new EventEmitter();
@@ -202,14 +228,159 @@ test('desktop input requires a verified native receipt and returns cursor teleme
     child.stderr = new EventEmitter();
     child.kill = () => {};
     queueMicrotask(() => {
-      child.stdout.emit('data', Buffer.from(JSON.stringify({ ok: true, kind: 'mouse.move', eventsSent: 0, cursorBefore: { x: 20, y: 30 }, cursorAfter: { x: 40, y: 50 } })));
+      child.stdout.emit('data', Buffer.from(JSON.stringify({ ok: true, kind: 'mouse.move', eventsSent: 0, inputTick: 0, cursorBefore: { x: 20, y: 30 }, cursorAfter: { x: 40, y: 50 } })));
       child.emit('close', 0);
     });
     return child;
   };
-  const result = await dispatchDesktopInput({ kind: 'mouse.move', x: 40, y: 50 }, { platform: 'win32', spawnFn });
+  const frame = await observeNative();
+  assert.deepEqual(desktopBridgeFramePayload(frame).bounds, nativeBounds);
+  assert.deepEqual(Object.keys(frame).sort(), ['bounds', 'capturedAt', 'data', 'mimeType']);
+  const result = await sendNative({ kind: 'mouse.move', x: 40, y: 50 }, spawnFn);
   assert.equal(result.ok, true);
   assert.deepEqual(result.cursorAfter, { x: 40, y: 50 });
+  assert.equal('inputTick' in result, false);
+  const requests = [];
+  await sendNative({ kind: 'mouse.click', button: 'left', target: { window: 'forged' } },
+    uiaSpawn({ ok: true, kind: 'mouse.click', eventsSent: 2 }, requests));
+  assert.equal(requests[0].target.window, '1:2:3:4');
+  assert.equal(requests[0].target.inputTick, 0);
+  assert.deepEqual(requests[0].target.cursor, { x: 40, y: 50 });
+  await assert.rejects(sendNative({ kind: 'key.press', key: 'Enter' }, assert.fail), { code: 'DESKTOP_FOCUS_CHANGED' });
+});
+
+test('matching read-only inspection preserves only the original verified move and its deadline', async () => {
+  const inspect = observation => coordinateDesktopRequest({ ...nativeSession, observe: true }, () =>
+    inspectDesktopUia({ linkId: nativeSession.linkId, bridgeStartedAt: 'focus-session', platform: 'win32', spawnFn: uiaSpawn({
+      ok: true, operation: 'inspect', windowHandle: 3, observation, controls: [
+        { runtimeId: [1], bounds: { x: 0, y: 0, width: 10, height: 10 } }
+      ]
+    }) }));
+  const move = { kind: 'mouse.move', x: 40, y: 50 };
+  const click = { kind: 'mouse.click', button: 'left' };
+  const moved = { ok: true, kind: move.kind, eventsSent: 0, inputTick: 0, cursorAfter: { x: 40, y: 50 } };
+  const focus = { ...observationFor(3), inputTick: 0 };
+  const frame = await observeNative();
+  const receipt = await sendNative(move, uiaSpawn(moved));
+  assert.equal(receipt.inputGuard.ready, true);
+  assert.deepEqual(receipt.inputGuard, desktopBridgeFramePayload(frame).inputGuard);
+  await inspect(focus);
+  const requests = [];
+  await sendNative(click, uiaSpawn({ ok: true, kind: click.kind, eventsSent: 2 }, requests));
+  const { target } = requests[0];
+  assert.equal(target.expiresAt, Date.parse(receipt.inputGuard.expiresAt));
+  assert.equal(target.inputTick, 0);
+  assert.deepEqual(target.cursor, moved.cursorAfter);
+  for (const patch of [{}, { inputTick: 1 }, { keyboard: null }, { window: '1:2:3:9' }]) {
+    if (Object.keys(patch).length) {
+      await observeNative();
+      await sendNative(move, uiaSpawn(moved));
+    }
+    await inspect({ ...focus, ...patch });
+    await assert.rejects(sendNative(click, assert.fail), { reason: 'frame_required' });
+  }
+});
+
+test('unstable frames and moves expose bounded guard failures and never authorize a click', async () => {
+  const click = { kind: 'mouse.click', button: 'left' };
+  const frame = await observeNative({ guardFailure: 'window_changed' });
+  const { inputGuard } = desktopBridgeFramePayload(frame);
+  assert.equal(inputGuard.ready, false);
+  assert.equal(inputGuard.reason, 'window_changed');
+  await assert.rejects(sendNative(click, assert.fail), { reason: 'window_changed' });
+  await observeNative();
+  const moved = await sendNative({ kind: 'mouse.move', x: 1, y: 2 }, uiaSpawn({
+    ok: true, kind: 'mouse.move', eventsSent: 0, inputTick: 123, cursorAfter: { x: 1, y: 2 }, guardFailure: 'input_changed'
+  }));
+  assert.equal(moved.inputGuard.ready, false);
+  assert.equal(moved.inputGuard.reason, 'input_changed');
+  await assert.rejects(sendNative(click, assert.fail), { reason: 'input_changed' });
+  for (const reason of ['cursor_changed', 'keyboard_changed', 'expired', 'displays_changed', 'private label', '__proto__']) {
+    await observeNative();
+    const expected = ['private label', '__proto__'].includes(reason) ? 'frame_required' : reason;
+    await assert.rejects(sendNative(click, uiaSpawn({ ok: false, code: 'DESKTOP_FOCUS_CHANGED', reason })),
+      { code: 'DESKTOP_FOCUS_CHANGED', reason: expected, status: 409 });
+    await assert.rejects(sendNative(click, assert.fail), { reason: 'consumed' });
+  }
+});
+
+test('frame pixels map to a negative desktop origin, and out-of-frame moves fail closed', async () => {
+  await observeNative();
+  const requests = [];
+  const input = { kind: 'mouse.move', coordinateSpace: 'frame', x: 32, y: 40 };
+  await sendNative(input, uiaSpawn({ ok: true, kind: input.kind, eventsSent: 0, cursorAfter: { x: -1888, y: -60 } }, requests));
+  assert.deepEqual([requests[0].x, requests[0].y], [-1888, -60]);
+  assert.equal(input.x, 32);
+  for (const patch of [{ x: -1 }, { y: -1 }, { x: nativeBounds.width }, { y: nativeBounds.height }]) {
+    await observeNative();
+    await assert.rejects(sendNative({ ...input, ...patch }, assert.fail), { code: 'DESKTOP_FOCUS_CHANGED' });
+  }
+});
+
+test('native frames expose monitor rectangles and reject moves into gaps in either coordinate space', async () => {
+  const monitors = [
+    { x: -1920, y: -100, width: 1920, height: 1080, primary: false },
+    { x: 0, y: 0, width: 1920, height: 1080, primary: true }
+  ];
+  for (const point of [{ x: 0, y: -1 }, { coordinateSpace: 'frame', x: 1920, y: 99 }]) {
+    const frame = await observeNative({ bounds: { ...nativeBounds, monitors } });
+    assert.deepEqual(desktopBridgeFramePayload(frame).bounds.monitors, monitors);
+    await assert.rejects(sendNative({ kind: 'mouse.move', ...point }, assert.fail), { code: 'DESKTOP_FOCUS_CHANGED' });
+  }
+});
+
+test('only the verified clicked edit can receive one immediate text action, without exposing native identifiers', async () => {
+  const clickedEdit = { window: '1:2:3:8', keyboard: '1:9', inputTick: 12345 };
+  const click = async (edit = clickedEdit, button = 'left') => {
+    await observeNative();
+    return sendNative({ kind: 'mouse.click', button, clickedEdit },
+      uiaSpawn({ ok: true, kind: 'mouse.click', eventsSent: 2, clickedEdit: edit }));
+  };
+  const text = { kind: 'text.type', text: 'Hi' };
+  const stale = { code: 'DESKTOP_FOCUS_CHANGED' };
+  const result = await click();
+  assert.equal(result.typingReady, true);
+  assert.doesNotMatch(JSON.stringify(result), /1:2:3:8|1:9|inputTick/);
+  const requests = [];
+  await sendNative(text, uiaSpawn({ ok: true, kind: text.kind, eventsSent: 4 }, requests));
+  assert.equal(requests[0].target.keyboard, clickedEdit.keyboard);
+  assert.equal(requests[0].target.window, clickedEdit.window);
+  assert.equal(requests[0].target.inputTick, clickedEdit.inputTick);
+  await assert.rejects(sendNative(text, assert.fail), stale);
+  await click();
+  await assert.rejects(sendNative({ kind: 'key.press', key: 'Enter' }, assert.fail), stale);
+  await click();
+  await assert.rejects(sendNative(text, uiaSpawn({ ok: false, code: 'DESKTOP_FOCUS_CHANGED' })), stale);
+  for (const edit of [null, { ...clickedEdit, window: '1:2:5:8' }, { ...clickedEdit, keyboard: null }, { ...clickedEdit, inputTick: -1 }]) {
+    assert.equal((await click(edit)).typingReady, false);
+    await assert.rejects(sendNative(text, assert.fail), stale);
+  }
+  assert.equal((await click(clickedEdit, 'right')).typingReady, false);
+  await assert.rejects(sendNative(text, assert.fail), stale);
+});
+
+test('raw input rejects missing, password, changed and expired-session targets before dispatch', async () => {
+  const input = { kind: 'text.type', text: 'Hi' };
+  const stale = { code: 'DESKTOP_FOCUS_CHANGED', status: 409 };
+  await observeNative({ window: null });
+  await assert.rejects(sendNative(input, assert.fail), { ...stale, reason: 'window_unavailable' });
+  await observeNative({ keyboard: null });
+  await assert.rejects(sendNative(input, assert.fail), { ...stale, reason: 'keyboard_unavailable' });
+  for (const inputTick of [null, -1, 0x100000000]) {
+    await observeNative({ inputTick });
+    await assert.rejects(sendNative(input, assert.fail), stale);
+  }
+  await observeNative();
+  await assert.rejects(sendNative({kind:'mouse.move', x:1920, y:0}, assert.fail), { ...stale, reason: 'outside_display' });
+  await observeNative();
+  await assert.rejects(sendNative(input, assert.fail, { ...nativeSession,
+    authorize: () => ({ startedAt: 'focus-session', controlLeaseId: 'lease-b' }) }), { ...stale, reason: 'session_changed' });
+  await observeNative();
+  await assert.rejects(sendNative(input, uiaSpawn({ ok: false, code: 'DESKTOP_FOCUS_CHANGED' })), stale);
+  await assert.rejects(sendNative(input, assert.fail), stale);
+  await observeNative();
+  await coordinateDesktopRequest({ ...nativeSession, observe: true }, () => ({ source: 'owner-browser', capturedAt: new Date().toISOString() }));
+  await assert.rejects(sendNative(input, assert.fail), stale);
 });
 
 test('desktop text and scroll dispatch require a complete native event receipt', async () => {
@@ -227,9 +398,21 @@ test('desktop text and scroll dispatch require a complete native event receipt',
     }).catch((error) => child.emit('error', error));
     return child;
   };
-  assert.equal((await dispatchDesktopInput({ kind: 'text.type', text: 'Hi' }, { platform: 'win32', spawnFn })).eventsSent, 4);
-  assert.equal((await dispatchDesktopInput({ kind: 'mouse.scroll', steps: 2 }, { platform: 'win32', spawnFn })).eventsSent, 1);
+  await observeNative();
+  assert.equal((await sendNative({ kind: 'text.type', text: 'Hi' }, spawnFn)).eventsSent, 4);
+  await observeNative();
+  assert.equal((await sendNative({ kind: 'mouse.scroll', steps: 2 }, spawnFn)).eventsSent, 1);
   assert.deepEqual(receipts, ['text.type', 'mouse.scroll']);
+  for (const failed of [
+    uiaSpawn({ ok: true, kind: 'text.type', eventsSent: 3 }),
+    uiaSpawn(null, [], { raw: 'private-native-diagnostic' }),
+    uiaSpawn(null, [], { exitCode: 1, stderr: 'private-native-diagnostic' })
+  ]) {
+    await observeNative();
+    const input = { kind: 'text.type', text: 'Hi' };
+    await assert.rejects(sendNative(input, failed), { code: 'DESKTOP_HELPER_UNVERIFIED', mayHaveApplied: true });
+    await assert.rejects(sendNative(input, assert.fail), { code: 'DESKTOP_FOCUS_CHANGED' });
+  }
 });
 
 function uiaSpawn(response, captured = [], { raw, exitCode = 0, stderr = '' } = {}) {
@@ -250,13 +433,14 @@ function uiaSpawn(response, captured = [], { raw, exitCode = 0, stderr = '' } = 
 test('UI Automation exposes bounded opaque active-window targets and verifies semantic actions', async () => {
   const requestLog = [];
   const targets = await inspectDesktopUia({ linkId: 'link-uia-owner', bridgeStartedAt: 'session-1', platform: 'win32', spawnFn: uiaSpawn({
-    ok: true, operation: 'inspect', windowHandle: 44, windowName: 'Synthetic window', processId: 123,
+    ok: true, operation: 'inspect', windowHandle: 44, observation: observationFor(44), windowName: 'Synthetic window', processId: 123,
     controls: [{ runtimeId: [1, 2, 3], name: 'Remember me', automationId: 'remember', controlType: 'CheckBox', bounds: { x: 1, y: 2, width: 20, height: 20 }, enabled: true, supports: { toggle: true } }], truncated: false
   }, requestLog) });
   assert.equal(targets.window.name, 'Synthetic window');
   assert.equal(targets.controls.length, 1);
   assert.equal(targets.controls[0].name, 'Remember me');
   assert.equal(Object.hasOwn(targets.controls[0], 'runtimeId'), false);
+  assert.doesNotMatch(JSON.stringify(targets), /observation|inputTick|keyboard/);
   const result = await actDesktopUia({ kind: 'toggle', targetKey: targets.controls[0].targetKey, expected: true }, {
     linkId: 'link-uia-owner', bridgeStartedAt: 'session-1', platform: 'win32',
     spawnFn: uiaSpawn({ ok: true, operation: 'toggle', verified: true, changed: true }, requestLog)
@@ -265,16 +449,18 @@ test('UI Automation exposes bounded opaque active-window targets and verifies se
   assert.equal(result.action, 'toggle');
   assert.equal(result.verified, true);
   assert.equal(result.changed, true);
+  const expiresAt = requestLog[1].expiresAt;
+  assert.ok(Number.isSafeInteger(expiresAt) && expiresAt > Date.now());
   assert.deepEqual(requestLog, [
     { operation: 'inspect' },
-    { operation: 'toggle', windowHandle: 44, runtimeId: [1, 2, 3], fingerprint: { name: 'Remember me', automationId: 'remember', controlType: 'CheckBox', bounds: { x: 1, y: 2, width: 20, height: 20 } }, expected: true }
+    { operation: 'toggle', windowHandle: 44, observation: observationFor(44), expiresAt, runtimeId: [1, 2, 3], fingerprint: { name: 'Remember me', automationId: 'remember', controlType: 'CheckBox', bounds: { x: 1, y: 2, width: 20, height: 20 } }, expected: true }
   ]);
   assert.equal(Number.isFinite(Date.parse(result.actedAt)), true);
 });
 
 test('UI Automation text values require a previously advertised target and never echo the value', async () => {
   const targets = await inspectDesktopUia({ linkId: 'link-uia-text', bridgeStartedAt: 'session-text', platform: 'win32', spawnFn: uiaSpawn({
-    ok: true, operation: 'inspect', windowHandle: 47, controls: [{ runtimeId: [8], name: 'Search', controlType: 'Edit', bounds: { x: 2, y: 4, width: 50, height: 20 }, enabled: true, supports: { setValue: true } }]
+    ok: true, operation: 'inspect', windowHandle: 47, observation: observationFor(47), controls: [{ runtimeId: [8], name: 'Search', controlType: 'Edit', bounds: { x: 2, y: 4, width: 50, height: 20 }, enabled: true, supports: { setValue: true } }]
   }) });
   const captured = [];
   const result = await actDesktopUia({ kind: 'set-value', targetKey: targets.controls[0].targetKey, value: 'synthetic query' }, {
@@ -284,11 +470,13 @@ test('UI Automation text values require a previously advertised target and never
   assert.equal(result.verified, true);
   assert.equal(Object.hasOwn(result, 'value'), false);
   assert.equal(captured[0].value, 'synthetic query');
+  assert.deepEqual(captured[0].observation, observationFor(47));
+  assert.ok(captured[0].expiresAt > Date.now());
 });
 
 test('UI Automation inspection is capped by both control count and serialized bytes', async () => {
   const controls = Array.from({ length: 128 }, (_, index) => ({ runtimeId: [index + 1], name: 'N'.repeat(160), automationId: 'A'.repeat(100), controlType: 'ControlType.Custom', enabled: true, bounds: { x: 1, y: 2, width: 30, height: 40 }, supports: { toggle: false, setValue: false } }));
-  const result = await inspectDesktopUia({ linkId: 'link-uia-bounds', bridgeStartedAt: 'session-bounds', platform: 'win32', spawnFn: uiaSpawn({ ok: true, operation: 'inspect', windowHandle: 48, windowName: 'W'.repeat(500), controls, truncated: true }) });
+  const result = await inspectDesktopUia({ linkId: 'link-uia-bounds', bridgeStartedAt: 'session-bounds', platform: 'win32', spawnFn: uiaSpawn({ ok: true, operation: 'inspect', windowHandle: 48, observation: observationFor(48), windowName: 'W'.repeat(500), controls, truncated: true }) });
   assert.ok(result.controls.length <= 128);
   assert.ok(Buffer.byteLength(JSON.stringify(result), 'utf8') <= 16 * 1024);
   assert.equal(result.truncated, true);
@@ -296,16 +484,16 @@ test('UI Automation inspection is capped by both control count and serialized by
 
 test('UI Automation rejects unsupported actions and invalid text without dispatch', async () => {
   const targets = await inspectDesktopUia({ linkId: 'link-uia-validation', bridgeStartedAt: 'session-2', platform: 'win32', spawnFn: uiaSpawn({
-    ok: true, operation: 'inspect', windowHandle: 45, controls: [{ runtimeId: [9], name: '', automationId: '', controlType: 'Edit', bounds: { x: 2, y: 4, width: 50, height: 20 }, enabled: true, supports: { setValue: true } }]
+    ok: true, operation: 'inspect', windowHandle: 45, observation: observationFor(45), controls: [{ runtimeId: [9], name: '', automationId: '', controlType: 'Edit', bounds: { x: 2, y: 4, width: 50, height: 20 }, enabled: true, supports: { setValue: true } }]
   }) });
-  await assert.rejects(() => actDesktopUia({ kind: 'invoke', targetKey: targets.controls[0].targetKey }, { linkId: 'link-uia-validation', bridgeStartedAt: 'session-2', platform: 'win32', spawnFn: () => { throw new Error('must not dispatch'); } }), /only verified toggle and set-value/);
+  await assert.rejects(() => actDesktopUia({ kind: 'invoke', targetKey: targets.controls[0].targetKey }, { linkId: 'link-uia-validation', bridgeStartedAt: 'session-2', platform: 'win32', spawnFn: () => { throw new Error('must not dispatch'); } }), /not an invokable button/);
   await assert.rejects(() => actDesktopUia({ kind: 'set-value', targetKey: targets.controls[0].targetKey, value: 'bad\u0007text' }, { linkId: 'link-uia-validation', bridgeStartedAt: 'session-2', platform: 'win32', spawnFn: () => { throw new Error('must not dispatch'); } }), /printable characters/);
   await assert.rejects(() => actDesktopUia({ kind: 'toggle', targetKey: targets.controls[0].targetKey, expected: true }, { linkId: 'link-uia-validation', bridgeStartedAt: 'session-2', platform: 'win32', spawnFn: () => { throw new Error('unadvertised action must not dispatch'); } }), /does not support a toggle/);
 });
 
 test('UI Automation targets expire across Link, session, and takeover lifecycle', async () => {
   const targets = await inspectDesktopUia({ linkId: 'link-uia-bound', bridgeStartedAt: 'session-a', platform: 'win32', spawnFn: uiaSpawn({
-    ok: true, operation: 'inspect', windowHandle: 46, controls: [{ runtimeId: [7], name: 'Switch', controlType: 'Button', bounds: { x: 2, y: 4, width: 50, height: 20 }, enabled: true, supports: { toggle: true } }]
+    ok: true, operation: 'inspect', windowHandle: 46, observation: observationFor(46), controls: [{ runtimeId: [7], name: 'Switch', controlType: 'Button', bounds: { x: 2, y: 4, width: 50, height: 20 }, enabled: true, supports: { toggle: true } }]
   }) });
   const stale = await actDesktopUia({ kind: 'toggle', targetKey: targets.controls[0].targetKey, expected: true }, { linkId: 'link-uia-other', bridgeStartedAt: 'session-a', platform: 'win32', spawnFn: () => { throw new Error('stale target must not dispatch'); } });
   assert.equal(stale.verified, false);
@@ -315,14 +503,14 @@ test('UI Automation targets expire across Link, session, and takeover lifecycle'
   const cleared = await actDesktopUia({ kind: 'toggle', targetKey: targets.controls[0].targetKey, expected: true }, { linkId: 'link-uia-bound', bridgeStartedAt: bridge.startedAt, platform: 'win32', spawnFn: () => { throw new Error('lifecycle change must clear targets'); } });
   assert.equal(cleared.verified, false);
   const afterResumeInspection = await inspectDesktopUia({ linkId: 'link-uia-bound', bridgeStartedAt: bridge.startedAt, platform: 'win32', spawnFn: uiaSpawn({
-    ok: true, operation: 'inspect', windowHandle: 46, controls: [{ runtimeId: [7], name: 'Switch', controlType: 'Button', bounds: { x: 2, y: 4, width: 50, height: 20 }, enabled: true, supports: { toggle: true } }]
+    ok: true, operation: 'inspect', windowHandle: 46, observation: observationFor(46), controls: [{ runtimeId: [7], name: 'Switch', controlType: 'Button', bounds: { x: 2, y: 4, width: 50, height: 20 }, enabled: true, supports: { toggle: true } }]
   }) });
   const taken = takeDesktopControl(bridge);
   const afterTakeover = await actDesktopUia({ kind: 'toggle', targetKey: afterResumeInspection.controls[0].targetKey, expected: true }, { linkId: 'link-uia-bound', bridgeStartedAt: bridge.startedAt, platform: 'win32', spawnFn: () => { throw new Error('owner takeover must clear targets'); } });
   assert.equal(afterTakeover.verified, false);
   const resumed = resumeDesktopControl(taken);
   const afterResume = await inspectDesktopUia({ linkId: 'link-uia-bound', bridgeStartedAt: resumed.startedAt, platform: 'win32', spawnFn: uiaSpawn({
-    ok: true, operation: 'inspect', windowHandle: 46, controls: [{ runtimeId: [7], name: 'Switch', controlType: 'Button', bounds: { x: 2, y: 4, width: 50, height: 20 }, enabled: true, supports: { toggle: true } }]
+    ok: true, operation: 'inspect', windowHandle: 46, observation: observationFor(46), controls: [{ runtimeId: [7], name: 'Switch', controlType: 'Button', bounds: { x: 2, y: 4, width: 50, height: 20 }, enabled: true, supports: { toggle: true } }]
   }) });
   stopDesktopBridge(resumed);
   const afterStop = await actDesktopUia({ kind: 'toggle', targetKey: afterResume.controls[0].targetKey, expected: true }, { linkId: 'link-uia-bound', bridgeStartedAt: resumed.startedAt, platform: 'win32', spawnFn: () => { throw new Error('stop must clear targets'); } });
@@ -332,7 +520,7 @@ test('UI Automation targets expire across Link, session, and takeover lifecycle'
 test('UI Automation inspection returns the existing screenshot fallback when no accessible tree is usable', async () => {
   const result = await inspectDesktopUia({ linkId: 'link-uia-fallback', bridgeStartedAt: 'session-fallback', platform: 'win32', spawnFn: uiaSpawn({ ok: false, fallback: 'screenshot-coordinate', reason: 'Synthetic inaccessible window.' }) });
   assert.deepEqual(result, { ok: true, fallback: 'screenshot-coordinate', reason: 'Synthetic inaccessible window.' });
-  const target = await inspectDesktopUia({ linkId: 'link-uia-fallback', bridgeStartedAt: 'session-fallback', platform: 'win32', spawnFn: uiaSpawn({ ok: true, operation: 'inspect', windowHandle: 49, controls: [{ runtimeId: [11], name: 'Check', controlType: 'CheckBox', bounds: { x: 1, y: 2, width: 20, height: 20 }, enabled: true, supports: { toggle: true } }] }) });
+  const target = await inspectDesktopUia({ linkId: 'link-uia-fallback', bridgeStartedAt: 'session-fallback', platform: 'win32', spawnFn: uiaSpawn({ ok: true, operation: 'inspect', windowHandle: 49, observation: observationFor(49), controls: [{ runtimeId: [11], name: 'Check', controlType: 'CheckBox', bounds: { x: 1, y: 2, width: 20, height: 20 }, enabled: true, supports: { toggle: true } }] }) });
   const uncertain = await actDesktopUia({ kind: 'toggle', targetKey: target.controls[0].targetKey, expected: true }, { linkId: 'link-uia-fallback', bridgeStartedAt: 'session-fallback', platform: 'win32', spawnFn: uiaSpawn({ ok: false, fallback: 'screenshot-coordinate', reason: 'Synthetic postcondition unavailable.', mayHaveApplied: true }) });
   assert.equal(uncertain.verified, false);
   assert.equal(uncertain.mayHaveApplied, true);
@@ -343,7 +531,7 @@ test('UI Automation helper failures return bounded guidance without native diagn
     uiaSpawn(null, [], { raw: 'private-native-diagnostic' }),
     uiaSpawn(null, [], { raw: '', exitCode: 1, stderr: 'private-native-diagnostic' }),
     uiaSpawn({ ok: true, operation: 'toggle', controls: [] }),
-    uiaSpawn({ ok: true, operation: 'inspect', windowHandle: 44, controls: [null, false, []] })
+    uiaSpawn({ ok: true, operation: 'inspect', windowHandle: 44, observation: observationFor(44), controls: [null, false, []] })
   ]) {
     const result = await inspectDesktopUia({ linkId: 'failure-test', bridgeStartedAt: 'session', platform: 'win32', spawnFn });
     assert.equal(result.fallback, 'screenshot-coordinate');
@@ -361,7 +549,7 @@ test('unverified dispatched UIA actions invalidate their targets and prohibit bl
     uiaSpawn({ ok: false, fallback: 'screenshot-coordinate', mayHaveApplied: true })
   ]) {
     const options = { linkId: 'failure-test', bridgeStartedAt: 'session', platform: 'win32' };
-    const tree = await inspectDesktopUia({ ...options, spawnFn: uiaSpawn({ ok: true, operation: 'inspect', windowHandle: 44, controls: [{ runtimeId: [1], bounds: { x: 1, y: 2, width: 20, height: 20 }, supports: { toggle: true } }] }) });
+    const tree = await inspectDesktopUia({ ...options, spawnFn: uiaSpawn({ ok: true, operation: 'inspect', windowHandle: 44, observation: observationFor(44), controls: [{ runtimeId: [1], bounds: { x: 1, y: 2, width: 20, height: 20 }, supports: { toggle: true } }] }) });
     const action = { kind: 'toggle', targetKey: tree.controls[0].targetKey, expected: true };
     const result = await actDesktopUia(action, { ...options, spawnFn: failedSpawn });
     assert.equal(result.verified, false);
@@ -466,7 +654,11 @@ test('queued desktop actions recheck owner takeover or revoked authority before 
 });
 
 test('native input revalidates authority after writing its private request but before dispatch', async () => {
-  await assert.rejects(dispatchDesktopInput({ kind: 'text.type', text: 'synthetic' }, { platform: 'win32', authorize() { throw Error('revoked before spawn'); }, spawnFn() { assert.fail('no native helper after revocation'); } }), /revoked before spawn/);
+  await observeNative();
+  let checks = 0;
+  await assert.rejects(sendNative({ kind: 'text.type', text: 'synthetic' }, assert.fail, {
+    ...nativeSession, authorize() { if (++checks === 3) throw Error('revoked before spawn'); return nativeSession.authorize(); }
+  }), /revoked before spawn/);
 });
 
 test('owner takeover and resume require a new observation rather than replaying old input', async () => {

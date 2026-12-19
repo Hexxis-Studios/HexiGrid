@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handleTaskRequest, backgroundTaskConnectionRequirement, parseTaskReview } from '../lib/task-routes.mjs';
+import { dueBackgroundTasks } from '../lib/background-schedule.mjs';
 
 test('assignment review accepts a leading explicit verdict and rejects ambiguous replies', () => {
   assert.deepEqual(parseTaskReview('\n\n**VERDICT: VERIFIED**\nREVIEW: The equation is correct.'), { verdict: 'verified', note: 'The equation is correct.' });
@@ -8,6 +9,7 @@ test('assignment review accepts a leading explicit verdict and rejects ambiguous
   assert.equal(parseTaskReview('REVIEW: The equation is correct.').verdict, 'inconclusive');
   assert.equal(parseTaskReview('VERDICT: VERIFIED\nVERDICT: NEEDS_CHANGES').verdict, 'inconclusive');
   assert.equal(parseTaskReview('The result looks right.\nVERDICT: VERIFIED').verdict, 'inconclusive');
+  assert.equal(parseTaskReview('VERDICT: VERIFIED\nREVIEW:').verdict, 'inconclusive');
 });
 
 function fixture(decision = 'allow') {
@@ -31,6 +33,55 @@ function fixture(decision = 'allow') {
   return { task, state, effects, activeTaskRuns, request, ctx };
 }
 
+test('save a schedule once, wait for the due time and turn it off even during approval', async () => {
+  for (const schedule of [
+    { intervalSeconds: 86400, dailyTime: '08:30', maxRuns: 0 },
+    { intervalSeconds: 3600, maxRuns: 3 },
+    { runAt: new Date(Date.now() + 600000).toISOString() }
+  ]) {
+    const qa = fixture('ask');
+    qa.ctx.canStartOnCreate = () => true;
+    const created = await qa.request({ ...schedule, agentId:'agent-a', prompt:'Summarize messages', startOnSave:true }, 'POST', '/api/tasks');
+    assert.equal(created.status, 201);
+    const task = created.body.task;
+    assert.equal(task.status, 'running');
+    assert.equal(qa.effects.saves, 1);
+    assert.equal(qa.effects.runs.length, 0);
+    const due = Date.parse(task.nextRunAt);
+    assert.ok(due > Date.parse(task.createdAt));
+    if (schedule.runAt) assert.equal(task.nextRunAt, schedule.runAt);
+    if (schedule.dailyTime) assert.equal(new Date(due).getHours(), 8);
+    if (schedule.intervalSeconds === 3600) assert.equal(due - Date.parse(task.createdAt), 3600000);
+    const eligible = time => dueBackgroundTasks(qa.state.tasks, qa.activeTaskRuns, {}, time).map(t => t.id);
+    assert.deepEqual(eligible(due - 1), []);
+    assert.deepEqual(eligible(due), [task.id]);
+    const saved = qa.state.tasks[0];
+    if (schedule.dailyTime) Object.assign(saved, {status:'waiting_approval', scheduleAwaitingApproval:true});
+    const off = await qa.request({status:'paused'}, 'PATCH', '/api/tasks/' + task.id);
+    assert.equal(off.status, 200);
+    assert.equal(saved.nextRunAt, null);
+    assert.ok(!saved.scheduleAwaitingApproval);
+    assert.deepEqual(eligible(due + 3600000), []);
+  }
+});
+
+test('automatic activation respects a denied policy, route authority, connection readiness and drafts', async () => {
+  const body = { agentId:'agent-a', intervalSeconds:900, prompt:'Check updates', startOnSave:true, approved:true };
+  for (const failure of ['permission', 'deny', 'connection']) {
+    const qa = fixture(failure === 'deny' ? 'deny' : 'allow');
+    qa.ctx.canStartOnCreate = () => failure !== 'permission';
+    if (failure === 'connection') qa.ctx.taskConnectionReadiness = () => 'Unavailable model';
+    const result = await qa.request(body, 'POST', '/api/tasks');
+    assert.equal(result.status, failure === 'connection' ? 409 : 403);
+    assert.equal(qa.state.tasks.length, 1);
+    assert.equal(qa.effects.saves, 0);
+  }
+  const qa = fixture();
+  const draft = await qa.request({...body, status:'paused'}, 'POST', '/api/tasks');
+  assert.equal(draft.body.task.status, 'paused');
+  assert.equal(draft.body.task.nextRunAt, null);
+});
+
 test('task creation rechecks agent authority before changing canonical state', async () => {
   const qa = fixture();
   qa.ctx.beforeTaskCreate = () => { throw Object.assign(new Error('Task grant revoked.'), { status: 403 }); };
@@ -38,6 +89,23 @@ test('task creation rechecks agent authority before changing canonical state', a
   assert.equal(qa.state.tasks.length, 1);
   assert.equal(qa.effects.saves, 0);
   assert.equal(qa.effects.receipts.length, 0);
+});
+
+test('acceptance criteria follow the assignment and lock once work is accepted', async () => {
+  const qa = fixture();
+  const body = { kind: 'assignment', agentId: 'agent-a', reviewerAgentId: 'agent-a',
+    prompt: 'Write a checklist.', acceptanceCriteria: 'Include three steps and the file path.' };
+  assert.equal((await qa.request({ ...body, kind: 'automation' }, 'POST', '/api/tasks')).status, 400);
+  const created = await qa.request(body, 'POST', '/api/tasks');
+  assert.equal(created.status, 201);
+  assert.equal(created.body.task.acceptanceCriteria, body.acceptanceCriteria);
+  const path = '/api/tasks/' + created.body.task.id;
+  assert.equal((await qa.request({ acceptanceCriteria: 'Include a fourth step.' }, 'PATCH', path)).status, 200);
+  const saved = qa.state.tasks.find(task => task.id === created.body.task.id);
+  saved.status = 'awaiting_review';
+  assert.equal((await qa.request({ acceptanceCriteria: 'Change the finish line.' }, 'PATCH', path)).status, 409);
+  assert.equal((await qa.request({ reviewerAgentId: 'agent-a' }, 'PATCH', path)).status, 200);
+  assert.equal(saved.acceptanceCriteria, 'Include a fourth step.');
 });
 
 test('only the owner can configure an automation destination containing its agent', async () => {
@@ -83,7 +151,9 @@ test('only a local owner can link an assignment to an active chat', async () => 
   assert.equal((await qa.request({ ...body, originRoomId: 'room-archived' }, 'POST', '/api/tasks')).status, 400);
   assert.equal((await qa.request({ ...body, kind: 'automation' }, 'POST', '/api/tasks')).status, 400);
   assert.equal(qa.effects.saves, 0);
-  const created = await qa.request(body, 'POST', '/api/tasks');
+  assert.equal((await qa.request(body, 'POST', '/api/tasks')).status, 409);
+  assert.equal(qa.effects.saves, 0);
+  const created = await qa.request({ ...body, originProjectId: 'project-real' }, 'POST', '/api/tasks');
   assert.equal(created.status, 201);
   assert.equal(created.body.task.originRoomId, 'room-active');
   assert.equal(created.body.task.originProjectId, 'project-real');
@@ -302,4 +372,59 @@ test('background model requirement preserves combined edits and current policy d
   assert.equal((await denied.request({ status: 'running' })).status, 403);
   qa.ctx.runTaskOnce = async () => ({ ok: false, connectionRequired: true, error: 'Choose connection.' });
   assert.equal((await qa.request({}, 'POST', '/api/tasks/task-a/run')).status, 409);
+});
+
+test('a one-time reminder waits for its exact due time under both approval profiles', async () => {
+  const {dueBackgroundTasks}=await import('../lib/background-schedule.mjs');
+  for (const policy of ['allow','ask']) {
+    const {request,state,effects}=fixture(policy);
+    const due=Date.now()+86400000;
+    const runAt=new Date(due).toISOString();
+    const draft={agentId:'agent-a',prompt:'Remind me to check the studio',runAt};
+    for(const invalid of [{runAt:'tomorrow'},{runAt:'2020-01-01T00:00:00Z'},{intervalSeconds:60},{maxRuns:0}])
+      assert.equal((await request({...draft,...invalid},'POST','/api/tasks')).status,400);
+    assert.equal((await request(draft,'POST','/api/tasks')).status,201);
+    const task=state.tasks[0];
+    assert.equal(task.status,'paused');
+    assert.equal((await request({status:'running'},'PATCH','/api/tasks/'+task.id)).status,200);
+    assert.equal(task.nextRunAt,runAt);
+    assert.equal(effects.runs.length,0);
+    assert.deepEqual(dueBackgroundTasks([task],new Map(),{},due-1),[]);
+    assert.deepEqual(dueBackgroundTasks([task],new Map(),{},due),[task]);
+  }
+});
+
+test('group initiative is owner-only and pausing withdraws queued check-ins', async () => {
+  const qa=fixture();
+  qa.state.rooms=[{id:'r',agentIds:['agent-a','agent-b'],messages:[]}];
+  qa.ctx.ownerCanConfigureInitiative=qa.ctx.ownerCanLinkRoom=()=>true;
+  const body={kind:'automation',agentId:'agent-a',prompt:'Ask about the garden.',intervalSeconds:3600,
+    initiativeMode:true,deliveryRoomId:'r',startConversations:true,maxRuns:1};
+  assert.equal((await qa.request(body,'POST','/api/tasks')).status,400);
+  qa.ctx.canSetConversation=()=>true;
+  const result=await qa.request(body,'POST','/api/tasks');
+  assert.equal(result.status,201,JSON.stringify(result.body));
+  const task=qa.state.tasks[0];
+  assert.equal(task.startConversations,true);
+  assert.deepEqual(task.conversationMembers,['agent-a','agent-b']);
+  const turn={initiativeTaskId:task.id,status:'queued'};
+  qa.state.rooms[0].messages.push({linkedTurn:turn});
+  assert.equal((await qa.request({status:'paused'},'PATCH','/api/tasks/'+task.id)).status,200);
+  assert.equal(turn.status,'cancelled');
+});
+
+test('stale task edits and actions cannot overwrite another window, even at the same timestamp', async () => {
+  const qa = fixture();
+  qa.ctx.now = () => '2026-01-01';
+  const { editRevision: expectedRevision } = (await qa.request({ name: 'First' })).body.task;
+  const pending = qa.request({ name: 'Lost edit' });
+  qa.task.prompt = 'Concurrent edit';
+  assert.equal((await pending).status, 409);
+  assert.equal((await qa.request({ name: 'Lost edit', expectedRevision })).status, 409);
+  for (const action of ['run', 'cancel']) {
+    assert.equal((await qa.request({ expectedRevision }, 'POST', '/api/tasks/task-a/' + action)).status, 409);
+  }
+  assert.equal(qa.task.name, 'First');
+  assert.equal(qa.effects.saves, 1);
+  assert.equal(qa.effects.runs.length, 0);
 });

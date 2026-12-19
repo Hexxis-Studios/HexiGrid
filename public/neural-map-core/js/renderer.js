@@ -48,7 +48,7 @@ class Renderer {
       const l = Math.sqrt(s.x*s.x+s.y*s.y+s.z*s.z);
       if (l < 12) continue;
       const p = this.camera.project(s.x, s.y, s.z);
-      if (p.behind) continue;
+      if (p.behind || p.sx < -2 || p.sy < -2 || p.sx > this.W+2 || p.sy > this.H+2) continue;
       ctx.beginPath();
       ctx.arc(p.sx, p.sy, 0.9, 0, Math.PI*2);
       ctx.fillStyle = this.lightTheme
@@ -194,19 +194,14 @@ class Renderer {
     for (const e of ns.displayEdges()) {
       const na = this.frameNodes.get(e.aId), nb = this.frameNodes.get(e.bId);
       if (!na || !nb) continue;
-      const pa = ns.npos(na, t), pb = ns.npos(nb, t);
-      const ppa = this.camera.project(pa.x,pa.y,pa.z);
-      const ppb = this.camera.project(pb.x,pb.y,pb.z);
+      const ppa = this.framePoints.get(na.id), ppb = this.framePoints.get(nb.id);
       if (ppa.behind && ppb.behind) continue;
       const weight = e.weight || 0.5;
       const op = e.op * (0.32 + act*0.2 + na.flash*0.28 + nb.flash*0.28) * (0.5+weight*0.5) * (this.lightTheme ? 1.35 : 1);
       const ec = edgeColors[e.type || 'RELATED'];
-      let style;
-      if (ec) {
-        style = `rgba(${ec[0]},${ec[1]},${ec[2]},${op})`;
-      }
       const g = ctx.createLinearGradient(ppa.sx,ppa.sy,ppb.sx,ppb.sy);
       if (ec) {
+        const style = `rgba(${ec[0]},${ec[1]},${ec[2]},${op})`;
         g.addColorStop(0, style); g.addColorStop(1, style);
       } else {
         g.addColorStop(0, `hsla(${na.ti.hue},80%,${this.lightTheme ? 33 : 55}%,${op})`);
@@ -215,15 +210,15 @@ class Renderer {
       ctx.beginPath(); ctx.moveTo(ppa.sx,ppa.sy); ctx.lineTo(ppb.sx,ppb.sy);
       ctx.strokeStyle = g;
       // Proposed memory links and contradictions are dashed to show they are not settled facts.
-      if (e.type === 'CONTRADICTS' || e.type === 'PROPOSED') {
+      const dashed = e.type === 'CONTRADICTS' || e.type === 'PROPOSED';
+      if (dashed) {
         ctx.setLineDash(e.type === 'PROPOSED' ? [3,4] : [4,4]);
         ctx.lineWidth = 1.2 * weight;
       } else {
-        ctx.setLineDash([]);
         ctx.lineWidth = 0.75 + 0.55 * weight;
       }
       ctx.stroke();
-      ctx.setLineDash([]);
+      if (dashed) ctx.setLineDash([]);
     }
   }
 
@@ -231,11 +226,10 @@ class Renderer {
   drawVeins(ns, t) {
     const ctx = this.ctx;
     const act = ns.activation;
-    for (const n of ns.displayNodes()) {
+    const origin = this.camera.project(0,0,0);
+    for (const n of this.frameNodes.values()) {
       if (n.op < 0.02) continue;
-      const np  = ns.npos(n, t);
-      const pts = [[0,0,0], ...n.wpts, [np.x,np.y,np.z]];
-      const sp  = pts.map(p => this.camera.project(p[0],p[1],p[2]));
+      const sp = [origin, ...n.wpts.map(p => this.camera.project(p[0],p[1],p[2])), this.framePoints.get(n.id)];
       const op  = n.op * (0.10 + act*0.08 + n.flash*0.30);
       ctx.beginPath();
       ctx.moveTo(sp[0].sx, sp[0].sy);
@@ -257,9 +251,9 @@ class Renderer {
 
     // Hover detection
     let hovered = null, bestD = 999;
-    for (const n of ns.displayNodes()) {
+    for (const n of this.frameNodes.values()) {
       if (n.op < 0.5) continue;
-      const np = ns.npos(n,t), p = this.camera.project(np.x,np.y,np.z);
+      const p = this.framePoints.get(n.id);
       if (p.behind) continue;
       const hitR = Math.max(14, 8*p.d*4);
       const dd   = Math.hypot(p.sx-mouseX, p.sy-mouseY);
@@ -268,11 +262,10 @@ class Renderer {
     this.hoveredNode = hovered;
 
     // Sort back-to-front
-    const sorted = Array.from(this.frameNodes.values(), n => {
-      const point = ns.npos(n,t);
-      return { n, p: this.camera.project(point.x, point.y, point.z) };
-    }).sort((a,b) => b.p.z - a.p.z);
+    const sorted = Array.from(this.frameNodes.values(), n => ({ n, p: this.framePoints.get(n.id) }))
+      .sort((a,b) => b.p.z - a.p.z);
     const labels = [];
+    const colors = new Map(), glows = new Map();
 
     for (const { n, p } of sorted) {
       if (n.op < 0.02) continue;
@@ -285,17 +278,27 @@ class Renderer {
       const r    = Math.max(3, 6*p.d*(1 + fl*0.4 + (isSel?0.6:0) + (isHov?0.28:0)));
       const hue  = n.ti.hue;
 
-      // Glow
-      const g = ctx.createRadialGradient(p.sx,p.sy,0,p.sx,p.sy,r*4);
-      g.addColorStop(0, `hsla(${hue},92%,${this.lightTheme ? 36+fl*8 : 60+fl*18}%,${n.op*(0.85+act*0.15)})`);
-      g.addColorStop(0.3, `hsla(${hue},80%,${this.lightTheme ? 35 : 44}%,${n.op*0.28})`);
-      g.addColorStop(1, `hsla(${hue},70%,34%,0)`);
-      ctx.beginPath(); ctx.arc(p.sx,p.sy,r*4,0,Math.PI*2);
+      // At phone scale most nodes share the minimum radius. Reuse each
+      // type's gradient only within this frame so theme and activity stay live.
+      const common = r===3 && !fl && n.op===1;
+      const x = common ? 0 : p.sx, y = common ? 0 : p.sy;
+      let g = common && glows.get(hue);
+      if (!g) {
+        g = ctx.createRadialGradient(x,y,0,x,y,r*4);
+        g.addColorStop(0, `hsla(${hue},92%,${this.lightTheme ? 36+fl*8 : 60+fl*18}%,${n.op*(0.85+act*0.15)})`);
+        g.addColorStop(0.3, `hsla(${hue},80%,${this.lightTheme ? 35 : 44}%,${n.op*0.28})`);
+        g.addColorStop(1, `hsla(${hue},70%,34%,0)`);
+        if (common) glows.set(hue, g);
+      }
+      if (common) ctx.translate(p.sx,p.sy);
+      ctx.beginPath(); ctx.arc(x,y,r*4,0,Math.PI*2);
       ctx.fillStyle = g; ctx.fill();
+      if (common) ctx.translate(-p.sx,-p.sy);
 
       // Core dot
       ctx.beginPath(); ctx.arc(p.sx,p.sy,r,0,Math.PI*2);
-      ctx.fillStyle = nodeDisplayColor(n.ti);
+      if (!colors.has(n.ti)) colors.set(n.ti, nodeDisplayColor(n.ti));
+      ctx.fillStyle = colors.get(n.ti);
       ctx.globalAlpha = n.op;
       ctx.fill();
       ctx.globalAlpha = 1;
@@ -358,7 +361,14 @@ class Renderer {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.W, this.H); // transparent — slime shows through
 
-    this.frameNodes = new Map(ns.displayNodes().map(node => [node.id, node]));
+    // All layers use this frame's camera pose, including the hover target.
+    this.frameNodes = new Map();
+    this.framePoints = new Map();
+    for (const node of ns.displayNodes()) {
+      const point = ns.npos(node, t);
+      this.frameNodes.set(node.id, node);
+      this.framePoints.set(node.id, this.camera.project(point.x, point.y, point.z));
+    }
     this.drawStars(t);
     this.drawEdges(ns, t);
     this.drawVeins(ns, t);
@@ -367,16 +377,19 @@ class Renderer {
     this.drawPulses(ns);
   }
 
-  // ── Click-to-node hit test ────────────────────────────────
-  hitTest(ns, t, mx, my) {
-    let best = null, bestZ = 9999;
+  // Wider touch targets can overlap. Prefer the closest center under a finger.
+  hitTest(ns, t, mx, my, touch = false) {
+    let best = null, bestZ = Infinity, bestDistance = Infinity;
     for (const n of ns.displayNodes()) {
       if (n.op < 0.5) continue;
       const np = ns.npos(n,t);
       const p  = this.camera.project(np.x,np.y,np.z);
       if (p.behind) continue;
       const dd = Math.hypot(p.sx-mx, p.sy-my);
-      if (dd < Math.max(10, 6*p.d*4) && p.z < bestZ) { bestZ = p.z; best = n; }
+      if (dd >= Math.max(touch ? 22 : 10, 6*p.d*4)) continue;
+      if (touch && dd !== bestDistance ? dd < bestDistance : p.z < bestZ) {
+        bestZ = p.z; bestDistance = dd; best = n;
+      }
     }
     return best;
   }

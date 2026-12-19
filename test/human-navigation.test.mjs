@@ -22,7 +22,7 @@ function refreshFixture(source, overrides) {
 test('human destinations accept known hashes and reject arbitrary selectors', async () => {
   const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   const start = source.indexOf('function viewFromHash(');
-  const end = source.indexOf('\nfunction ensureNeuralMap(', start);
+  const end = source.indexOf('\nfunction showView(', start);
   const context = vm.createContext({ document: { getElementById: id => ['view-room','view-overview','view-agents','view-memory','view-tasks'].includes(id) ? {} : null } });
   vm.runInContext(source.slice(start, end), context);
   for (const name of ['agents','memory','tasks']) assert.equal(context.viewFromHash(`#${name}`), name);

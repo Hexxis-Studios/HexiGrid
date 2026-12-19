@@ -6,9 +6,9 @@ test('an addressed agent gets one correction when its first reply safely abstain
   const calls = [];
   const response = await respondToDirectRoomRequest(async (context, options) => {
     calls.push({context, options});
-    return calls.length === 1 ? {ok:true, content:'[NO_REPLY]', retryWithoutSideEffects:true} : {ok:true, content:'Serenity, can you check this?'};
+    return calls.length === 1 ? {ok:true, content:'[NO_REPLY]', retryWithoutSideEffects:true} : {ok:true, content:'Aster, can you check this?'};
   }, 'conversation', {roomId:'room'}, {addressed:true});
-  assert.equal(response.content, 'Serenity, can you check this?');
+  assert.equal(response.content, 'Aster, can you check this?');
   assert.equal(calls.length, 2);
   assert.match(calls[1].context, /directly addressed you/);
   assert.equal(calls[1].options.roomId, 'room');

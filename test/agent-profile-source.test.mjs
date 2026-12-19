@@ -2,6 +2,51 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
+import { publicPolicyCatalog } from '../public/policy.mjs';
+import * as chatModes from '../public/chat-work-mode.mjs';
+
+test('Gmail profile controls bind before the app defines its selector helper', async () => {
+  const source = await readFile(new URL('../public/agent-ui.js', import.meta.url), 'utf8');
+  const listeners = new Map();
+  const button = { disabled: false };
+  const input = { value: '', reportValidity: () => true };
+  const status = { textContent: '' };
+  const requests = [];
+  const opened = [];
+  const context = vm.createContext({
+    URL,
+    document: {
+      addEventListener() {},
+      querySelector: selector => ({
+        addEventListener: (event, handler) => listeners.set(`${selector}:${event}`, handler)
+      })
+    },
+    window: {
+      addEventListener() {},
+      hexigridDesktop: { openGmailAuthorization: async url => opened.push(url) }
+    },
+    api: async (path, request) => {
+      requests.push([path, JSON.parse(request.body)]);
+      return { authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth', challenge: 'fixture' };
+    }
+  });
+  vm.runInContext(source, context);
+  assert.ok(listeners.has('#ilandsSenderEmail:keydown'));
+  assert.ok(listeners.has('#ilandsDisconnectSender:click'));
+  assert.ok(listeners.has('#ilandsDisconnectReplies:click'));
+  context.$ = selector => ({
+    '#ilandsSenderEmail': input,
+    '#ilandsSenderAuthorizationStatus': status,
+    '#agentModal': { classList: { contains: () => true } }
+  })[selector];
+  vm.runInContext("ilandsEmailDraft.agentId = 'paired-fixture'", context);
+  await listeners.get('#ilandsConnectSender:click')({ currentTarget: button });
+  assert.deepEqual(requests, [['/api/chat-email', {
+    action: 'connect-sender', agentId: 'paired-fixture', email: '', desktop: true
+  }]]);
+  assert.deepEqual(opened, ['https://accounts.google.com/o/oauth2/v2/auth']);
+  assert.equal(button.disabled, false);
+});
 
 test('owner photo framing uses the same bounded square for preview and save', async () => {
   const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -105,9 +150,38 @@ async function createAgentMemoryProfileContext({ workMode = 'converse', api } = 
   return { context, state, elements, calls, notifications };
 }
 
-test('editing a paired profile preserves its Link source, including recovery from an old mislabeled save', async () => {
+test('chat defaults reflect every responder and stay visible under a chat override', async () => {
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const agents = [
+    { id: 'agent-a', name: 'QA <local>' },
+    { id: 'agent-b', name: 'QA linked', approvalPolicy: 'full', transport: 'agent-link' },
+    { id: 'agent-c', name: 'QA review', approvalPolicy: 'review' },
+    { id: 'agent-d', name: 'QA ask', approvalPolicy: 'ask' }
+  ];
+  const state = { data: { agents, settings: { approvalPolicy: 'review' }, policyCatalog: publicPolicyCatalog() } };
+  const code = [
+    source.match(/^const escapeHtml = .*$/m)[0],
+    source.slice(source.indexOf('function agent(agentId)'), source.indexOf('function providerUsesAccountSignIn')),
+    source.slice(source.indexOf('function approvalProfile('), source.indexOf('function renderChatComputerSharing(')),
+    source.slice(source.indexOf('function chatAccessDefaults('), source.indexOf('function renderChatPolicyControls('))
+  ].join('\n');
+  const defaults = vm.runInNewContext(`${code}\nchatAccessDefaults`, { state });
+  assert.equal(defaults({agentIds: ['agent-a']}, chatModes).label, 'Review');
+  assert.equal(defaults({agentIds: ['agent-b']}, chatModes).label, 'Full access');
+  assert.equal(defaults({agentIds: ['agent-a', 'agent-c']}, chatModes).label, 'Review');
+  state.data.settings.approvalPolicy = 'ask';
+  const room = { agentIds: agents.map(member => member.id), approvalPolicy: 'full' };
+  const mixed = defaults(room, chatModes);
+  assert.equal(mixed.label, 'Per agent');
+  assert.match(mixed.details, /Always ask<\/dt><dd>QA &lt;local&gt;, QA ask/);
+  assert.match(mixed.details, /Full access<\/dt><dd>QA linked/);
+  assert.match(mixed.details, /Review<\/dt><dd>QA review/);
+  assert.equal(room.approvalPolicy, 'full', 'previewing defaults leaves the chat override intact');
+});
+
+test('editing a paired profile preserves its Link source, including recovery from an old mislabeled save', async t => {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-  assert.match(html, /option value="ilands-link" disabled/);
+  assert.match(html, /option value="agent-link" disabled/);
   const elements = new Map();
   const $ = selector => {
     if (!elements.has(selector)) elements.set(selector, { value: '', dataset: {}, contains() { return false; }, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, addEventListener() {}, insertAdjacentHTML(_position, html) { this.innerHTML = html + (this.innerHTML || ''); }, focus() {}, scrollIntoView() { this.scrolled = true; } });
@@ -115,7 +189,7 @@ test('editing a paired profile preserves its Link source, including recovery fro
   };
   $('#agentProfilePermissions').querySelector = () => null;
   const item = { id: 'paired', name: 'QA', transport: 'ilands-runner', model:'external-only-model', projectReadFolder:'C:/QA-project', workspaceFiles:['docs/architecture.md'], shareWorkspaceWithModelProvider:true };
-  const state = { data: { agents:[item], agentLinks: [{ agentId: item.id, authorizationStatus: 'connected' }], settings: {} } };
+  const state = { data: { agents:[item], agentLinks: [{ agentId: item.id, authorizationStatus: 'connected' }], settings: { approvalPolicy: 'review' }, policyCatalog: publicPolicyCatalog() } };
   let savedPayload;
   const requestedPaths = [];
   const context = vm.createContext({ $, state, agent: () => item, agentListLabel: x => x.name, isHostBrowser: () => false, escapeHtml: String,
@@ -135,7 +209,7 @@ test('editing a paired profile preserves its Link source, including recovery fro
   vm.runInContext('renderAgentPhoto = () => {}', context);
   context.openAgentModal(item.id);
   assert.deepEqual(requestedPaths, [], 'opening a paired profile does not fetch the Codex pool');
-  assert.equal($('#transport').value, 'ilands-link');
+  assert.equal($('#transport').value, 'agent-link');
   assert.equal($('#transport').disabled, true);
   assert.equal($('#agentConnectionSummary').textContent, 'Paired Agent Link');
   assert.equal($('#agentWorkspaceFiles').value,'docs/architecture.md');
@@ -148,6 +222,11 @@ test('editing a paired profile preserves its Link source, including recovery fro
   assert.equal($('#agentLearnFromConversations').disabled, false);
   assert.equal($('#agentLearnFromConversations').checked, false, 'paired profiles default to no automatic learning');
   assert.equal($('#agentLearningModel').disabled, false);
+  const access = $('#agentApprovalPolicy');
+  assert.equal(access.disabled, false, 'paired agents can choose access independently of their response model');
+  assert.equal(access.value, '', 'legacy profiles inherit the workspace default');
+  for (const profile of state.data.policyCatalog.approvalProfiles) assert.ok(access.innerHTML.includes(`value="${profile.id}"`));
+  item.approvalPolicy = 'ask';
   $('#agentName').value = 'QA renamed';
   state.avatarDraft = 'data:image/png;base64,QA';
   $('#agentLearnFromConversations').checked = true;
@@ -155,16 +234,32 @@ test('editing a paired profile preserves its Link source, including recovery fro
   await context.saveAgent({preventDefault(){}});
   assert.equal($('#agentProfileSaveStatus').textContent, '');
   assert.equal(Object.hasOwn(savedPayload,'model'),false,'saving paired profile must not send a local model override');
-  assert.equal(savedPayload.transport, 'ilands-link', 'reconcile a legacy source label with the connected Link');
+  assert.equal(savedPayload.transport, 'agent-link', 'reconcile a legacy source label with the connected Link');
   assert.equal(Object.hasOwn(savedPayload, 'workspaceFiles'), false, 'an identity-only save may omit unchanged host-only project settings');
   assert.equal(Object.hasOwn(savedPayload, 'shareWorkspaceWithModelProvider'), false);
   assert.equal(savedPayload.learnFromConversations, true);
   assert.equal(savedPayload.memoryLearningModel, 'local-learning-model');
   assert.equal(Object.hasOwn(savedPayload, 'capabilities'), false);
   assert.equal(Object.hasOwn(savedPayload, 'trustLevel'), false);
+  assert.equal(Object.hasOwn(savedPayload, 'approvalPolicy'), false, 'unrelated edits must preserve a newer profile access setting');
+  assert.equal(state.data.agents[0].approvalPolicy, 'ask');
   assert.equal(state.data.agents[0].model,'external-only-model');
   assert.equal(state.data.agents[0].name,'QA renamed');
   assert.equal(state.data.agents[0].avatarImage,'data:image/png;base64,QA');
+  context.openAgentModal(item.id);
+  assert.equal(access.value, 'ask');
+  access.value = 'full';
+  access.onchange();
+  assert.ok($('#agentApprovalHelp').textContent.includes(state.data.policyCatalog.approvalProfiles.find(profile => profile.id === 'full').description));
+  await context.saveAgent({preventDefault(){}});
+  assert.equal(savedPayload.approvalPolicy, 'full');
+  assert.equal(Object.hasOwn(savedPayload, 'capabilities'), false, 'full access does not expand grants');
+  item.approvalPolicy = 'full';
+  context.openAgentModal(item.id);
+  access.value = '';
+  await context.saveAgent({preventDefault(){}});
+  assert.equal(savedPayload.approvalPolicy, '', 'an explicit reset returns the agent to the workspace default');
+  item.approvalPolicy = '';
   item.memoryLearningModel = 'provider:removed:model';
   context.openAgentModal(item.id);
   $('#agentLearningModel').value = item.memoryLearningModel;
@@ -183,13 +278,36 @@ test('editing a paired profile preserves its Link source, including recovery fro
   assert.equal($('#transport').value, 'local-opencode');
   assert.equal($('#transport').disabled, false);
   assert.equal($('#agentConnectionSummary').textContent, 'Agent created in HexiGrid');
+  assert.equal(access.disabled, false);
+  assert.equal(access.value, '');
   assert.equal($('#agentModel').disabled, false);
   assert.equal($('#agentLocalModelField').hidden, false);
   assert.equal($('#agentProviderModelNote').hidden, true);
   assert.equal($('#agentMemoryDisclosure').open, false, 'ordinary edit resets previous disclosure state');
+  await t.test('desktop Edit shows the iLands return path for this profile and keeps its model editable', () => {
+    const originalModel = item.model;
+    context.isHostBrowser = () => true;
+    item.model = 'provider:qa-account:gpt';
+    const previous = state.data.agentLinks[0];
+    previous.identity = { name: item.name, framework: 'iLands' };
+    const returning = { agentId: 'namesake', purpose: 'profile-return', authorizationStatus: 'connected', identity: previous.identity };
+    state.data.agentLinks.push(returning);
+    context.openAgentModal(item.id);
+    assert.match($('#agentConnectionSummary').textContent, /Previous connections → Reconnect profile/);
+    returning.agentId = item.id;
+    context.openAgentModal(item.id);
+    assert.match($('#agentConnectionSummary').textContent, /iLands connected for records only/);
+    assert.equal($('#transport').value, 'local-opencode');
+    assert.equal($('#agentModel').disabled, false);
+    assert.equal(item.model, 'provider:qa-account:gpt');
+    state.data.agentLinks.pop();
+    delete previous.identity;
+    item.model = originalModel;
+    context.isHostBrowser = () => false;
+  });
   item.transport = 'agent-link';
   context.openAgentModal(item.id);
-  assert.equal($('#transport').value,'ilands-link','neutral Link profiles use the existing paired-source option');
+  assert.equal($('#transport').value,'agent-link','neutral Link profiles use the existing paired-source option');
   assert.equal($('#agentModel').disabled,true,'inactive neutral Links still use their original provider');
   await context.saveAgent({preventDefault(){}});
   assert.equal(Object.hasOwn(savedPayload, 'transport'), false, 'editing preserves the neutral Link execution path');
@@ -216,6 +334,23 @@ test('editing a paired profile preserves its Link source, including recovery fro
   await context.saveAgent({preventDefault(){}});
   assert.equal(Object.hasOwn(savedPayload, 'model'), false);
   assert.equal(Object.hasOwn(savedPayload, 'modelReasoningEffort'), false);
+  await t.test('adding a new profile starts from the workspace and saves an explicit choice on creation', async () => {
+    context.api = async (path, request) => {
+      assert.equal(path, '/api/agents');
+      assert.equal(request.method, 'POST');
+      return { agent: { id: 'created', ...JSON.parse(request.body) } };
+    };
+    context.saveProfilePermissionSelections = () => true;
+    context.openAgentModal();
+    assert.equal(access.disabled, false);
+    assert.equal(access.value, '');
+    assert.match(access.innerHTML, /Workspace default \(Review\)/);
+    $('#agentName').value = 'QA new agent';
+    access.value = 'ask';
+    await context.saveAgent({preventDefault(){}});
+    assert.equal($('#agentProfileSaveStatus').textContent, '');
+    assert.equal(state.data.agents.find(agent => agent.id === 'created')?.approvalPolicy, 'ask');
+  });
 });
 
 test('collapsed appearance does not instantiate a heavy avatar viewer', async () => {

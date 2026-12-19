@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSharedMemoryMistakeWarnings, createMemoryMistakeLedger } from '../lib/memory-mistake-ledger.mjs';
+import { buildLocalMemoryMistakeWarnings, buildSharedMemoryMistakeWarnings, createMemoryMistakeLedger,
+  memoryMistakeDatedEntry } from '../lib/memory-mistake-ledger.mjs';
 import { grantMemoryShare, revokeMemoryShare } from '../lib/memory-sharing.mjs';
 
 const at = '2026-10-01T12:00:00.000Z';
@@ -111,12 +112,44 @@ test('recurrence references require authorized source resolution and remain stab
     recurrenceOf: [{ id: prior.id, lineageId: prior.lineageId, agentId: prior.agentId }] }, authority);
   assert.equal(resolverCalls, 1);
   assert.equal(repeated.commits[0].recurrenceOf[0].id, first.id);
+  const entries = [prior, repeated.commits[0]].map(memoryMistakeDatedEntry);
+  const scores = new Map(entries.map(entry => [entry.id, {score: 0.8}]));
+  const warnings = buildLocalMemoryMistakeWarnings({entries, scores});
+  assert.deepEqual(warnings.map(row => row.id), [second.id]);
+  assert.equal(warnings[0].recurrenceOf[0].id, first.id);
+  assert.deepEqual(buildLocalMemoryMistakeWarnings({entries, scores, maxBytes: 12}), []);
+  assert.deepEqual(buildLocalMemoryMistakeWarnings({entries: [entries[0], {...entries[1], status:'superseded'}],
+    scores}).map(row => row.id), [first.id]);
+  scores.set(entries[1].id, Infinity);
+  assert.deepEqual(buildLocalMemoryMistakeWarnings({entries, scores}).map(row => row.id), [first.id]);
 
   const missingResolver = ledgerFixture();
   await assert.rejects(missingResolver.ledger.record({ ...proposal, recurrenceOf: [
     { id: prior.id, lineageId: prior.lineageId, agentId: prior.agentId }] }, authority),
   error => error.code === 'mistake_recurrence_unavailable');
   assert.equal(missingResolver.commits.length, 0);
+});
+
+test('distinct evidence for one remedy wins ties without leaking other sources or overriding relevance', async () => {
+  const f = ledgerFixture();
+  const entries = [];
+  for (const [i, id] of ['first','first','second','other','third'].entries()) {
+    const result = await f.ledger.record({ ...proposal, idempotencyKey:'mistake-evidence-' + i,
+      evidence:{kind:'task', id:'task-completed-' + id},
+      ...(id === 'other' ? { resultingFix:'A different remedy.' } : {}) }, authority);
+    entries.push(memoryMistakeDatedEntry(f.records.get(result.id)));
+  }
+  entries[4] = { ...entries[4], valid_while:'Only for exports' };
+  const scores = new Map(entries.map(entry => [entry.id, 0.6]));
+  const read = () => buildLocalMemoryMistakeWarnings({ entries:[...entries].reverse(), scores });
+  assert.equal(read().length, 3);
+  assert.equal(read()[0].distinctEvidenceCount, 2);
+  assert.equal(read()[0].resultingFix, proposal.resultingFix);
+  assert.doesNotMatch(JSON.stringify(read()[0]), /Only for exports|task-completed-third/);
+  scores.set(entries[3].id, 0.8);
+  assert.equal(read()[0].resultingFix, 'A different remedy.');
+  entries[2] = { ...entries[2], status:'rejected' };
+  assert.equal(read().some(item => item.distinctEvidenceCount), false);
 });
 
 test('shared warning projection requires both active lineages and one exact scoped share', async () => {
@@ -224,6 +257,12 @@ test('shared warning projection redacts recurrence identities and bounds oversiz
     whatWentWrong: '🔒'.repeat(400), correction: 'verified correction '.repeat(80),
     resultingFix: 'apply the current fix '.repeat(80),
     recurrenceOf: [{ id: priorResult.id, lineageId: otherLineageId, agentId: 'agent-private-source' }] }, authority);
+  const entry = memoryMistakeDatedEntry(shared.records.get(current.id));
+  const [local] = buildLocalMemoryMistakeWarnings({entries:[entry], scores:new Map([[entry.id,1]])});
+  assert.deepEqual(local.recurrenceOf, []);
+  assert.equal(local.recurrenceReferencesRedacted, 1);
+  assert.equal(JSON.stringify(local).includes(priorResult.id), false);
+  assert.equal(shared.records.get(current.id).recurrenceOf[0].id, priorResult.id);
   const shares = [];
   const grant = grantMemoryShare(shares, { sourceAgentId, sourceLineageId: lineageId, targetAgentId,
     targetLineageId, targetLinkId, scope: authority.contextScope, by: 'owner:qa', at });

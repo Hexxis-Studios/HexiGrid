@@ -76,6 +76,20 @@
   ${else}
     DetailPrint "The Start Menu shortcut was not created; Windows call alerts could not be registered."
   ${endif}
+  ; Public 0.1.2 requests a restart with --force-run. Use the installed
+  ; executable even if Windows did not create a Start Menu shortcut.
+  ${if} ${isUpdated}
+  ${andIf} ${isForceRun}
+  ${andIf} ${Silent}
+    SetOutPath "$INSTDIR"
+    ClearErrors
+    Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --updated'
+    ${if} ${Errors}
+      SetErrorLevel 1
+      Quit
+    ${endif}
+    !insertmacro quitSuccess
+  ${endif}
 !macroend
 
 !macro customUnInstall

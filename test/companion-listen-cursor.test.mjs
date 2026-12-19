@@ -39,7 +39,7 @@ test('one-shot listen returns and acknowledges only the delivered event from a b
 
 test('ordinary one-shot requests and explicit event-page reads never consume or acknowledge unrelated events', async () => {
  const source=await readFile(new URL('../integrations/hexigrid-link/scripts/companion_client.mjs',import.meta.url),'utf8');
- const functions=source.slice(source.indexOf('async function command(flags'),source.indexOf('async function desktopFrame(flags)'));
+ const functions=source.slice(source.indexOf('async function command(flags'),source.indexOf('export async function downloadRoomAttachment(')) + source.slice(source.indexOf('async function events(flags)'), source.indexOf('async function desktopFrame(flags)'));
  const calls=[],packets=[]; let closed=0,opened=0;
  const record={lastSequence:7};
  const client={heartbeat:async()=>{calls.push({path:'/agent-link/v1/heartbeat'});return {ok:true,status:200,body:{}};},linkRequest:async(path,options)=>{calls.push({path,options});return {ok:true,body:{events:[{sequence:8,text:'Unconsumed'}],nextAfter:8,hasMore:true}};},close:async()=>{closed++;}};
@@ -56,7 +56,7 @@ test('ordinary one-shot requests and explicit event-page reads never consume or 
 
 test('one-shot event polling continues when a heartbeat refresh fails', async () => {
  const source=await readFile(new URL('../integrations/hexigrid-link/scripts/companion_client.mjs',import.meta.url),'utf8');
- const functions=source.slice(source.indexOf('async function command(flags'),source.indexOf('async function desktopFrame(flags)'));
+ const functions=source.slice(source.indexOf('async function command(flags'),source.indexOf('export async function downloadRoomAttachment(')) + source.slice(source.indexOf('async function events(flags)'), source.indexOf('async function desktopFrame(flags)'));
  const calls=[];
  const client={heartbeat:async()=>{throw new Error('status unavailable');},linkRequest:async(path)=>{calls.push(path);return {ok:true,body:{events:[]}};},close:async()=>{}};
  const context=vm.createContext({openSaved:async()=>({record:{lastSequence:0},client}),output:()=>{}});

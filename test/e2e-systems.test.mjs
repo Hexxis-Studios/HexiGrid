@@ -285,12 +285,19 @@ test('MCP discovery, capability gating, and invocation run through the API', asy
     assert.equal((await request('/api/mcp')).body.servers.find((server) => server.id === id).enabled, false);
     await request('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
     assert.equal((await request(`/api/mcp/${id}/enable`, 'PATCH', { enabled: true, toolGrants: reviews })).response.status, 200);
-    const beforePlan = (await request('/api/mcp')).body.servers.find(server => server.id === id);
-    await request('/api/settings', 'PATCH', { workMode: 'plan', approvalPolicy: 'full' });
+    const beforeChange = (await request('/api/mcp')).body.servers.find(server => server.id === id);
+    assert.equal((await request('/api/settings', 'PATCH', { workMode: 'plan', approvalPolicy: 'full' })).response.status, 200);
     const changedReviews = Object.fromEntries(tested.body.server.tools.map(tool => [tool.name, { capability: 'external_write', risk: 'critical', approved: true }]));
-    assert.equal((await request(`/api/mcp/${id}/enable`, 'PATCH', { enabled: true, toolGrants: changedReviews, approved: true })).response.status, 403);
-    const afterPlan = (await request('/api/mcp')).body.servers.find(server => server.id === id);
-    assert.deepEqual(afterPlan.toolGrants, beforePlan.toolGrants); assert.equal(afterPlan.enabled, true);
+    const change = { enabled: true, toolGrants: changedReviews, approved: true };
+    assert.equal((await request(`/api/mcp/${id}/enable`, 'PATCH', { ...change, expectedToolSetDigest: 'stale' })).response.status, 409);
+    const unchanged = (await request('/api/mcp')).body.servers.find(server => server.id === id);
+    assert.deepEqual(unchanged.toolGrants, beforeChange.toolGrants); assert.equal(unchanged.enabled, true);
+    // Work mode belongs to a chat. A legacy workspace mode must not veto direct settings changes.
+    const changed = await request(`/api/mcp/${id}/enable`, 'PATCH', change);
+    assert.equal(changed.response.status, 200);
+    assert.equal(changed.body.server.toolGrants.echo.capability, 'external_write');
+    assert.equal(changed.body.server.toolGrants.echo.risk, 'critical');
+    assert.equal((await request(`/api/mcp/${id}/enable`, 'PATCH', { enabled: true, toolGrants: reviews })).response.status, 200);
     await request('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
     const called = await request(`/api/mcp/${id}/call`, 'POST', { tool: 'echo', input: { text: 'hello' }, approved: true });
     assert.equal(called.response.status, 200); assert.equal(called.body.result.content[0].text, 'hello');
@@ -533,6 +540,12 @@ test('local authentication, recovery, and session revocation work end to end', a
   assert.match(repeatedLogin.response.headers.get('set-cookie'), new RegExp(cookie.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   const sessionsAfterRefresh = await request('/api/auth/sessions', 'GET', undefined, { cookie });
   assert.equal(sessionsAfterRefresh.body.sessions.length, 1);
+  const change = current => request('/api/auth/passcode','PUT',{current,password:'e2e-changed-passphrase'},{cookie});
+  assert.equal((await change('wrong')).response.status,400);
+  assert.equal((await change('e2e-local-passphrase')).response.status,200);
+  assert.equal((await request('/api/auth/sessions','GET',undefined,{cookie})).response.status,200);
+  assert.equal((await request('/api/auth/login','POST',{password:'e2e-local-passphrase'})).response.status,401);
+  assert.equal((await request('/api/auth/login','POST',{password:'e2e-changed-passphrase'})).response.status,200);
   const locked = await request('/api/bootstrap'); assert.equal(locked.response.status, 401);
   const recovered = await request('/api/auth/recover', 'POST', { recoveryCode: setup.body.recoveryCode, password: 'e2e-replacement-passphrase' });
   assert.equal(recovered.response.status, 200); assert.ok(recovered.body.recoveryCode);

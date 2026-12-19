@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { spawn } = require('node:child_process');
 const { createWriteStream } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -10,6 +11,69 @@ const releasesUrl = `https://github.com/${repository}/releases`;
 const feedUrl = `https://api.github.com/repos/${repository}/releases?per_page=30`;
 const versionPattern = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 const downloadHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
+
+const windowsHandoffScript = String.raw`
+$ErrorActionPreference = 'Stop'
+$job = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json
+$statusFile = Join-Path (Split-Path -LiteralPath $job.installer) 'handoff-status.txt'
+try {
+  $parent = Get-Process -Id $job.parentPid -ErrorAction SilentlyContinue
+  if ($parent) { $null = $parent.Handle }
+  Set-Content -LiteralPath $statusFile -Value 'ready' -Encoding ascii
+  if ($parent) {
+    try { $closed = $parent.WaitForExit(60000) }
+    catch [InvalidOperationException] { $closed = !(Get-Process -Id $job.parentPid -ErrorAction SilentlyContinue) }
+    if (!$closed) { throw 'HexiGrid did not close in time.' }
+  }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $setupFile = [IO.File]::OpenRead($job.installer)
+  try { $installerHash = [BitConverter]::ToString($sha.ComputeHash($setupFile)).Replace('-', '') }
+  finally { $setupFile.Dispose(); $sha.Dispose() }
+  if ($installerHash -ne $job.sha256) {
+    throw 'Setup did not match the verified download.'
+  }
+  # NSIS requires the install directory last, with no quotes even when it contains spaces.
+  $target = Split-Path -LiteralPath $job.executable
+  $setup = Start-Process -FilePath $job.installer -ArgumentList "/S --updated /D=$target" -WorkingDirectory (Split-Path -LiteralPath $job.installer) -WindowStyle Hidden -Wait -PassThru
+  if ($setup.ExitCode -ne 0) { throw "Setup exited with code $($setup.ExitCode)." }
+  Start-Process -FilePath $job.executable -ArgumentList '--updated' -WorkingDirectory $target -WindowStyle Normal
+  Set-Content -LiteralPath $statusFile -Value 'reopened' -Encoding ascii -ErrorAction SilentlyContinue
+} catch {
+  Set-Content -LiteralPath $statusFile -Value ('failed: ' + $_.Exception.Message) -Encoding ascii -ErrorAction SilentlyContinue
+  Add-Type -AssemblyName PresentationFramework
+  $message = 'HexiGrid could not finish the update. Open HexiGrid from Start to check the installed version. If it still shows the old version, quit from the tray and run the newest Windows Setup over it.' + [Environment]::NewLine + $_.Exception.Message
+  [void][System.Windows.MessageBox]::Show($message, 'HexiGrid Update')
+  exit 1
+}
+`;
+
+function windowsUpdateCommand(job) {
+  const payload = Buffer.from(JSON.stringify(job)).toString('base64');
+  return Buffer.from("$payload = '" + payload + "'\n" + windowsHandoffScript, 'utf16le').toString('base64');
+}
+
+async function launchWindowsUpdate(job) {
+  const statusFile = path.join(path.dirname(job.installer), 'handoff-status.txt');
+  await fs.rm(statusFile, { force: true });
+  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', windowsUpdateCommand(job)], {
+    // The updater must outlive Electron while Setup replaces the application.
+    detached: true, stdio: 'ignore', windowsHide: true,
+  });
+  let stopped = false;
+  child.once('error', () => { stopped = true; });
+  child.once('exit', () => { stopped = true; });
+  const deadline = Date.now() + 8000;
+  while (!stopped && Date.now() < deadline) {
+    if ((await fs.readFile(statusFile, 'utf8').catch(() => '')).trim() === 'ready') {
+      child.unref();
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if (!stopped) child.kill();
+  throw new Error('Windows did not acknowledge the update handoff.');
+}
 
 function compareVersions(left, right) {
   const a = left.split('.').map(Number);
@@ -76,8 +140,9 @@ async function downloadInstaller(update, directory, fetch = globalThis.fetch) {
 function createAppUpdate({ currentVersion, directory, launch, fetch = globalThis.fetch }) {
   let available;
   let busy = false;
+  let installing = false;
   return async (action, beforeInstall) => {
-    if (busy) throw new Error('An update is already being checked or downloaded.');
+    if (busy || installing) throw new Error('An update is already in progress.');
     busy = true;
     try {
       if (action === 'check') {
@@ -91,7 +156,8 @@ function createAppUpdate({ currentVersion, directory, launch, fetch = globalThis
       if (action !== 'install' || !available) throw new Error('Check for updates first.');
       const installer = await downloadInstaller(available, directory, fetch);
       await beforeInstall();
-      await launch(installer);
+      await launch(installer, available.sha256);
+      installing = true;
       return { installing: true };
     } finally {
       busy = false;
@@ -99,4 +165,4 @@ function createAppUpdate({ currentVersion, directory, launch, fetch = globalThis
   };
 }
 
-module.exports = { createAppUpdate, downloadInstaller, selectUpdate };
+module.exports = { createAppUpdate, downloadInstaller, launchWindowsUpdate, selectUpdate, windowsUpdateCommand };

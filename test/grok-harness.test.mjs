@@ -127,7 +127,7 @@ class Fixture {
   const unauthorizedProgress = await fetch(`http://127.0.0.1:${port}/api/harnesses/grok/login`);
   assert.ok([401, 403].includes(unauthorizedProgress.status));
   assert.equal(existsSync(marker), false);
-  await request('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
+  await request('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full', modelPolicy: 'all-models' });
   assert.equal((await request('/api/harnesses')).result.harnesses.find(item => item.id === 'grok').authenticated, false);
   const abort = new AbortController();
   const canceled = fetch(`http://127.0.0.1:${port}/api/harnesses/grok/login`, { method: 'POST', headers: { cookie }, signal: abort.signal })

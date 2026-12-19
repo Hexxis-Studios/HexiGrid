@@ -8,6 +8,8 @@ html[data-theme="aurora-light"]{--brand-word-a:#292630;--brand-word-b:#6b56b3;--
 .brand-mark img{display:block;width:100%;height:100%;object-fit:contain}
 @supports ((mask-image:url("/brand-icosahedron.svg")) or (-webkit-mask-image:url("/brand-icosahedron.svg"))){.brand-mark{background:linear-gradient(110deg,var(--mint) 0%,var(--violet) 52%,var(--mint) 100%);background-size:240% 100%;background-position:0 50%;-webkit-mask:url("/brand-icosahedron.svg") center/contain no-repeat;mask:url("/brand-icosahedron.svg") center/contain no-repeat;animation:brand-spectrum 9s ease-in-out infinite alternate;filter:drop-shadow(0 0 8px color-mix(in srgb,var(--violet) 55%,transparent))}.brand-mark img{opacity:0}}
 .brand-lockup:hover .brand-mark{animation-duration:4s}
+/* Keep the gradient sweep without repainting the sidebar at display refresh rate. */
+.brand-mark,.brand-name,.brand-lockup>strong{animation-timing-function:steps(90,end)}
 @keyframes brandSweep{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
 @keyframes brand-spectrum{from{background-position:0 50%}to{background-position:100% 50%}}
 @media(pointer:coarse){.brand-name,.brand-lockup>strong,.brand-mark{animation:none!important;background-position:45% 50%}}

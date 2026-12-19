@@ -32,6 +32,41 @@ test('relay envelopes are confidential and reject tampering', () => {
   assert.throws(() => decryptRelayEnvelope('secret-hash', tampered));
 });
 
+test('queued encrypted frame chunks drain in bounded batches without delaying controls or media', () => {
+  const relay = new PublicAgentRelay();
+  const peer = { kind: 'https', controlQueue: [], mediaQueue: [] };
+  relay.clearFrameQueue(peer);
+  const key = crypto.randomBytes(32).toString('base64url');
+  const data = crypto.randomBytes(3 * 1024 * 1024).toString('base64');
+  const payload = JSON.stringify(encryptRelayEnvelope(key, { data }));
+  const total = Math.ceil(payload.length / 48000);
+  for (let index = 0; index < total; index++) {
+    relay.deliverToPeer(peer, { type: 'chunk', queueClass: 'frame', id: 'frame', index, total,
+      data: payload.slice(index * 48000, (index + 1) * 48000) });
+  }
+  const batches = [];
+  while (peer.frameQueue.length) {
+    const batch = relay.drainPeer(peer);
+    assert.ok(batch.length > 0);
+    assert.ok(Buffer.byteLength(JSON.stringify(batch)) <= 4 * 1024 * 1024);
+    batches.push(batch);
+  }
+  const chunks = batches.flat();
+  assert.equal(decryptRelayEnvelope(key, JSON.parse(chunks.map(chunk => chunk.data).join(''))).data, data);
+  assert.equal(peer.frameQueueBytes, 0);
+  assert.equal(peer.frameQueueId, '');
+  assert.equal(batches.length, 2, `${total} encrypted chunks required ${batches.length} polls`);
+
+  for (const chunk of chunks) relay.deliverToPeer(peer, chunk);
+  const control = { type: 'relay', queueClass: 'control' };
+  relay.deliverToPeer(peer, control);
+  const first = relay.drainPeer(peer);
+  assert.equal(first[0], control);
+  assert.equal(first.length, 20);
+  relay.deliverToPeer(peer, { type: 'relay', queueClass: 'media' });
+  assert.equal(relay.drainPeer(peer).length, 20);
+});
+
 test('public relay serves only invitation assets and never owner APIs', async (t) => {
   const state = { agentLinkInvites: [], agentLinks: [] };
   const tunnel = new FakeTunnel();
@@ -290,6 +325,9 @@ test('outbound companion uses its own relay channel, resumes paired sessions, an
     if (req.url === '/agent-link/v1/owner/fs/read' && req.method === 'POST') {
       res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ path: body.path, size: 4, bytesRead: 4, data: Buffer.from('safe').toString('base64'), eof: true }));
     }
+    if (req.url === '/agent-link/v1/workbench/browser.sessions' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type':'application/json' }); return res.end(JSON.stringify({path:req.url}));
+    }
     if (req.url === '/agent-link/v1/tasks' && req.method === 'POST') {
       res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ tasks: [], nextCursor: null, operation: body.operation }));
     }
@@ -431,6 +469,12 @@ test('outbound companion uses its own relay channel, resumes paired sessions, an
     const denied = await companion.linkRequest(pathname, { method, ...(method === 'POST' ? { body: {} } : {}) });
     assert.equal(denied.status, 400);
     assert.equal(denied.body.error, 'The relay request route is not allowed.');
+  }
+  const lookup = '/agent-link/v1/workbench/browser.sessions';
+  assert.equal((await companion.linkRequest(lookup)).body.path, lookup);
+  for (const [pathname,method] of [[lookup,'POST'], [lookup.replace('.', '..'),'GET'], [lookup+'/extra','GET']]) {
+    const rejected = await companion.linkRequest(pathname,{method});
+    assert.equal(rejected.body.error, 'The relay request route is not allowed.');
   }
   const tasks = await companion.linkRequest('/agent-link/v1/tasks', { method: 'POST', headers: { 'content-type':'application/json' }, body: {operation:'list',limit:1} });
   assert.equal(tasks.status,200); assert.equal(tasks.body.operation,'list');

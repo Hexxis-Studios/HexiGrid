@@ -28,7 +28,7 @@ test('private signed Link discovers and runs reviewed plugins with receipts and 
     }
     assert.ok(ready);
     assert.equal((await owner('/api/auth/setup', 'POST', { password: 'public-disposable-QA-fixture-only' })).status, 200);
-    assert.equal((await owner('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' })).status, 200);
+    assert.equal((await owner('/api/settings', 'PATCH', { approvalPolicy: 'full' })).status, 200);
     const manifest = { schemaVersion: 2, id: 'signed-calculator', name: 'Signed QA calculator', version: '1.0.0', entry: 'plugin.mjs', secrets: [{ id: 'qa-key', label: 'QA protected key', required: false }], capabilities: [{ id: 'calculate', label: 'Calculate', risk: 'low', permissions: { files: { readRoots: [], writeRoots: [] }, network: [] }, inputSchema: { type: 'object', properties: { value: { type: 'number' }, fail: { type: 'boolean' } }, required: ['value'], additionalProperties: false }, outputSchema: { type: 'object', properties: { answer: { type: 'number' } }, required: ['answer'], additionalProperties: false } }] };
     assert.equal((await owner('/api/plugins/install', 'POST', { manifest, files: [{ path: 'plugin.mjs', content: 'export const capabilities={calculate:async input=>{if(input.fail)throw Error("Synthetic calculator failed.");return {answer:input.value*2};}};' }], localOwnerApproved: true })).status, 201);
     assert.equal((await owner('/api/plugins/signed-calculator/enable', 'PATCH', { enabled: true })).status, 200);
@@ -53,12 +53,21 @@ test('private signed Link discovers and runs reviewed plugins with receipts and 
     assert.equal((await run()).status, 403); // Profile grants still require a computer session.
     assert.equal((await enable({ enabled: true })).status, 403);
     assert.equal((await owner('/api/desktop-bridge/start', 'POST', { linkId: paired.connection.id, viewGranted: true, controlGranted: true, approved: true })).status, 200);
-    for (const [workMode, approvalPolicy, status] of [['plan', 'full', 403], ['build', 'ask', 409]]) {
-      await owner('/api/settings', 'PATCH', { workMode, approvalPolicy });
-      assert.equal((await install({ ...installBody, approved: true })).status, status);
-      assert.equal((await owner('/api/bootstrap')).body.plugins.some(item => item.id === installBody.manifest.id), false);
+    const profile = `/api/agents/${paired.agent.id}`;
+    async function requireApproval(linkAction, ownerAction) {
+      for (const scope of [profile, '/api/settings']) {
+        assert.equal((await owner(scope, 'PATCH', { approvalPolicy: 'ask' })).status, 200);
+        const blocked = await linkAction();
+        assert.equal(blocked.status, 409);
+        assert.equal(blocked.body.approvalRequired, true);
+        assert.equal(blocked.body.policy.approvalPolicy, 'ask');
+        assert.equal(blocked.body.policy.workMode, null);
+        if (scope === '/api/settings' && ownerAction) assert.equal((await ownerAction()).status, 409);
+        assert.equal((await owner(scope, 'PATCH', { approvalPolicy: scope === profile ? '' : 'full' })).status, 200);
+      }
     }
-    await owner('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
+    await requireApproval(() => install({ ...installBody, approved: true }));
+    assert.equal((await owner('/api/bootstrap')).body.plugins.some(item => item.id === installBody.manifest.id), false);
     assert.equal((await install({ ...installBody, localOwnerApproved: false })).status, 409);
     assert.equal((await install({ ...installBody, files: [{ path: '../escape.mjs', content: 'invalid' }] })).status, 400);
     const installed = await install(installBody);
@@ -78,12 +87,8 @@ test('private signed Link discovers and runs reviewed plugins with receipts and 
     const publisherRoute = '/agent-link/v1/plugins/publisher-calculator';
     assert.equal((await agent.linkRequest(publisherRoute + '/enable', { method: 'POST', body: { enabled: true } })).status, 200);
     assert.equal((await agent.linkRequest('/agent-link/v1/plugin-publishers')).body.publishers.find(item => item.id === 'qa-publisher').trusted, true);
-    for (const [workMode, approvalPolicy, status] of [['plan', 'full', 403], ['build', 'ask', 409]]) {
-      await owner('/api/settings', 'PATCH', { workMode, approvalPolicy });
-      assert.equal((await revokePublisher({ approved: true })).status, status);
-      assert.equal((await owner('/api/plugin-publishers/qa-publisher', 'DELETE', {})).status, status);
-    }
-    await owner('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
+    await requireApproval(() => revokePublisher({ approved: true }),
+      () => owner('/api/plugin-publishers/qa-publisher', 'DELETE', {}));
     if (process.platform === 'win32') {
       const protectedPath = path.join(dataDir, 'vault', 'plugin-publisher-qa-publisher.protected');
       const bytes = await readFile(protectedPath);
@@ -122,27 +127,18 @@ test('private signed Link discovers and runs reviewed plugins with receipts and 
     assert.equal(disabled.body.plugin.enabled, false);
     assert.equal(disabled.body.receipt.agentId, paired.connection.agentId);
     assert.equal((await run()).status, 409);
-    for (const [workMode, approvalPolicy, status] of [['plan', 'full', 403], ['build', 'ask', 409]]) {
-      await owner('/api/settings', 'PATCH', { workMode, approvalPolicy });
-      assert.equal((await enable({ enabled: true, approved: true })).status, status);
-      assert.equal((await owner('/api/bootstrap')).body.plugins.find(item => item.id === 'signed-calculator').enabled, false);
-    }
-    await owner('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
+    await requireApproval(() => enable({ enabled: true, approved: true }));
+    assert.equal((await owner('/api/bootstrap')).body.plugins.find(item => item.id === 'signed-calculator').enabled, false);
     const enabled = await enable({ enabled: true });
     assert.equal(enabled.status, 200);
     assert.equal(enabled.body.plugin.enabled, true);
     assert.equal(enabled.body.receipt.agentId, paired.connection.agentId);
 
     for (const body of [{}, { secrets: {} }, { secrets: { 'qa-key': null } }, { secrets: { unknown: 'value' } }]) assert.equal((await credentials(body)).status, 400);
-    for (const [workMode, approvalPolicy, status] of [['plan', 'full', 403], ['build', 'ask', 409]]) {
-      await owner('/api/settings', 'PATCH', { workMode, approvalPolicy });
-      assert.equal((await credentials({ secrets: { 'qa-key': 'public-synthetic-key' }, approved: true })).status, status);
-      assert.equal((await remove({ approved: true })).status, status);
-      assert.equal((await owner('/api/plugins/signed-calculator', 'DELETE', {})).status, status);
-      assert.equal((await owner('/api/plugins/signed-calculator/secrets', 'PUT', { secrets: { 'qa-key': 'public-synthetic-key' } })).status, status);
-      assert.equal((await owner('/api/bootstrap')).body.plugins.find(item => item.id === 'signed-calculator').enabled, true);
-    }
-    await owner('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
+    await requireApproval(() => credentials({ secrets: { 'qa-key': 'public-synthetic-key' }, approved: true }),
+      () => owner('/api/plugins/signed-calculator/secrets', 'PUT', { secrets: { 'qa-key': 'public-synthetic-key' } }));
+    await requireApproval(() => remove({ approved: true }), () => owner('/api/plugins/signed-calculator', 'DELETE', {}));
+    assert.equal((await owner('/api/bootstrap')).body.plugins.find(item => item.id === 'signed-calculator').enabled, true);
     const changed = await credentials({ secrets: { 'qa-key': 'public-synthetic-key' } });
     assert.equal(changed.status, 200);
     assert.equal(changed.body.plugin.enabled, false);
@@ -203,11 +199,7 @@ test('private signed Link discovers and runs reviewed plugins with receipts and 
     assert.equal((await pending).status, 502);
     await assert.rejects(access(path.join(dataDir, 'workspace', 'qa', 'late.txt')), error => error.code === 'ENOENT');
     assert.equal((await owner('/api/desktop-bridge/resume', 'POST', { approved: true })).status, 200);
-    for (const [workMode, approvalPolicy, status] of [['plan', 'full', 403], ['build', 'ask', 409]]) {
-      await owner('/api/settings', 'PATCH', { workMode, approvalPolicy });
-      assert.equal((await run({ capability: 'calculate', input: { value: 2 }, approved: true })).status, status);
-    }
-    await owner('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
+    await requireApproval(() => run({ capability: 'calculate', input: { value: 2 }, approved: true }));
     await owner('/api/plugins/signed-calculator/enable', 'PATCH', { enabled: false });
     assert.equal((await run()).status, 409);
     await owner('/api/plugins/signed-calculator/enable', 'PATCH', { enabled: true });

@@ -5,7 +5,16 @@
   const RECOVERY = 'encrypted-before-restore';
   const TEMPORARY = 'temporary';
   let memoryKey = null;
+  let unlockedWithPin = false;
+  let pinSalt;
   let memoryState = null;
+  // Opaque stamp for rendered views. Never retain the previous workspace just
+  // to tell whether it changed. A failed write also invalidates its preview.
+  let viewRevision = 0;
+  function replaceMemoryState(next) {
+    memoryState = next;
+    viewRevision++;
+  }
   let committedState = null;
   let generation = 0;
   let writeSequence = 0;
@@ -14,6 +23,8 @@
   let queue = Promise.resolve();
   let workspaceScope = '';
   let datedBackupRead;
+  const datedLineages = new Map();
+  const datedMemoryModule = () => import('/dated-memory-history.mjs');
   const temporaryRecords = new Map();
   const mediaUrls = new Map();
 
@@ -24,38 +35,130 @@
     // can be shared without copying megabytes on every read or queued write.
     const { privateFiles, ...workspace } = state;
     const { files, ...metadata } = privateFiles;
-    const detached = files.map(file => {
-      if (typeof file?.data !== 'string') return structuredClone(file);
+    const headers = files.map(file => {
+      if (typeof file?.data !== 'string') return file;
       const { data, ...fields } = file;
-      return { ...structuredClone(fields), data };
+      return fields;
     });
-    return { ...structuredClone(workspace), privateFiles: { ...structuredClone(metadata), files: detached } };
+    const copy = structuredClone({ ...workspace, privateFiles: { ...metadata, files: headers } });
+    files.forEach((file, index) => {
+      if (typeof file?.data === 'string') copy.privateFiles.files[index].data = file.data;
+    });
+    return copy;
   }
 
-  function clearMediaUrls() {
-    for (const url of mediaUrls.values()) URL.revokeObjectURL(url);
-    mediaUrls.clear();
-  }
-
-  function mediaUrl(reference, validateModel) {
-    const match = /^vault-media:([a-z0-9-]+)\/([a-f0-9]{64})$/.exec(reference);
-    if (!match || !memoryKey) return '';
-    const item = memoryState.media?.find(row => row.id === match[1]);
-    const file = item && memoryState.privateFiles?.files?.find(row => row.area === 'media' && row.path === item.filename && row.sha256 === match[2]);
-    if (!file || file.size !== item.size || file.size <= 0 || file.size > 64 * 1024 * 1024) return '';
-    const model = item.type === 'avatar-model' && item.mimeType === 'model/gltf-binary';
-    const image = item.type === 'image' && ['image/png', 'image/jpeg', 'image/webp'].includes(item.mimeType);
-    if (!model && !image) return '';
-    if (!mediaUrls.has(reference)) {
-      if (typeof file.data !== 'string' || file.data.length !== 4 * Math.ceil(file.size / 3)) return '';
-      try {
-        const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(file.data) : window.HexiGridBrowserCrypto.base64ToBytes(file.data);
-        if (bytes.length !== file.size) return '';
-        if (model) validateModel(bytes);
-        mediaUrls.set(reference, URL.createObjectURL(new Blob([bytes], { type: item.mimeType })));
-      } catch { return ''; }
+  function clearMediaUrls(next) {
+    for (const [key, entry] of mediaUrls) {
+      if (next && entry.lookup(next)?.data === entry.file.data) continue;
+      URL.revokeObjectURL(entry.url);
+      mediaUrls.delete(key);
     }
-    return mediaUrls.get(reference);
+  }
+
+  function fileUrl(reference, lookup, contentType) {
+    if (!memoryKey) return '';
+    const cached = mediaUrls.get(reference);
+    if (cached) return cached.url;
+    const file = lookup(memoryState);
+    if (!Number.isSafeInteger(file?.size) || file.size <= 0 || file.size > 64 * 1024 * 1024 ||
+        typeof file.data !== 'string' || file.data.length !== 4 * Math.ceil(file.size / 3)) return '';
+    try {
+      const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(file.data) : window.HexiGridBrowserCrypto.base64ToBytes(file.data);
+      if (bytes.length !== file.size) return '';
+      const type = contentType(bytes);
+      if (!type) return '';
+      const url = URL.createObjectURL(new Blob([bytes], { type }));
+      mediaUrls.set(reference, { url, file, lookup });
+      return url;
+    } catch { return ''; }
+  }
+
+  function agentFile(state, path, agentId, parsePath) {
+    const parsed = parsePath?.(path);
+    if (!agentId || !parsed) return;
+    const active = state.agents?.filter(agent => agent.continuityLineage?.id === parsed.lineageId &&
+      agent.continuityLineage.activityState === 'active');
+    if (active?.length !== 1 || active[0].id !== agentId || active[0].continuityLineage.activeAgentId !== agentId) return;
+    return state.privateFiles?.files?.find(row => row.area === 'workspace' && row.path === path && row.sha256 === parsed.sha256);
+  }
+
+  function attachmentUrl(path, agentId, parsePath) {
+    return fileUrl(JSON.stringify([agentId, path]), state => agentFile(state, path, agentId, parsePath), () => 'application/octet-stream');
+  }
+
+  function chatAttachmentUrl(roomId, messageId, fileId) {
+    if (!/^file-[a-f0-9-]{36}$/.test(fileId)) return '';
+    let original;
+    return fileUrl(JSON.stringify(['chat', roomId, messageId, fileId]), state => {
+      const room = state.rooms?.find(row => row.id === roomId);
+      const message = room?.messages?.find(row => row.id === messageId && row.role === 'user');
+      const item = message?.attachments?.find(row => row.id === fileId);
+      if (!item || (original && (item.mimeType !== original.mimeType || item.name !== original.name || item.sha256 !== original.sha256))) return;
+      original = item;
+      const file = state.privateFiles?.files?.find(row => row.area === 'media' && row.path === fileId + '.bin' &&
+        row.sha256 === item.sha256 && row.size === item.bytes);
+      if (file) return { ...file, path: item.name };
+    }, bytes => linkedType(bytes, 'image') === original.mimeType ? original.mimeType : 'application/octet-stream');
+  }
+
+  function linkedType(bytes, kind) {
+    const tag = (offset, value) => String.fromCharCode(...bytes.subarray(offset, offset + value.length)) === value;
+    if (kind === 'video' && tag(4, 'ftyp')) return 'video/mp4';
+    if (kind === 'music') {
+      if (tag(0, 'RIFF') && tag(8, 'WAVE')) return 'audio/wav';
+      if (tag(0, 'ID3') || (bytes[0] === 255 && (bytes[1] & 224) === 224)) return 'audio/mpeg';
+    }
+    if (kind === 'image') {
+      if (tag(0, '\x89PNG\r\n\x1a\n')) return 'image/png';
+      if (tag(0, '\xff\xd8\xff')) return 'image/jpeg';
+      if (tag(0, 'RIFF') && tag(8, 'WEBP')) return 'image/webp';
+    }
+  }
+
+  function mediaUrl(reference, validateModel, parsePath) {
+    const match = /^vault-(media|linked):([a-z0-9-]+)\/([a-f0-9]{64})$/.exec(reference);
+    if (!match || !memoryKey) return '';
+    const [, area, id, hash] = match;
+    if (area === 'linked') {
+      let kind;
+      return fileUrl(reference, state => {
+        for (const room of state.rooms || []) {
+          const message = room.messages?.find(row => row.id === id);
+          if (!message?.linkedCreation || message.role !== 'agent') continue;
+          const file = agentFile(state, message.linkedCreation.file, message.agentId, parsePath);
+          if (kind && kind !== message.linkedCreation.kind) return;
+          kind = message.linkedCreation.kind;
+          if (file?.sha256 === hash) return file;
+        }
+      }, bytes => linkedType(bytes, kind));
+    }
+    const item = memoryState.media?.find(row => row.id === id);
+    if (!item) return '';
+    const { type, mimeType, filename, size } = item;
+    const model = type === 'avatar-model' && mimeType === 'model/gltf-binary';
+    const image = type === 'image' && ['image/png', 'image/jpeg', 'image/webp'].includes(mimeType);
+    const clip = (type === 'music' && ['audio/mpeg', 'audio/wav'].includes(mimeType)) || (type === 'video' && mimeType === 'video/mp4');
+    if (!model && !image && !clip) return '';
+    return fileUrl(reference, state => {
+      if (!state.media?.some(row => row.id === id && row.type === type && row.mimeType === mimeType &&
+          row.filename === filename && row.size === size)) return;
+      return state.privateFiles?.files?.find(row => row.area === 'media' && row.path === filename && row.sha256 === hash && row.size === size);
+    }, bytes => {
+      if (model) validateModel(bytes);
+      return !clip || linkedType(bytes, type) === mimeType ? mimeType : '';
+    });
+  }
+
+  // Android's picker receives only a bounded slice of a currently accessible file.
+  function downloadChunk(url, offset) {
+    if (!memoryKey) return;
+    for (const entry of mediaUrls.values()) {
+      if (url !== entry.url) continue;
+      const { data, size, path } = entry.file;
+      if (offset === undefined) return { size, filename: path.split('/').pop() };
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset >= size || offset % 3) return;
+      return data.slice(offset / 3 * 4, offset / 3 * 4 + 262144);
+    }
   }
 
   function database() {
@@ -67,7 +170,7 @@
     });
   }
 
-  async function record(mode, value, authorize, { name = RECORD, recovery, scope = workspaceScope } = {}) {
+  async function record(mode, value, authorize, { name = RECORD, recovery, scope = workspaceScope, keyOnly } = {}) {
     if (scope === TEMPORARY) {
       authorize?.();
       if (mode === 'readonly') return temporaryRecords.get(name);
@@ -84,7 +187,7 @@
       catch (error) { db.close(); reject(error); return; }
       const transaction = db.transaction(STORE, mode);
       const store = transaction.objectStore(STORE);
-      const request = mode === 'readonly' ? store.get(recordName) : store.put(value, recordName);
+      const request = mode === 'readonly' ? (keyOnly && store.getKey ? store.getKey(recordName) : store.get(recordName)) : store.put(value, recordName);
       if (recovery === null) store.delete(recoveryName);
       else if (recovery) store.put(recovery, recoveryName);
       let result;
@@ -96,6 +199,9 @@
   }
 
   async function status() {
+    // Checking the session must not pull a complete encrypted backup from
+    // IndexedDB on each status poll. PIN mode cannot change in an open vault.
+    if (memoryKey && memoryState) return { configured: true, unlocked: true, pinProtected: unlockedWithPin };
     const envelope = await record('readonly');
     return { configured: Boolean(envelope), unlocked: Boolean(memoryKey && memoryState), pinProtected: envelope?.pinProtected === true };
   }
@@ -120,63 +226,230 @@
     await record('readwrite', envelope, () => {
       if (scope !== workspaceScope || setupGeneration !== generation) throw new Error('The workspace changed during setup.');
     }, { scope });
+    resetHistoryCache();
     generation++;
     memoryKey = key;
-    memoryState = initial;
-    committedState = copyWorkspace(initial);
+    unlockedWithPin = pinProtected;
+    pinSalt = pinProtected || (scope && scope !== TEMPORARY) ? envelope.salt : undefined;
+    replaceMemoryState(initial);
+    committedState = initial;
     recoveryAvailable = false;
   }
 
-  async function unlock(passcode) {
+  async function unlock(passcode, { snapshot = true } = {}) {
     await queue.catch(() => {});
     const envelope = await record('readonly');
     if (!envelope?.salt) throw new Error('Create a browser passcode first.');
     const key = await window.HexiGridBrowserCrypto.deriveKey(passcode, window.HexiGridBrowserCrypto.base64ToBytes(envelope.salt), Number(envelope.iterations) || window.HexiGridBrowserCrypto.ITERATIONS);
     const value = await window.HexiGridBrowserCrypto.open(envelope, key);
     if (value?.marker !== 'hexigrid-standalone-state' || !value.state) throw new Error('The browser vault is not valid.');
+    clearMediaUrls();
     memoryKey = key;
-    memoryState = value.state;
-    committedState = copyWorkspace(value.state);
+    unlockedWithPin = envelope.pinProtected === true;
+    pinSalt = unlockedWithPin || (workspaceScope && workspaceScope !== TEMPORARY) ? envelope.salt : undefined;
+    replaceMemoryState(value.state);
+    committedState = value.state;
     recoveryAvailable = envelope.recoveryAvailable === true;
+    resetHistoryCache();
     generation++;
-    return copyWorkspace(memoryState);
+    if (snapshot) return copyWorkspace(memoryState);
   }
 
   function lock() {
     clearMediaUrls();
     temporaryRecords.clear();
     generation++;
-    datedBackupRead = undefined;
+    resetHistoryCache();
     memoryKey = null;
-    memoryState = null;
+    unlockedWithPin = false;
+    pinSalt = undefined;
+    replaceMemoryState(null);
     committedState = null;
     recoveryAvailable = false;
   }
 
-  function read() {
+  const readViews = new Map([
+    ['agents', ['agents']],
+    ['rooms', ['rooms', 'syncedFolderReviews', 'syncedFolderDecisions']],
+    ['models', ['providers']],
+    ['receipts', ['receipts']],
+    ['transcripts', ['liveTranscripts']],
+    ['budget', ['usage']],
+    ['search', ['agents', 'rooms', 'memories', 'agentSkills', 'tasks', 'taskRuns']],
+    ['linked', ['linkedAgentMedia']],
+    ['media', ['media']],
+    ['restore', ['settings']],
+    ['syncWrite', ['ownerMemoryVersion']],
+    ['syncRead', ['settings', 'agents', 'rooms', 'providers', 'agentSkills', 'agentLinks', 'linkedAgentMedia',
+      'ownerMemoryVersion', 'memoryFacts', 'memories', 'privateFiles', 'media', 'liveTranscripts', 'deletedLiveTranscripts',
+      'workspaceDocuments', 'syncedFolderReviews', 'syncedFolderDecisions', 'googleWorkspaceRecords',
+      'agentFiles', 'mediaFiles', 'dimensionFiles']],
+    ['syncCheckpoint', ['googleWorkspaceSync']],
+    ['bootstrap', ['settings', 'agents', 'rooms', 'activity', 'usage', 'providers', 'receipts', 'media', 'memories',
+      'liveTranscripts', 'syncedFolderReviews', 'syncedFolderDecisions']],
+  ]);
+
+  function readView(scope) {
     if (!memoryKey || !memoryState) throw new Error('Unlock this browser first.');
+    const fields = readViews.get(scope);
+    if (!fields) throw new Error('Unknown workspace projection.');
+    const { localRestoreVersion, settings, agents, privateFiles, agentProfileSync, workspaceAgentProfileSync } = memoryState;
+    const view = { localRestoreVersion };
+    for (const key of fields) view[key] = memoryState[key];
+    if (scope === 'models') view.settings = { model: settings.model, modelPolicy: settings.modelPolicy };
+    if (scope === 'budget') view.settings = { tokenBudget7d: settings.tokenBudget7d };
+    if (scope === 'linked' || scope === 'media') {
+      view.agents = agents.map(({ id, continuityLineage, avatarModelId }) => ({ id, continuityLineage, avatarModelId }));
+    }
+    if (scope === 'syncWrite' || scope === 'syncCheckpoint' || scope === 'restore') {
+      view.needsProviderMigration = Boolean(memoryState.providers?.some(provider => provider.secret));
+    }
+    if (scope === 'syncWrite') {
+      view.agents = agents.map(({ continuityLineage }) => ({ continuityLineage }));
+      view.privateFiles = { files: (privateFiles?.files || []).filter(file => file.area === 'dated-memory') };
+      return copyWorkspace(view);
+    }
+    if (scope === 'bootstrap' || scope === 'restore') {
+      view.agentProfileSync = { subject: agentProfileSync?.subject };
+      view.workspaceAgentProfileSync = { subject: workspaceAgentProfileSync?.subject, disabledFor: workspaceAgentProfileSync?.disabledFor };
+      // Preserve the empty-workspace restore check without copying hidden data.
+      view.hasOtherRecords = ['workspaceDocuments', 'memoryFacts', 'memoryProposals', 'tasks', 'taskRuns', 'plugins',
+        'pluginPublishers', 'mcpServers', 'linkedAgentMedia', 'runnerProfiles', 'harnessConnections', 'deletedLiveTranscripts',
+        'agentSkills', 'evaluationCases', 'evaluationRuns'].some(key => memoryState[key]?.length);
+      if (scope === 'restore') {
+        view.hasOtherRecords ||= Boolean(privateFiles?.files?.length || memoryState.hasOtherRecords ||
+          ['agents', 'rooms', 'usage', 'providers', 'media', 'memories', 'liveTranscripts'].some(key => memoryState[key]?.length));
+      } else {
+        view.privateFiles = { files: (privateFiles?.files || []).map(({ area, path, size, sha256 }) => ({ area, path, size, sha256 })) };
+      }
+    }
+    if (scope === 'syncRead') return copyWorkspace(view);
+    if (scope === 'media') {
+      view.privateFiles = { files: (privateFiles?.files || []).filter(file => file.area === 'media' || file.area === 'workspace') };
+      return copyWorkspace(view);
+    }
+    return structuredClone(view);
+  }
+
+  function read(scope) {
+    if (!memoryKey || !memoryState) throw new Error('Unlock this browser first.');
+    // Background session checks and profile sync do not need chat history,
+    // media, model credentials or the full contents of the workspace.
+    if (scope === 'session') return { localRestoreVersion: memoryState.localRestoreVersion };
+    if (scope === 'profiles') {
+      const { agents, agentProfileSync, workspaceAgentProfileSync } = memoryState;
+      return structuredClone({ agentProfileSync, workspaceAgentProfileSync,
+        agents: agents.map(({ id, name, role, personality, instructions, rules, appearanceDescription, color, specialties, continuityLineage }) =>
+          ({ id, name, role, personality, instructions, rules, appearanceDescription, color, specialties, continuityLineage })) });
+    }
+    if (scope !== undefined) throw new Error('Unknown workspace projection.');
     return copyWorkspace(memoryState);
   }
 
-  async function readDesktopFacts(state = memoryState) {
+  // Each paged map read needs one record type and all lineage identities,
+  // never a deep copy of every chat, provider, project and media file.
+  function readAgentRecords(agentId, collection) {
+    if (!memoryKey || !memoryState) throw new Error('Unlock this browser first.');
+    const { agents, settings, localRestoreVersion } = memoryState;
+    const records = { agents: agents.map(({id, continuityLineage}) => ({id, continuityLineage})), localRestoreVersion };
+    const own = item => item.agentId === agentId;
+    if (collection === 'memory-facts') {
+      records.settings = { neuralMapTypes: settings?.neuralMapTypes };
+      records.memoryFacts = (memoryState.memoryFacts || []).filter(own);
+      // readDesktopFacts checks the archive revision against the unlocked vault.
+      records.privateFiles = { files: (memoryState.privateFiles?.files || [])
+        .filter(file => file?.area === 'dated-memory').map(({area,path,sha256}) => ({area,path,sha256})) };
+    } else if (collection === 'skills') records.agentSkills = (memoryState.agentSkills || []).filter(own);
+    else if (collection === 'memories') records.memories = (memoryState.memories || []).filter(own);
+    else throw new Error('Unknown record collection.');
+    return structuredClone(records);
+  }
+
+  function resetHistoryCache() {
+    datedBackupRead = undefined;
+    datedLineages.clear();
+  }
+
+  const lineageFiles = (files, lineageId) => files.filter(file =>
+    file?.area === 'dated-memory' && file.path?.startsWith(`${lineageId}/`));
+  // Digest labels alone cannot establish that cached bytes match a restore.
+  const sameFiles = (left, right) => left.length === right.length && left.every((a, index) => {
+    const b = right[index];
+    return a.path === b.path && a.sha256 === b.sha256 && a.size === b.size && a.data === b.data;
+  });
+
+  function retainHistoryCache() {
+    datedBackupRead = undefined;
+    const files = memoryState.privateFiles?.files || [];
+    for (const [id, entry] of datedLineages) {
+      if (!sameFiles(entry.files, lineageFiles(files, id))) datedLineages.delete(id);
+    }
+  }
+
+  // Sync and map pages share one verification per unchanged lineage. Keep
+  // immutable file strings, never a reference to caller-owned file metadata.
+  function verifiedLineage(files, lineageId) {
+    const selected = lineageFiles(files, lineageId);
+    const cached = datedLineages.get(lineageId);
+    if (cached && sameFiles(cached.files, selected)) return cached;
+    const snapshot = selected.map(({ area, path, sha256, size, data }) => ({ area, path, sha256, size, data }));
+    const events = datedMemoryModule().then(module => module.verifiedDatedMemoryEvents(snapshot, lineageId));
+    const entry = { files: snapshot, events };
+    datedLineages.set(lineageId, entry);
+    events.catch(() => { if (datedLineages.get(lineageId) === entry) datedLineages.delete(lineageId); });
+    return entry;
+  }
+
+  async function readDatedEvents(files, lineageId) {
+    if (!memoryKey || !memoryState) throw new Error('Unlock this browser first.');
+    const session = generation, version = memoryState.localRestoreVersion;
+    const events = await verifiedLineage(files, lineageId).events;
+    if (session !== generation || version !== memoryState?.localRestoreVersion) throw new Error('The workspace changed while reading its dated memories.');
+    return structuredClone(events);
+  }
+
+  async function readDesktopFacts(state = memoryState, agentId) {
     if (!memoryKey || !memoryState) throw new Error('Unlock this browser first.');
     const restoreVersion = memoryState.localRestoreVersion;
     const archiveRevision = workspace => JSON.stringify((workspace.privateFiles?.files || [])
       .filter(file => file?.area === 'dated-memory').map(({ path, sha256 }) => [path, sha256]));
     const revision = archiveRevision(memoryState);
     if (state.localRestoreVersion !== restoreVersion || archiveRevision(state) !== revision) throw new Error('The workspace changed while reading its dated memories.');
-    if (!datedBackupRead || datedBackupRead.generation !== generation || datedBackupRead.restoreVersion !== restoreVersion || datedBackupRead.revision !== revision) {
-      const files = (memoryState.privateFiles?.files || []).filter(file => file?.area === 'dated-memory');
-      const operation = files.length ? import('/dated-memory-history.mjs')
+    if (agentId !== undefined) {
+      const session = generation;
+      const lineage = workspace => workspace.agents.find(agent => agent.id === agentId)?.continuityLineage?.id;
+      const id = lineage(state);
+      if (id !== lineage(memoryState)) throw new Error('The memory lineage changed.');
+      if (!id) return [];
+      const entry = verifiedLineage(memoryState.privateFiles?.files || [], id);
+      entry.facts ??= Promise.all([entry.events, datedMemoryModule()]).then(([events, module]) =>
+        [...module.materializeDatedMemory(events).values()]);
+      const facts = await entry.facts;
+      if (session !== generation || restoreVersion !== memoryState?.localRestoreVersion || id !== lineage(memoryState) ||
+          !sameFiles(entry.files, lineageFiles(memoryState.privateFiles?.files || [], id))) {
+        throw new Error('The workspace changed while reading its dated memories.');
+      }
+      return structuredClone(facts.filter(fact => fact.agentId === agentId));
+    }
+    const files = (memoryState.privateFiles?.files || []).filter(file => file?.area === 'dated-memory');
+    if (!datedBackupRead || datedBackupRead.generation !== generation || datedBackupRead.restoreVersion !== restoreVersion || !sameFiles(datedBackupRead.files, files)) {
+      const operation = files.length ? datedMemoryModule()
         .then(module => module.readDatedMemoryBackup(files)) : Promise.resolve([]);
-      datedBackupRead = { generation, restoreVersion, revision, operation };
+      datedBackupRead = { generation, restoreVersion, revision, operation, files };
     }
     const request = datedBackupRead;
     const facts = await request.operation;
     if (request.generation !== generation || request.restoreVersion !== memoryState?.localRestoreVersion || archiveRevision(memoryState) !== request.revision) {
       throw new Error('The workspace changed while reading its dated memories.');
     }
-    return facts;
+    return structuredClone(facts);
+  }
+
+  // The Android account vault has one writer. Keep only its encryption parameters
+  // while unlocked so routine edits don't deserialize the entire ciphertext.
+  // Browser tabs still read the shared record, and restore needs its bytes.
+  function pinHeader() {
+    if (pinSalt && workspaceScope !== TEMPORARY) return { salt: pinSalt, pinProtected: unlockedWithPin, recoveryAvailable };
   }
 
   function write(nextState) {
@@ -194,63 +467,66 @@
     const key = memoryKey;
     const activeGeneration = generation;
     const scope = workspaceScope;
+    const header = pinHeader();
     const sequence = ++writeSequence;
-    memoryState = copyWorkspace(snapshot);
+    clearMediaUrls(snapshot);
+    replaceMemoryState(snapshot);
     const operation = queue.catch(() => {}).then(async () => {
       const guard = () => {
         if (scope === TEMPORARY && generation !== activeGeneration) throw new Error('The temporary workspace closed.');
       };
-      const current = await record('readonly', undefined, guard, { scope });
+      const current = header || await record('readonly', undefined, guard, { scope });
       const envelope = await window.HexiGridBrowserCrypto.seal({ marker: 'hexigrid-standalone-state', state: snapshot }, key,
         { salt: current.salt, recoveryAvailable: current.recoveryAvailable === true, ...(current.pinProtected ? { pinProtected: true } : {}) });
       await record('readwrite', envelope, guard, { scope });
-      if (generation === activeGeneration) committedState = copyWorkspace(snapshot);
+      if (generation === activeGeneration) committedState = snapshot;
     }).catch(error => {
-      if (generation === activeGeneration && sequence === writeSequence) memoryState = copyWorkspace(committedState);
+      if (generation === activeGeneration && sequence === writeSequence) {
+        clearMediaUrls(committedState);
+        replaceMemoryState(committedState);
+      }
       throw error;
     });
     queue = operation;
     return operation;
   }
 
-  function writeProjection(project, authorize = () => {}, restoreAction, { queueIfBusy = false } = {}) {
+  function writeProjection(project, authorize = () => {}, restoreAction, { queueIfBusy = false, previousView } = {}) {
     if (!memoryKey) return Promise.reject(new Error('Unlock this browser first.'));
     if (projecting && !queueIfBusy) return Promise.reject(Object.assign(new Error('A workspace update is already saving. Try again shortly.'), { status: 409 }));
     projecting++;
     const activeGeneration = generation;
     const key = memoryKey;
+    let previous;
     const guard = () => {
       if (generation !== activeGeneration) throw Object.assign(new Error('The local workspace was locked or reopened.'), { status: 409 });
-      authorize(committedState);
+      // Both callbacks can retain their arguments. Expose only detached data.
+      previous ??= previousView ? readView(previousView) : copyWorkspace(committedState);
+      authorize(previous);
     };
     const operation = queue.catch(() => {}).then(async () => {
       guard();
-      const current = await record('readonly');
-      let source = committedState;
+      const current = (!restoreAction && pinHeader()) || await record('readonly');
+      let source;
       if (restoreAction === 'undo') {
         const recovery = await record('readonly', undefined, guard, { name: RECOVERY });
         if (!current.recoveryAvailable || !recovery) throw Object.assign(new Error('No local restore is available to undo.'), { status: 409 });
         const saved = await window.HexiGridBrowserCrypto.open(recovery, key);
         if (saved?.marker !== 'hexigrid-standalone-state' || !saved.state) throw new Error('The saved restore point is damaged. Your current workspace was kept.');
         source = saved.state;
-      }
+      } else if (restoreAction !== 'restore') source = copyWorkspace(committedState);
       guard();
-      const previous = committedState;
-      const next = project(copyWorkspace(source), previous);
+      const next = copyWorkspace(project(source, previous));
       const hasRecovery = restoreAction === 'restore' || (!restoreAction && current.recoveryAvailable === true);
       const envelope = await window.HexiGridBrowserCrypto.seal({ marker: 'hexigrid-standalone-state', state: next }, key,
         { salt: current.salt, recoveryAvailable: hasRecovery, ...(current.pinProtected ? { pinProtected: true } : {}) });
       const recovery = restoreAction === 'restore' ? current : restoreAction === 'undo' ? null : undefined;
       await record('readwrite', envelope, guard, { recovery });
       if (generation === activeGeneration) {
-        if (restoreAction) clearMediaUrls();
-        else if (mediaUrls.size) {
-          const hashes = new Map((next.privateFiles?.files || []).filter(file => file.area === 'media').map(file => [file.path, file.sha256]));
-          const active = new Set((next.media || []).map(item => `vault-media:${item.id}/${hashes.get(item.filename)}`));
-          for (const [key, url] of mediaUrls) if (!active.has(key)) { URL.revokeObjectURL(url); mediaUrls.delete(key); }
-        }
+        clearMediaUrls(restoreAction ? undefined : next);
         committedState = next;
-        memoryState = copyWorkspace(next);
+        replaceMemoryState(next);
+        if (restoreAction) retainHistoryCache();
         recoveryAvailable = hasRecovery;
       }
       return previous;
@@ -261,7 +537,7 @@
 
   function restoreWorkspace(state, authorize, action) {
     return writeProjection((source, current) => {
-      const replacement = state ? copyWorkspace(state) : source;
+      const replacement = state ? { ...state } : source;
       replacement.localRestoreVersion = crypto.randomUUID();
       const hadSync = Boolean(replacement.agentProfileSync || current.agentProfileSync);
       delete replacement.agentProfileSync;
@@ -274,9 +550,11 @@
     }, authorize, action);
   }
 
-  window.HexiGridBrowserVault = Object.freeze({ status, setup, unlock, lock, read, readDesktopFacts, mediaUrl, write, writeProjection, selectWorkspace,
-    hasLocalWorkspace: async () => Boolean(await record('readonly', undefined, undefined, { scope: '' })),
+  window.HexiGridBrowserVault = Object.freeze({ status, setup, unlock, lock, read, readView, readAgentRecords, readDesktopFacts, readDatedEvents, mediaUrl, attachmentUrl, chatAttachmentUrl, downloadChunk, write, writeProjection, selectWorkspace,
+    hasLocalWorkspace: async () => Boolean(await record('readonly', undefined, undefined, { scope: '', keyOnly: true })),
     hasRestorePoint: () => recoveryAvailable,
+    pendingProjection: () => projecting ? queue : null,
+    viewRevision: () => memoryKey && memoryState ? viewRevision : null,
     replaceFromBackup: (state, authorize) => restoreWorkspace(state, authorize, 'restore'),
     undoBackupRestore: authorize => restoreWorkspace(null, authorize, 'undo'),
   });

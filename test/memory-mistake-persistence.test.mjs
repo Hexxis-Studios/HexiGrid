@@ -166,7 +166,7 @@ test('concurrent exact commits converge through dated-store same-ID append idemp
   }
 });
 
-test('exact authorized lists retain retirement audit while shared warnings omit evidence excerpts and rejected rows', async () => {
+test('exact authorized lists retain retirement audit while shared warnings omit evidence, rejected and superseded rows', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'hexigrid-mistake-warning-'));
   try {
     const store = new DatedMemoryStore({ root });
@@ -175,6 +175,8 @@ test('exact authorized lists retain retirement audit while shared warnings omit 
     const first = await ledger.record(proposal, agentAuthority);
     const second = await ledger.record({ ...proposal, idempotencyKey: 'mistake-submit-0002',
       whatWentWrong: 'A different stale path was reused.', evidence: { kind: 'task', id: 'task-completed-0002' } }, agentAuthority);
+    const current = await ledger.record({ ...proposal, idempotencyKey: 'mistake-submit-0003',
+      whatWentWrong: 'A new path was not checked.', evidence: { kind: 'task', id: 'task-completed-0003' } }, agentAuthority);
     await ledger.reject({ id: first.id, expectedRevision: 0,
       why: 'Owner rejected the first record.', createdAt: later }, ownerAuthority);
     await services.revise({ action: 'memory-mistake:retire', authority: ownerAuthority,
@@ -185,7 +187,7 @@ test('exact authorized lists retain retirement audit while shared warnings omit 
         phase: 'commit-immediate', authority: ownerAuthority }), { allowed: true }) });
 
     const listed = await ledger.list({ lineageId, agentId: sourceAgentId, contextScope: scope, limit: 10 }, ownerAuthority);
-    assert.equal(listed.length, 2);
+    assert.equal(listed.length, 3);
     assert.ok(listed.some(record => record.status === 'rejected'));
     assert.ok(listed.some(record => record.status === 'superseded' &&
       record.revisions.at(-1).why === 'Owner retired the superseded mistake entry.'));
@@ -202,10 +204,8 @@ test('exact authorized lists retain retirement audit while shared warnings omit 
       sourceAgentId, sourceLineageId: lineageId, sourceLineageActive: true,
       targetAgentId, targetLineageId, targetLineageActive: true, targetLinkId });
     assert.equal(warnings.status, 'ready');
-    assert.equal(warnings.warnings.length, 1, 'rejected records remain in local history but never become shared warnings');
-    assert.equal(warnings.warnings[0].id, second.id);
-    assert.equal(warnings.warnings[0].status, 'superseded');
-    assert.equal(warnings.warnings[0].retirementAudit[0].why, 'Owner retired the superseded mistake entry.');
+    assert.deepEqual(warnings.warnings.map(row => row.id), [current.id]);
+    assert.equal(JSON.stringify(warnings).includes('Owner retired the superseded mistake entry.'), false);
     assert.equal(JSON.stringify(warnings).includes(sourceExcerpt), false,
       'the current share permits mistake facts but not the private raw evidence excerpt');
     assert.equal(Object.hasOwn(warnings.warnings[0].evidence, 'excerpt'), false);

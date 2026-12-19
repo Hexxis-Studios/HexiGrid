@@ -41,7 +41,7 @@ test('auditable detector confirms stable matches and rejects unrelated feature s
   assert.ok(detector.similarity(unrelated, template) < detector.threshold);
   assert.equal(detector.threshold, 0.8);
   const engine = context.window.HexiGridWakeWord.createWakeWordEngine();
-  assert.doesNotThrow(() => engine.setTemplates([{ agentId: 'serenity', phrase: 'Hey Serenity', frames: template }]));
+  assert.doesNotThrow(() => engine.setTemplates([{ agentId: 'aster', phrase: 'Hey Aster', frames: template }]));
   assert.equal(engine.state().sampleCount, 1);
 });
 
@@ -64,20 +64,20 @@ test('stateful extraction is identical across microphone-sized chunks', async ()
 });
 
 test('incompatible legacy detector features require local retraining', () => {
-  const migrated = normalizeWakeWordSettings({ detector: 'local-template-v2', agents: { serenity: { phrase: 'Hey Serenity', samples: [sample], trainedAt: '2026-09-20T00:00:00.000Z' } } });
+  const migrated = normalizeWakeWordSettings({ detector: 'local-template-v2', agents: { aster: { phrase: 'Hey Aster', samples: [sample], trainedAt: '2026-09-20T00:00:00.000Z' } } });
   assert.equal(migrated.detector, 'local-template-v3');
-  assert.deepEqual(migrated.agents.serenity.samples, []);
-  assert.equal(migrated.agents.serenity.trainedAt, null);
+  assert.deepEqual(migrated.agents.aster.samples, []);
+  assert.equal(migrated.agents.aster.trainedAt, null);
 });
 
 test('wake phrases are configured per agent and route only an explicit match', () => {
-  let settings = updateWakeWordAgent(defaultWakeWordSettings(), { agentId: 'serenity-link', phrase: 'Hey Serenity' });
-  settings = addWakeWordTrainingSample(settings, { agentId: 'serenity-link', phrase: 'Hey Serenity', features: sample });
+  let settings = updateWakeWordAgent(defaultWakeWordSettings(), { agentId: 'aster-link', phrase: 'Hey Aster' });
+  settings = addWakeWordTrainingSample(settings, { agentId: 'aster-link', phrase: 'Hey Aster', features: sample });
   const publicSettings = publicWakeWordSettings(settings);
-  assert.equal(publicSettings.agents['serenity-link'].sampleCount, 1);
-  assert.equal(publicSettings.agents['serenity-link'].samples.length, 1);
-  assert.equal(routeWakePhrase(settings, 'please respond Hey Serenity', [{ id: 'serenity-link', name: 'Serenity' }]).agentId, 'serenity-link');
-  assert.equal(routeWakePhrase(settings, 'hello there', [{ id: 'serenity-link', name: 'Serenity' }]).matched, false);
+  assert.equal(publicSettings.agents['aster-link'].sampleCount, 1);
+  assert.equal(publicSettings.agents['aster-link'].samples.length, 1);
+  assert.equal(routeWakePhrase(settings, 'please respond Hey Aster', [{ id: 'aster-link', name: 'Aster' }]).agentId, 'aster-link');
+  assert.equal(routeWakePhrase(settings, 'hello there', [{ id: 'aster-link', name: 'Aster' }]).matched, false);
 });
 
 test('training rejects unbounded or malformed audio features', () => {

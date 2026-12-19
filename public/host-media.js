@@ -12,6 +12,7 @@
 
   const SETTINGS_KEY = 'hexigrid.media.player.settings.v1';
   const SELECTED_KEY = 'hexigrid.media.player.selected.v1';
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const FREQUENCIES = window.HexiGridAudioBandFrequencies;
   const PRESETS = {
     flat:       [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -117,16 +118,19 @@
     }
     if (!items.length) {
       const empty = document.createElement('p'); empty.className = 'media-library-empty';
-      empty.textContent = total ? 'No items match the current filters.' : trash ? 'Trash is empty.' : 'Your library is empty. Add an audio or video file, or add a supported media link.';
+      empty.textContent = total ? 'No items match the current filters.' : trash ? 'Trash is empty.' : 'No audio or video added. Find generated media under Creations.';
       library.append(empty); return;
     }
     for (const item of items) {
       const row = document.createElement('article'); row.className = `media-library-item${item.id === selectedId ? ' is-current' : ''}`;
       const main = document.createElement('button'); main.type = 'button'; main.className = 'media-library-select'; main.dataset.mediaAction = trash ? 'restore' : 'play'; main.dataset.mediaId = item.id;
-      main.setAttribute('aria-label', `${trash ? 'Restore' : 'Play'} ${item.title || item.fileName || 'media item'}`);
+      const verb = trash ? 'Restore' : item.kind === 'embed' || item.pendingFile ? 'Open' : 'Play';
+      main.setAttribute('aria-label', `${verb} ${item.title || item.fileName || 'media item'}`);
+      if (item.id === selectedId) main.setAttribute('aria-current', 'true');
       const kind = document.createElement('span'); kind.className = 'media-kind-badge'; kind.textContent = item.type === 'video' ? 'VIDEO' : item.type === 'audio' ? 'AUDIO' : 'MEDIA';
       const details = document.createElement('span'); details.className = 'media-library-details';
       const title = document.createElement('strong'); title.textContent = item.title || item.fileName || 'Untitled';
+      if (trash) title.prepend('Restore · ');
       const subtitle = document.createElement('small'); subtitle.textContent = item.pendingFile ? `${item.fileName} · Original file needed`
         : item.artist ? `${item.artist}${item.album ? ` · ${item.album}` : ''}`
           : `${item.provider ? `${item.provider} · ` : ''}${item.fileName || 'Supported link'} · ${sizeText(item.size)}`;
@@ -137,6 +141,16 @@
         const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'media-list-action'; remove.textContent = 'Move to Trash'; remove.setAttribute('aria-label', `Move ${item.title || item.fileName} to Trash`); remove.dataset.mediaAction = 'remove'; remove.dataset.mediaId = item.id; row.append(remove);
       }
       library.append(row);
+    }
+  }
+
+  function markSelection() {
+    for (const button of library.querySelectorAll('.media-library-select')) {
+      const current = button.dataset.mediaId === selectedId;
+      if (current === button.hasAttribute('aria-current')) continue;
+      button.parentElement.classList.toggle('is-current', current);
+      if (current) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
     }
   }
 
@@ -318,6 +332,15 @@
     button.dataset.playerAction = action; return button;
   }
 
+  async function startPlayback(media) {
+    try {
+      await activeEngine?.resume();
+      if (media === activeMedia) await media.play();
+    } catch {
+      if (media === activeMedia) announce('Playback could not start. Check the media source and press Play to retry.');
+    }
+  }
+
   function createPlaybackControls(item, media, signal) {
     const root = document.createElement('div'); root.className = 'media-playback-controls';
     const transport = document.createElement('div'); transport.className = 'media-transport';
@@ -356,6 +379,7 @@
     const updateTime = () => {
       current.textContent = formatTime(media.currentTime);
       duration.textContent = formatTime(media.duration);
+      seek.setAttribute('aria-valuetext', `${current.textContent} of ${duration.textContent}`);
       seek.disabled = !Number.isFinite(media.duration) || media.duration <= 0;
       if (!scrubInProgress && Number.isFinite(media.duration) && media.duration > 0) seek.value = String(Math.round(media.currentTime / media.duration * 1000));
     };
@@ -364,29 +388,32 @@
     media.addEventListener('loadedmetadata', updateTime, { signal });
     media.addEventListener('durationchange', updateTime, { signal });
     media.addEventListener('timeupdate', updateTime, { signal });
-    media.addEventListener('play', updatePlay, { signal });
-    media.addEventListener('pause', () => { updatePlay(); activeEngine?.suspend(); }, { signal });
+    media.addEventListener('play', () => { updatePlay(); announce('Playing'); }, { signal });
+    media.addEventListener('pause', () => { updatePlay(); activeEngine?.suspend(); announce(media.ended ? 'Playback finished' : 'Paused'); }, { signal });
     media.addEventListener('volumechange', () => {
       volume.value = String(media.volume);
       mute.textContent = media.muted ? 'Unmute' : 'Mute';
       mute.setAttribute('aria-pressed', String(media.muted));
     }, { signal });
-    play.addEventListener('click', async () => {
-      try {
-        if (media.paused) { await activeEngine?.resume(); await media.play(); }
-        else media.pause();
-      } catch { announce('Playback could not start. Check that this format and media source are supported by your browser.'); }
+    play.addEventListener('click', () => {
+      if (media.paused) void startPlayback(media);
+      else media.pause();
     }, { signal });
-    previous.addEventListener('click', () => movePlaylist(-1), { signal }); next.addEventListener('click', () => movePlaylist(1, true), { signal });
+    previous.addEventListener('click', () => movePlaylist(-1, true), { signal }); next.addEventListener('click', () => movePlaylist(1, true), { signal });
     seek.addEventListener('pointerdown', () => { scrubInProgress = true; }, { signal });
     seek.addEventListener('input', () => { if (Number.isFinite(media.duration)) media.currentTime = media.duration * Number(seek.value) / 1000; }, { signal });
-    seek.addEventListener('change', () => { scrubInProgress = false; }, { signal });
+    for (const event of ['change', 'lostpointercapture', 'pointercancel', 'blur']) {
+      seek.addEventListener(event, () => { scrubInProgress = false; }, { signal });
+    }
     volume.addEventListener('input', () => { settings.volume = Number(volume.value); media.volume = settings.volume; saveSettings(); }, { signal });
     mute.addEventListener('click', () => { media.muted = !media.muted; }, { signal });
     speed.addEventListener('change', () => { settings.speed = Number(speed.value); media.playbackRate = settings.speed; applyPitchPreference(media); saveSettings(); }, { signal });
     repeat.addEventListener('change', () => { settings.repeat = repeat.value; media.loop = settings.repeat === 'track'; saveSettings(); }, { signal });
     shuffle.addEventListener('click', () => { settings.shuffle = !settings.shuffle; shuffle.textContent = settings.shuffle ? 'Shuffle on' : 'Shuffle off'; shuffle.setAttribute('aria-pressed', String(settings.shuffle)); saveSettings(); }, { signal });
     const full = root.querySelector('[data-player-action="fullscreen"]');
+    if (full) document.addEventListener('fullscreenchange', () => {
+      media.controls = document.fullscreenElement === media.parentElement;
+    }, { signal });
     full?.addEventListener('click', async () => {
       try {
         const target = player.querySelector('.media-video-stage') || player;
@@ -438,7 +465,7 @@
     if (!item) { announce('This media item is no longer in the library.'); return; }
     disposePlayer(); const generation = playerGeneration; selectedId = id; activeItem = item;
     if (!linkedItem) try { storage().setItem(SELECTED_KEY, id); } catch { /* Selection restoration is optional. */ }
-    renderLibrary(); playerController = new AbortController();
+    markSelection(); playerController = new AbortController();
     const signal = playerController.signal;
     const frame = document.createElement('article'); frame.className = 'media-player-frame';
     const heading = document.createElement('div'); heading.className = 'media-player-heading';
@@ -461,7 +488,7 @@
     activeMedia = media; media.preload = 'metadata'; media.playsInline = true; media.setAttribute('aria-label', item.title || item.fileName || item.provider || 'Media player');
     if (linkedItem) {
       const source = new URL(item.url, location.href);
-      source.searchParams.set('play', '1');
+      if (source.protocol !== 'blob:') source.searchParams.set('play', '1');
       media.src = source.href;
     } else if (item.kind === 'link') {
       media.src = item.url;
@@ -525,22 +552,31 @@
           } });
           activeVisualizer.setMode(settings.visualMode);
           activeEngine.apply(settings);
+          const syncVisualizer = () => {
+            const enabled = settings.visualizer && !reducedMotion.matches;
+            visualToggle.disabled = reducedMotion.matches;
+            visualToggle.checked = enabled;
+            visualToggleLabel.title = reducedMotion.matches ? 'Disabled by reduced motion preference' : '';
+            visualMode.disabled = !enabled;
+            spectrumWrap.hidden = !enabled || media.paused || media.ended;
+            if (spectrumWrap.hidden || document.hidden || !routeIsMedia()) activeVisualizer.stop();
+            else activeVisualizer.start(activeEngine);
+          };
           visualToggle.addEventListener('change', () => {
-            settings.visualizer = visualToggle.checked; saveSettings();
-            if (visualToggle.checked && !media.paused) activeVisualizer.start(activeEngine); else activeVisualizer.stop();
+            settings.visualizer = visualToggle.checked; saveSettings(); syncVisualizer();
           }, { signal });
           visualMode.addEventListener('change', () => { settings.visualMode = visualMode.value; saveSettings(); activeVisualizer.setMode(settings.visualMode); }, { signal });
-          media.addEventListener('play', () => { if (settings.visualizer) activeVisualizer.start(activeEngine); }, { signal });
-          media.addEventListener('pause', () => activeVisualizer.stop(), { signal });
-          media.addEventListener('ended', () => activeVisualizer.stop(), { signal });
-          visualToggle.disabled = false; visualMode.disabled = false;
-          if (!settings.visualizer) activeVisualizer.stop();
+          for (const event of ['play', 'pause', 'ended']) media.addEventListener(event, syncVisualizer, { signal });
+          reducedMotion.addEventListener('change', syncVisualizer, { signal });
+          document.addEventListener('visibilitychange', syncVisualizer, { signal });
+          window.addEventListener('hexigrid:view-change', syncVisualizer, { signal });
+          syncVisualizer();
         } catch (error) {
-          visualToggle.disabled = true; visualMode.disabled = true;
+          canvas.hidden = true; tools.hidden = true;
           bands.textContent = 'Live spectrum unavailable in this browser.'; beat.textContent = error.message;
         }
       } else {
-        visualToggle.disabled = true; visualMode.disabled = true;
+        canvas.hidden = true; tools.hidden = true;
         bands.textContent = 'Remote audio server does not allow live audio analysis.'; beat.textContent = 'Playback controls remain available.';
         announce('Remote playback is supported. Its server does not permit HexiGrid’s local visualizer or equalizer.');
       }
@@ -550,11 +586,8 @@
     const controls = createPlaybackControls(item, media, signal); frame.append(controls);
     if (!linkedItem) appendMetadata(frame, item, signal);
     player.replaceChildren(frame);
-    if (item.type === 'audio' && activeEngine) activeEngine.apply(settings);
-    if (autoplay) {
-      try { await activeEngine?.resume(); await media.play(); }
-      catch { announce('The next item is ready, but automatic playback was blocked by the browser. Press Play to continue.'); }
-    } else announce(`${item.type === 'audio' ? 'Audio' : 'Video'} ready. Press Play to start.`);
+    if (autoplay) await startPlayback(media);
+    else announce(`${item.type === 'audio' ? 'Audio' : 'Video'} ready. Press Play to start.`);
   }
 
   window.HexiGridPlayAgentMedia = ({ id, title, fileName, url }) => {
@@ -724,7 +757,19 @@
   library.addEventListener('click', async event => {
     const button = event.target.closest('[data-media-action]'); if (!button || button.disabled) return;
     const action = button.dataset.mediaAction; const id = button.dataset.mediaId;
-    if (action === 'play') { void playItem(id).catch(error => announce(error.message)); return; }
+    if (action === 'play') {
+      if (activeItem?.id === id && activeMedia && !activeMedia.error && activeMedia.isConnected) {
+        if (activeMedia.paused) await startPlayback(activeMedia);
+      } else await playItem(id, { autoplay: true }).catch(error => announce(error.message));
+      if (routeIsMedia() && activeItem?.id === id && activeItem.type === 'video') {
+        const video = activeMedia || player.querySelector('iframe');
+        const bounds = video?.getBoundingClientRect();
+        if (bounds && (bounds.top < 0 || bounds.bottom > window.innerHeight)) {
+          video.scrollIntoView({ block: 'center', inline: 'nearest' });
+        }
+      }
+      return;
+    }
     if (!['remove', 'restore', 'delete-forever', 'empty-trash'].includes(action)) return;
     const item = records.find(row => row.id === id);
     button.disabled = true;
@@ -753,9 +798,6 @@
     finally { button.disabled = false; }
   });
   for (const id of ['hostMediaFilter', 'hostMediaCollection', 'hostMediaType', 'hostMediaSort']) byId(id).addEventListener('input', renderLibrary);
-  byId('hostMediaCollection').addEventListener('change', renderLibrary);
-  byId('hostMediaType').addEventListener('change', renderLibrary);
-  byId('hostMediaSort').addEventListener('change', renderLibrary);
 
   byId('hostMediaEqPreset').addEventListener('change', event => {
     settings.preset = event.target.value;
@@ -791,14 +833,7 @@
   window.addEventListener('hexigrid:workspace-unlocked', syncLibrarySession);
   window.addEventListener('hexigrid:temporary-workspace-closed', syncLibrarySession);
   window.addEventListener('hexigrid:view-change', event => {
-    if (event.detail?.view === 'media') {
-      void refresh();
-      if (activeMedia && !activeMedia.paused && settings.visualizer) activeVisualizer?.start(activeEngine);
-    } else activeVisualizer?.stop();
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) activeVisualizer?.stop();
-    else if (routeIsMedia() && activeMedia && !activeMedia.paused && settings.visualizer) activeVisualizer?.start(activeEngine);
+    if (event.detail?.view === 'media') void refresh();
   });
   window.HexiGridMediaWorkbench = async (tool, { operation, value, offset = 0 }) => {
     if (tool === 'device.media-list') {

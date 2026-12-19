@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
+import {agentApprovalPolicy} from '../public/chat-work-mode.mjs';
 import {retainedHarnessJobs} from '../lib/harness-job-history.mjs';
 const source=await readFile(new URL('../server.mjs',import.meta.url),'utf8');
 const execution=source.slice(source.indexOf('async function startHarnessJob('),source.indexOf('\nfunction cancelHarnessJob('));
 function fixture(){
  const a={id:'agent-a',name:'A',model:'local-a'},b={id:'agent-b',name:'B',model:'local-b'};const profiles=new Map([[a.id,a],[b.id,b]]);let sequence=0;const calls=[];
- const ctx={AbortController,Date,retainedHarnessJobs,state:{agentLinks:[]},harnessJobs:new Map(),cleanString:(v,f='')=>typeof v==='string'&&v.trim()?v.trim():f,
+ const ctx={AbortController,Date,retainedHarnessJobs,agentApprovalPolicy,state:{settings:{approvalPolicy:'full'},agentLinks:[]},harnessJobs:new Map(),cleanString:(v,f='')=>typeof v==='string'&&v.trim()?v.trim():f,
  findAgent:id=>profiles.get(id),assertAgentActivity(){},connectorPolicy:()=>null,allowedModel:model=>({id:model}),id:()=>`harness-job-${++sequence}`,now:()=>new Date().toISOString(),
  pruneHarnessJobs(){},saveHarnessJobs:async()=>{},localProfileReply:async agent=>{calls.push(agent.id);return `Result for ${agent.id}`;},addReceipt(){},addActivity(){},saveState:async()=>{}};
  vm.runInNewContext(execution,ctx);return{a,b,ctx,calls,start:agent=>ctx.startHarnessJob({agent,prompt:'Harmless synthetic request',clientJobId:'same-client-key'})};

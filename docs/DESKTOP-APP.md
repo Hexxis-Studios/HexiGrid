@@ -1,5 +1,7 @@
 # HexiGrid for Windows
 
+To keep tasks running when you close the window, see [Keep a HexiGrid workspace running](ALWAYS-ON-HOST.md).
+
 ## Install and open
 
 1. Download Windows x64 Setup and verify the executable against SHA256SUMS.txt with PowerShell’s Get-FileHash -Algorithm SHA256.
@@ -7,11 +9,25 @@
 3. Open **HexiGrid** from the desktop or Start menu.
 4. Complete setup, then connect your own agent or model.
 
-The Windows x64 installer includes its runtime. The experimental HexOS VM image and bundled VM runtime are excluded. Open Work → HexOS Browser to browse without a VM. The v0.1.0 open-testing installer is unsigned, so Windows may identify its publisher as unknown.
+The Windows x64 installer includes its runtime. The experimental HexOS VM image and bundled VM runtime are excluded. Open Work → HexOS Browser to browse without a VM. The QA installer is unsigned, so Windows may identify its publisher as unknown.
 
 ## Prepare a Windows package from source
 
+For contributors building on Windows x64, install Node.js 22.13 or newer with npm, Git, Windows tar and the .NET 9 SDK. The SDK builds the self-contained browser call helper. People installing HexiGrid from Setup can skip these tools.
+
+Open PowerShell in the source folder and run each command in order. Stop if a command fails.
+
+```powershell
+npm.cmd ci
+npm.cmd run check
+npm.cmd run desktop:build
+```
+
+Allow internet access for dependency downloads and the official Node.js checksum check. When the build finishes, open the newest `releases/windows-*/` folder. Match the installer in `artifacts/` to its SHA-256 in `build-report.json`. The local build creates an unsigned installer and does not publish or install it. The accompanying blockmap is update metadata. Keep it with the installer.
+
 The default Windows build does not require a guest image or QEMU. For an experimental local VM build, run `npm run desktop:build -- --with-experimental-hexos`. Set `HEXIGRID_DESKTOP_QEMU_DIR` to the reviewed portable Windows runtime and `HEXIGRID_DESKTOP_QEMU_SOURCE_TAR` to its matching source archive. Run `npm run desktop:build -- --check-windows-vm-inputs` to verify the pair without creating a package. The experimental VM build checks the archive checksum and the complete runtime inventory before launching the QEMU version probes. Keep the generated source archive and `VM-SOURCE-COMPANION.json` with the installer, matching ISO and build report. The receipt identifies the exact installer and source archive by SHA-256.
+
+The build report lists installed npm packages and the paths to their notices under `dependencyNotices.inventory`. Paths are relative to `resources/engine`. Review `dependencyNotices.review` for packages that need manual attention before distribution.
 
 ## Sign in or recover access
 
@@ -59,9 +75,11 @@ For SteamOS, open **Entertainment → SteamOS**, directly below **Games**. Impor
 
 ## Update or roll back
 
-Back up your workspace, then run the newer approved Setup with the ISO from that same build beside it. The QA build uses manual installer updates.
+In the installed Windows app, go to **Configure → Settings → Updates** and choose **Check for updates**. If an update is available, choose **Update and restart**. HexiGrid verifies Windows Setup before closing. After it reopens, check the installed version on the same page.
 
-To return to an older build, uninstall HexiGrid through **Windows Settings → Apps → Installed apps**, then run the earlier Setup with its own matching ISO. The regular uninstall preserves workspace data. Do not manually remove the app-data folder unless you intend to erase your workspace.
+If the app closes and stays closed, open **HexiGrid** from the Windows Start menu and check its version first. If you are still on the old version, quit HexiGrid from its tray menu, then download the newest `HexiGrid-Setup-…-x64.exe` from [Windows releases](https://github.com/Hexxis-Studios/HexiGrid-Downloads/releases) and install it over the existing copy. The `.blockmap` and source archive are separate files. An in-place update retains your workspace.
+
+To return to an older build, first back up your workspace. Uninstall HexiGrid through **Windows Settings → Apps → Installed apps**, then run the earlier Setup. Only a separately packaged experimental HexOS installer needs its matching ISO. The regular uninstall preserves workspace data. Do not manually remove the app-data folder unless you intend to erase your workspace.
 
 An in-place upgrade keeps **Start with Windows**. A regular uninstall removes that startup entry.
 
@@ -69,6 +87,17 @@ The source launcher has a separate [prepared version selector](LOCAL-RELEASES.md
 
 ## Support
 
-[Report a problem](https://github.com/Hexxis-Studios/HexiGrid/issues) with the release version, Windows version, steps and safe error shown. Never include credentials, private workspace files or unredacted conversation logs.
+[Report a problem](https://github.com/Hexxis-Studios/HexiGrid-Downloads/issues) with the release version, OS version, steps and safe error shown. Never include credentials, private workspace files or unredacted conversation logs.
 
-Linux and macOS installers are not included in this alpha.
+For Android, Linux, Chromebook and Mac playtests, see the [platform downloads and installation notes](https://github.com/Hexxis-Studios/HexiGrid-Downloads#choose-your-download). The in-app updater described here applies to Windows x64.
+
+### Chromebook with Linux enabled
+
+Installing over the previous package in the same Chromebook Linux environment and user account should preserve your workspace and passcode. You may need to unlock again. If HexiGrid asks you to create a new passcode instead, close it and check that you opened it in the same Linux environment before continuing.
+
+1. Check `dpkg --print-architecture` in Terminal. For `amd64`, copy the downloaded package into **Linux files**. This avoids sharing your entire Downloads folder. If you prefer to keep the file in Downloads, use **Share with Linux** on its containing folder first.
+2. Quit HexiGrid completely before an update. In Terminal, from your Linux home folder run `sudo apt install ./HexiGrid-0.2.1-amd64.deb` for a first install or an upgrade from 0.2.0. Keep your workspace. If the original app is stuck, save your Linux work before using **Shut down Linux**, which stops all Linux apps. Reopen Terminal afterward.
+3. In the same Linux environment, sign in to Tailscale. Choose **Sync my Ilander → Check Tailscale**. If Tailscale denies Serve access, have the Linux administrator authorize the account that runs HexiGrid. Keep Serve private to your tailnet.
+4. The original 0.2.0 build requires Linux to reach its own private HTTPS address. The revised Linux build can also show **Agent check pending** when it verifies the local app and private route but Linux cannot reach itself. Choose **Continue to pairing**. The agent must check the private health URL from its side before using the invitation. If that check fails, keep the invitation private and report the error with the hostname removed.
+
+To diagnose a timeout without pairing, open the private HTTPS address from another device already on the same tailnet with `/agent-link/v1/health` appended. Expect `{"ok":true,"service":"hexigrid-link"}`. The Linux terminal can separately check the local app with `curl http://127.0.0.1:4320/agent-link/v1/health` when Serve reports port 4320. Use the port shown by `tailscale serve status`. Only the remote test checks another device's access. Neither test requires an invitation, an edit to `/etc/hosts` or a public URL.

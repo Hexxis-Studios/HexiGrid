@@ -16,6 +16,7 @@ import androidx.credentials.GetCredentialRequest;
 import androidx.credentials.GetCredentialResponse;
 import androidx.credentials.exceptions.ClearCredentialException;
 import androidx.credentials.exceptions.GetCredentialException;
+import androidx.credentials.exceptions.NoCredentialException;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -43,10 +44,13 @@ import javax.crypto.spec.PBEKeySpec;
 @CapacitorPlugin(name = "HexiGoogleAccount")
 public final class GoogleAccountPlugin extends Plugin {
     private static final Scope DRIVE_APP_DATA = new Scope("https://www.googleapis.com/auth/drive.appdata");
+    private static final Scope GMAIL_SEND = new Scope("https://www.googleapis.com/auth/gmail.send");
     private static final String WORKSPACE_PIN = "workspace-pin-v1";
     private ActivityResultLauncher<IntentSenderRequest> consentLauncher;
     private PluginCall pendingConsent;
     private String pendingUid;
+    private String pendingEmail;
+    private Scope pendingScope;
 
     @Override public void load() {
         consentLauncher = getActivity().getActivityResultRegistry().register(
@@ -113,7 +117,31 @@ public final class GoogleAccountPlugin extends Plugin {
         FirebaseUser user = googleUser(auth);
         if (user == null) { call.reject("Continue with Google before unlocking this workspace."); return; }
         String uid = user.getUid();
+        if (!uid.equals(call.getString("uid", ""))) { call.reject("The Google account changed. Sign in again."); return; }
         String pin = call.getString("pin", "");
+        if (Boolean.TRUE.equals(call.getBoolean("personal"))) {
+            try {
+                String ref = "workspace-personal-v1-" + Base64.encodeToString(
+                    MessageDigest.getInstance("SHA-256").digest(uid.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+                String key = ProviderKeyPlugin.readProtected(getContext(), ref);
+                if (key == null && Boolean.TRUE.equals(call.getBoolean("create"))) {
+                    byte[] secret = new byte[32];
+                    new SecureRandom().nextBytes(secret);
+                    key = Base64.encodeToString(secret, Base64.NO_WRAP);
+                    ProviderKeyPlugin.storeProtected(getContext(), ref, key);
+                }
+                FirebaseUser current = googleUser(auth);
+                if (key == null || current == null || !uid.equals(current.getUid())) {
+                    call.reject("Could not open this account on this device. Sign in again.");
+                    return;
+                }
+                JSObject result = new JSObject();
+                result.put("key", key);
+                call.resolve(result);
+            } catch (Exception error) { call.reject("Android could not open the protected workspace key."); }
+            return;
+        }
         if (!pin.matches("[0-9]{4,12}")) { call.reject("Use a PIN of 4 to 12 digits."); return; }
         var context = getContext();
         var attempts = context.getSharedPreferences("hexigrid-workspace-pin-attempts", 0);
@@ -193,59 +221,89 @@ public final class GoogleAccountPlugin extends Plugin {
                         }
 
                         @Override public void onError(GetCredentialException error) {
-                            call.reject("Google sign-in was cancelled or unavailable.");
+                            call.reject(error instanceof NoCredentialException
+                                ? "No Google account is available. Add one in Android Settings or use a local passcode."
+                                : "Google sign-in was cancelled or unavailable.");
                         }
                     });
         });
     }
 
     @PluginMethod public void authorizeDrive(PluginCall call) {
+        authorizeScope(call, DRIVE_APP_DATA);
+    }
+
+    @PluginMethod public void authorizeGmail(PluginCall call) {
+        authorizeScope(call, GMAIL_SEND);
+    }
+
+    private String serviceName(Scope scope) {
+        return GMAIL_SEND.equals(scope) ? "Gmail" : "Google Drive";
+    }
+
+    private void authorizeScope(PluginCall call, Scope scope) {
+        String service = serviceName(scope);
         String uid = call.getString("uid", "");
         boolean interactive = Boolean.TRUE.equals(call.getBoolean("interactive", false));
         getActivity().runOnUiThread(() -> {
             FirebaseUser user = googleUser(auth());
-            if (user == null || !user.getUid().equals(uid)) { call.reject("Sign in with the Google account used for agent sync."); return; }
-            if (pendingConsent != null) { call.reject("Finish the Google Drive request already open."); return; }
+            if (user == null || !user.getUid().equals(uid)) { call.reject(GMAIL_SEND.equals(scope) ? "Sign in with the Google account used to send mail." : "Sign in with the Google account used for agent sync."); return; }
+            if (pendingConsent != null) { call.reject("Finish the " + serviceName(pendingScope) + " request already open."); return; }
+            String email = user.getEmail();
             var request = AuthorizationRequest.builder()
-                    .setAccount(new Account(user.getEmail(), "com.google"))
-                    .setRequestedScopes(Collections.singletonList(DRIVE_APP_DATA))
+                    .setAccount(new Account(email, "com.google"))
+                    .setRequestedScopes(Collections.singletonList(scope))
                     .setOptOutIncludingGrantedScopes(true)
                     .build();
             Identity.getAuthorizationClient(getActivity()).authorize(request)
                     .addOnSuccessListener(result -> {
                         var current = googleUser(auth());
-                        if (current == null || !uid.equals(current.getUid())) { call.reject("The Google account changed."); return; }
-                        if (!result.hasResolution()) { finishDrive(call, uid, result); return; }
-                        if (!interactive) { call.reject("Google Drive needs approval. Open agent sync to reconnect.", "GOOGLE_DRIVE_CONSENT_REQUIRED"); return; }
+                        if (current == null || !uid.equals(current.getUid()) || !email.equals(current.getEmail())) { call.reject("The Google account changed."); return; }
+                        if (!result.hasResolution()) { finishAuthorization(call, uid, email, scope, result); return; }
+                        if (!interactive) {
+                            if (GMAIL_SEND.equals(scope)) call.reject("Gmail needs approval to send mail.", "GOOGLE_GMAIL_CONSENT_REQUIRED");
+                            else call.reject("Google Drive needs approval. Open agent sync to reconnect.", "GOOGLE_DRIVE_CONSENT_REQUIRED");
+                            return;
+                        }
                         PendingIntent resolution = result.getPendingIntent();
-                        if (resolution == null || pendingConsent != null) { call.reject("Google Drive consent is unavailable."); return; }
+                        if (resolution == null || pendingConsent != null) { call.reject(service + " consent is unavailable."); return; }
                         pendingConsent = call;
                         pendingUid = uid;
+                        pendingEmail = email;
+                        pendingScope = scope;
                         try { consentLauncher.launch(new IntentSenderRequest.Builder(resolution.getIntentSender()).build()); }
-                        catch (RuntimeException error) { pendingConsent = null; pendingUid = null; call.reject("Google Drive consent could not open."); }
+                        catch (RuntimeException error) { clearPendingConsent(); call.reject(service + " consent could not open."); }
                     })
-                    .addOnFailureListener(error -> call.reject("Google Drive authorization is unavailable. Try again."));
+                    .addOnFailureListener(error -> call.reject(service + " authorization is unavailable. Try again."));
         });
+    }
+
+    private void clearPendingConsent() {
+        pendingConsent = null;
+        pendingUid = null;
+        pendingEmail = null;
+        pendingScope = null;
     }
 
     private void onConsentResult(ActivityResult result) {
         PluginCall call = pendingConsent;
         String uid = pendingUid;
-        pendingConsent = null;
-        pendingUid = null;
+        String email = pendingEmail;
+        Scope scope = pendingScope;
+        clearPendingConsent();
         if (call == null) return;
-        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) { call.reject("Google Drive access was not approved."); return; }
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) { call.reject(serviceName(scope) + " access was not approved."); return; }
         try {
-            finishDrive(call, uid, Identity.getAuthorizationClient(getActivity()).getAuthorizationResultFromIntent(result.getData()));
-        } catch (ApiException error) { call.reject("Google Drive consent did not complete."); }
+            finishAuthorization(call, uid, email, scope, Identity.getAuthorizationClient(getActivity()).getAuthorizationResultFromIntent(result.getData()));
+        } catch (ApiException error) { call.reject(serviceName(scope) + " consent did not complete."); }
     }
 
-    private void finishDrive(PluginCall call, String uid, AuthorizationResult result) {
+    private void finishAuthorization(PluginCall call, String uid, String email, Scope scope, AuthorizationResult result) {
         var user = googleUser(auth());
         String token = result.getAccessToken();
-        if (user == null || !user.getUid().equals(uid) || token == null || token.trim().isEmpty() ||
-                !result.getGrantedScopes().contains(DRIVE_APP_DATA.getScopeUri())) {
-            call.reject("Google Drive access does not match the signed-in account or its grant.");
+        if (user == null || !user.getUid().equals(uid) || !email.equals(user.getEmail()) || token == null || token.trim().isEmpty() ||
+                !result.getGrantedScopes().contains(scope.getScopeUri())) {
+            call.reject(serviceName(scope) + " access does not match the signed-in account or its grant.");
             return;
         }
         var reply = new JSObject();
@@ -269,9 +327,8 @@ public final class GoogleAccountPlugin extends Plugin {
     }
 
     @Override protected void handleOnDestroy() {
-        if (pendingConsent != null) pendingConsent.reject("Google Drive consent was interrupted.");
-        pendingConsent = null;
-        pendingUid = null;
+        if (pendingConsent != null) pendingConsent.reject(serviceName(pendingScope) + " consent was interrupted.");
+        clearPendingConsent();
         if (consentLauncher != null) consentLauncher.unregister();
     }
 }

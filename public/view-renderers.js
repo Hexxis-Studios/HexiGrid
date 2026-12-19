@@ -3,18 +3,59 @@
   function linkPresence(link = {}) {
     const authorization = link.authorizationStatus;
     const heartbeat = link.heartbeat;
-    let state = authorization && authorization !== 'connected' ? authorization : heartbeat?.state || link.status || 'unknown';
+    let state = link.pairingSyncPending ? 'sync-pending' :
+      authorization && authorization !== 'connected' ? authorization : heartbeat?.state || link.status || 'unknown';
     if (state === 'online' || state === 'degraded') {
       const now = Date.now();
       if (Number.isFinite(heartbeat?.offlineAt) && now > heartbeat.offlineAt) state = 'offline';
       else if (state === 'online' && Number.isFinite(heartbeat?.delayedAt) && now > heartbeat.delayedAt) state = 'degraded';
     }
-    const label = { online: 'Online', degraded: 'Heartbeat delayed', offline: authorization === 'connected' ? 'Paired · heartbeat idle' : 'Offline', revoked: 'Revoked', stale: 'Replaced', unknown: 'Status unknown' }[state] || 'Status unknown';
+    if (authorization === 'connected' && !link.pairingSyncPending && Array.isArray(link.capabilities) && !link.capabilities.includes('status')) {
+      state = 'status-off';
+    }
+    const idleDot = link.dotRelay && authorization === 'connected' && (state === 'degraded' || state === 'offline');
+    const label = idleDot ? (link.lastHeartbeatAt ? 'Paired · idle' : 'Awaiting first heartbeat') :
+      { online: 'Online', degraded: 'Heartbeat delayed', offline: authorization === 'connected' ? 'Paired · heartbeat idle' : 'Offline', revoked: 'Revoked', disabled: 'Disabled', 'status-off': 'Paired · status off', 'sync-pending': 'Pairing needs sync', stale: 'Replaced', unknown: 'Status unknown' }[state] || 'Status unknown';
     const format = (value) => {
       const at = Date.parse(value || '');
-      return Number.isFinite(at) ? new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' }).format(at) : 'not received';
+      return Number.isFinite(at) ? (linkPresence.timestamp ||= new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' })).format(at) : 'not received';
     };
-    return { state, label, detail: `Last heartbeat: ${format(link.lastHeartbeatAt || link.heartbeat?.lastAt)}. Last signed contact: ${format(link.lastSeenAt)}.` };
+    const checks = [];
+    let syncAdvice = '';
+    if (authorization === 'connected' && !link.pairingSyncPending) {
+      if (link.capabilities?.includes('own-profile-sync')) {
+        const names = { profile:'profile', memory:'memories', rule:'rules', goal:'goals', skill:'skills', media:'media', project:'projects' };
+        const kinds = Object.keys(names).filter(key => link.syncedKinds?.includes(key));
+        checks.push(kinds.length ? 'Received on this connection: ' + kinds.map(key => names[key]).join(', ') + '.'
+          : 'No profile transfers recorded on this connection yet.');
+        if (Number.isFinite(Date.parse(link.lastProfileSyncAt))) {
+          checks.push('Last received: ' + format(link.lastProfileSyncAt) + '.');
+        }
+        if (link.syncIssue) {
+          const kind = { profile:'profile', memory:'memory', rule:'rule', goal:'goal', skill:'skill', project:'project',
+            media:'media', 'attachment-chunk':'file' }[link.syncIssue.kind] || 'file';
+          const advice = link.syncIssue.reason === 'size' ? (['media','project','file'].includes(kind)
+            ? 'Ask the agent to resend that file in smaller chunks.' : 'Ask the agent to shorten that item before retrying.')
+            : link.syncIssue.reason === 'conflict' ? 'Ask the agent to check the saved version before retrying that item.'
+            : 'Ask the agent to check the error and retry only that item.';
+          syncAdvice = 'A ' + kind + ' transfer failed. ' + advice + ' Keep this connection.';
+          checks.push(syncAdvice);
+        }
+      }
+      if (link.capabilities?.includes('messages')) {
+        checks.push(Number.isFinite(Date.parse(link.lastSignedReplyAt))
+          ? 'Last signed chat reply: ' + format(link.lastSignedReplyAt) + '.'
+          : 'No signed chat reply recorded yet.');
+      }
+    }
+    if (authorization === 'connected' && !link.pairingSyncPending && link.capabilities?.includes('messages') && link.capabilities.includes('tasks')) {
+      const check = link.lastCheckIn;
+      const recorded = ['scheduled','autonomous'].includes(check?.kind) && ['skipped','replied'].includes(check.outcome) && Number.isFinite(Date.parse(check.at));
+      checks.push(recorded
+        ? `Last ${check.kind} check-in on ${format(check.at)}. The agent ${check.outcome === 'skipped' ? 'chose to stay quiet' : 'replied'}.`
+        : 'No signed check-in result recorded yet.');
+    }
+    return { state, label, syncAdvice, checks: checks.join(' '), detail: `Last heartbeat: ${format(link.lastHeartbeatAt || link.heartbeat?.lastAt)}. Last signed contact: ${format(link.lastSeenAt)}.` };
   }
   function orderAgents(agents, links = []) {
     const paired = new Set(links.filter((link) => link.authorizationStatus === 'connected').map((link) => link.agentId));
@@ -72,7 +113,6 @@
       'aria-label',
       `Open Chat. ${openRooms.length} open conversations: ${groupChats} groups, ${directChats} direct, ${unassignedChats} unassigned; ${openCallTranscripts} call transcripts are in Calls${archivedChats ? `; ${archivedChats} archived conversations` : ''}.`,
     );
-    $("#syncMetric").textContent = settings.sync.enabled ? "Encrypted" : "Off";
     const providers = Array.isArray(state.data.providers) ? state.data.providers : [];
     const enabledProviders = providers.filter(provider => provider.enabled !== false);
     const providersWithErrors = enabledProviders.filter(provider => provider.lastError || provider.invalid === true);
@@ -91,7 +131,9 @@
     const enabledSchedules = tasks.filter((task) => task.status === 'running').length;
     const approvals = tasks.filter((task) => task.status === 'waiting_approval').length;
     const pausedTasks = tasks.filter((task) => task.status === 'paused').length;
-    const taskMeta = `${enabledSchedules} scheduled · ${approvals} awaiting approval · ${pausedTasks} paused`;
+    const reviews = tasks.filter(task => task.status === 'awaiting_review').length;
+    const taskMeta = [reviews && `${reviews} awaiting review`, approvals && `${approvals} awaiting approval`,
+      `${enabledSchedules} scheduled`, pausedTasks && `${pausedTasks} paused`].filter(Boolean).join(' · ');
     const usage = state.data.usageBudget || {};
     const usedTokens = Number.isFinite(usage.used) ? usage.used : 0;
     const modelRoutes = (Array.isArray(state.data.modelCatalog) ? state.data.modelCatalog.length : 0)
@@ -107,25 +149,25 @@
     const taskById = new Map(tasks.map((task) => [task.id, task]));
     const agentById = new Map(agents.map((agent) => [agent.id, agent]));
     const recentChats = rooms
+      .filter(room => !room.archived && !isCallRoom(room))
       .map((room, index) => {
-        const lastMessage = [...(room.messages || [])].reverse().find(message => ['user', 'agent'].includes(message.role) && message.delivery !== 'completed-link');
+        const lastMessage = room.messages?.findLast(message => ['user', 'agent'].includes(message.role) && message.delivery !== 'completed-link');
         const activityAt = lastMessage?.createdAt || room.updatedAt || room.createdAt || '';
         const timestamp = Date.parse(activityAt);
         const participantIds = Array.isArray(room.agentIds) ? room.agentIds : [];
-        const participantNames = participantIds.map(id => agentById.get(id)?.name).filter(Boolean);
         const replyStatus = room.replyChain?.status;
         const responding = ['ready', 'waiting', 'running'].includes(replyStatus);
-        return { room, index, timestamp: Number.isFinite(timestamp) ? timestamp : 0, activityAt, participantIds, participantNames, responding };
+        return { room, index, timestamp: Number.isFinite(timestamp) ? timestamp : 0, activityAt, participantIds, responding };
       })
-      .filter(item => !item.room.archived && !isCallRoom(item.room))
       .sort((left, right) => right.timestamp - left.timestamp || left.index - right.index)
       .slice(0, 4);
     const recentChatsRoot = $('#overviewRecentChats');
     if (recentChatsRoot) recentChatsRoot.innerHTML = recentChats.length
-      ? recentChats.map(({ room, activityAt, participantIds, participantNames, responding }) => {
-        const roomKind = participantIds.length > 1 ? `Group · ${participantIds.length} agents`
-          : participantIds.length === 1 ? `Direct · ${participantNames[0] || '1 agent'}` : 'No agents selected';
-        const when = Number.isFinite(Date.parse(activityAt)) ? timeAgo(activityAt) : 'Time not recorded';
+      ? recentChats.map(({ room, activityAt, participantIds, responding }) => {
+        const participantsLabel = participantIds.length > 1 ? `Group · ${participantIds.length} agents`
+          : participantIds.length === 1 ? `Direct · ${agentById.get(participantIds[0])?.name || '1 agent'}` : 'No agents selected';
+        const roomKind = room.memoryProjectId ? `${room.memoryProjectId} · ${participantsLabel}` : participantsLabel;
+        const when = Number.isFinite(Date.parse(activityAt)) ? new Date(activityAt).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}) : 'Time not recorded';
         const stateLabel = responding ? '<span class="home-recent-chat-state is-active">In progress</span>' : `<span class="home-recent-chat-state">${escapeHtml(when)}</span>`;
         const ariaLabel = `Open ${room.name}, ${roomKind}${responding ? ', in progress' : `, ${when}`}`;
         const participants = participantIds.map(id => agentById.get(id)).filter(Boolean).slice(0, 2);
@@ -141,13 +183,35 @@
       .filter((item) => item.task)
       .concat(tasks.filter((task) => task.status === 'waiting_approval')
         .map((task) => ({ task, status: 'Waiting for approval' })));
+    const alreadyListed = new Set(allLiveWork.map(item=>item.task.id));
+    const attention = new Map([['awaiting_review','Needs review'],['blocked','Blocked'],['failed','Failed'],['declined','Declined'],['paused','Paused']]);
+    for (const task of tasks.filter(t=>t.kind==='assignment' && attention.has(t.status) && !alreadyListed.has(t.id))
+        .sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')))) {
+      allLiveWork.push({task,status:attention.get(task.status)});
+    }
+    // Put decisions before running jobs. A long queue must never hide a review.
+    const priority = ['Waiting for approval', 'Needs review', 'Blocked', 'Failed', 'Running', 'Declined', 'Paused'];
+    allLiveWork.sort((a,b) => priority.indexOf(a.status) - priority.indexOf(b.status));
     const liveWork = allLiveWork.slice(0, 5);
+    const needsAction = liveWork.some(item => priority.indexOf(item.status) < 4);
+    const workPanel = $('#overviewLiveWork')?.closest?.('.home-live-work');
+    const recentPanel = recentChatsRoot?.closest?.('.home-recent-chats');
+    if (workPanel?.parentElement && recentPanel?.parentElement === workPanel.parentElement) {
+      workPanel.classList.toggle('needs-action', needsAction);
+      if (needsAction && workPanel.previousElementSibling === recentPanel) recentPanel.before(workPanel);
+      if (!needsAction && recentPanel.previousElementSibling === workPanel) workPanel.before(recentPanel);
+    }
+    const liveTitle = $('#overviewLiveWorkTitle');
+    if (liveTitle) liveTitle.textContent = reviews + approvals ? `Active work · ${reviews + approvals} awaiting a decision` : 'Active work';
     const liveWorkRoot = $("#overviewLiveWork");
     if (liveWorkRoot) liveWorkRoot.innerHTML = liveWork.length
       ? liveWork.map(({ run, task, status }) => {
         const agentName = agentById.get(task.agentId)?.name || 'Agent unavailable';
-        const started = run?.startedAt ? timeAgo(run.startedAt) : '';
-        return `<article class="home-live-work-item"><span class="home-work-state ${status === 'Running' ? 'is-running' : 'is-waiting'}">${escapeHtml(status)}</span><div class="home-work-description"><strong>${escapeHtml(task.name)}</strong><small>${escapeHtml(agentName)}${started ? ` · started ${escapeHtml(started)}` : ''}</small></div></article>`;
+        const when = run?.startedAt || task.updatedAt;
+        const stamp = Number.isFinite(Date.parse(when)) ? new Date(when).toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short'}) : '';
+        const reviewer = task.status === 'awaiting_review' && agentById.get(task.reviewerAgentId)?.name;
+        const detail = [agentName, reviewer && 'Review by ' + reviewer, task.originProjectId, stamp].filter(Boolean).join(' · ');
+        return `<button type="button" class="home-live-work-item" data-action="open-room-assignment" data-assignment-id="${escapeHtml(task.id)}"><span class="home-work-state ${status === 'Running' ? 'is-running' : 'is-waiting'}">${escapeHtml(status)}</span><span class="home-work-description"><strong>${escapeHtml(task.name)}</strong><small>${escapeHtml(detail)}</small></span></button>`;
       }).join('') + (allLiveWork.length > liveWork.length
         ? `<div class="home-live-work-more">${allLiveWork.length - liveWork.length} more active item${allLiveWork.length - liveWork.length === 1 ? '' : 's'} · open Tasks to see all</div>` : '')
       : `<div class="home-live-work-empty"><span>No tasks are running or waiting for approval.</span><button type="button" class="text-button" data-view-target="tasks">Set up a task ↗</button></div>`;
@@ -163,8 +227,8 @@
     const goalSetupButton = $("#overviewGoalSetup");
     const goalTaskButton = $("#overviewGoalTask");
     if (goalSetupButton) { goalSetupButton.hidden = hasActiveGoal; goalSetupButton.textContent = goalStatus === 'complete' ? 'Manage goals' : goalStatus === 'paused' ? 'Resume goal' : 'Set a goal'; }
-    if (goalTaskButton) goalTaskButton.hidden = !hasActiveGoal;
-    $("#postureApproval").textContent = approvalProfile(settings.approvalPolicy)?.label || "Approve for me";
+    if (goalTaskButton) goalTaskButton.disabled = goalTaskButton.hidden = !hasActiveGoal;
+    $("#postureApproval").textContent = approvalProfile(settings.approvalPolicy)?.label || "Review";
     $("#postureSubagents").textContent = settings.subagents.enabled ? `Up to ${settings.subagents.maxConcurrent}` : "Disabled";
     $("#overviewAgents").innerHTML = agents.length ? agents.slice(0, 8).map(renderAgentCard).join("") : `<div class="panel empty-overview"><div class="empty-core"><span>+</span></div><div><strong>Connect your first agent</strong><p>Bring in an account or create a local personality. Nothing appears here until you add it.</p></div><button class="primary-button" data-action="open-connect-agent">Connect or create</button></div>`;
     const manageAgents = $("#overviewAgentsManage");
@@ -192,10 +256,35 @@
       return at >= cutoff && at <= endAt && (agentId === 'all' || (item.agentId || 'assistant') === agentId);
     });
   }
-  function usageMeteringLabel(items) {
-    if (!items.length) return 'No requests recorded';
-    if (items.some(item => item.unconfirmed === true)) return 'Includes unconfirmed estimates';
-    return items.some(item => item.estimated === true) ? 'Includes estimates' : items.some(item => item.estimated !== false) ? 'Metering source not recorded' : 'Provider-reported tokens';
+  function usageNumber(value) {
+    return Number.isFinite(value) && value >= 0 ? value : 0;
+  }
+  function usageSummary(items) {
+    let inputTokens = 0, outputTokens = 0, unconfirmedRequests = 0, failedRequests = 0, rejectedRequests = 0;
+    let unknown = false, estimated = false, held = false, missing = false;
+    for (const item of items) {
+      inputTokens += usageNumber(item.inputTokens);
+      outputTokens += usageNumber(item.outputTokens);
+      if (item.unconfirmed === true) unconfirmedRequests++;
+      if (item.attemptStatus === 'failed') failedRequests++;
+      if (item.attemptStatus === 'rejected') rejectedRequests++;
+      unknown ||= item.estimated !== false && item.estimated !== true;
+      estimated ||= item.estimated === true;
+      held ||= item.unconfirmed === true && item.estimated === true;
+      missing ||= item.inputTokens == null || item.outputTokens == null;
+    }
+    const labels = [];
+    if (!items.length) labels.push('No requests recorded');
+    else {
+      if (missing) labels.push(inputTokens + outputTokens > 0 ? 'Partial token count' : 'Token count unavailable');
+      if (held) labels.push('Includes unconfirmed estimates');
+      else if (estimated) labels.push('Includes estimates');
+      else if (!missing) labels.push(unknown ? 'Metering source not recorded' : 'Provider-reported tokens');
+      if (failedRequests) labels.push(failedRequests + ' failed');
+      if (rejectedRequests) labels.push(rejectedRequests + ' rejected');
+    }
+    return { requests: items.length, inputTokens, outputTokens, unconfirmedRequests, failedRequests, rejectedRequests,
+      metering: labels.join(' · ') };
   }
   function agentUsageReport(snapshot, { days = 7, endAt = Date.now() } = {}) {
     const records = usageWindow(snapshot, { days, endAt });
@@ -205,7 +294,7 @@
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(record);
     }
-    const totals = items => ({ requests: items.length, inputTokens: items.reduce((sum, item) => sum + item.inputTokens, 0), outputTokens: items.reduce((sum, item) => sum + item.outputTokens, 0), unconfirmedRequests: items.filter(item => item.unconfirmed === true).length, metering: usageMeteringLabel(items) });
+    const totals = usageSummary;
     return { from: new Date(endAt - days * 86400000).toISOString(), through: new Date(endAt).toISOString(), days, ...totals(records), agents: [...groups].map(([agentId, items]) => ({ agentId, name: (snapshot.agents || []).find(item => item.id === agentId)?.name || (agentId === 'assistant' ? 'HexiGrid assistant' : 'Removed agent'), ...totals(items) })) };
   }
   function renderUsage({ state, $, $$, escapeHtml, timeAgo, agent, avatarMarkup, levelClass }) {
@@ -217,11 +306,12 @@
     select.innerHTML = `<option value="all">All agents</option><option value="assistant">HexiGrid assistant</option>${state.data.agents.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(agentListLabel(item))}</option>`).join("")}`;
     select.value = filter;
     const usage = usageWindow(state.data, { days, endAt, agentId: filter });
-    const meteringLabel = usageMeteringLabel;
-    const totalInput = usage.reduce((sum, item) => sum + item.inputTokens, 0);
-    const totalOutput = usage.reduce((sum, item) => sum + item.outputTokens, 0);
-    $("#usageTotal").textContent = (totalInput + totalOutput).toLocaleString();
-    $("#usageTotalMetering").textContent = meteringLabel(usage);
+    const meteringLabel = rows => usageSummary(rows).metering;
+    const { inputTokens: totalInput, outputTokens: totalOutput, metering } = usageSummary(usage);
+    const unknownOnly = items => items.length && items.every(item => item.inputTokens == null && item.outputTokens == null);
+    const tokenLabel = (items, count) => unknownOnly(items) ? 'Tokens unreported' : count.toLocaleString() + ' tokens';
+    $("#usageTotal").textContent = unknownOnly(usage) ? '—' : (totalInput + totalOutput).toLocaleString();
+    $("#usageTotalMetering").textContent = metering;
     const budget = state.data.usageBudget;
     const browserOnly = state.data.bridge?.standaloneBrowser === true;
     const budgetForm = $('#usageBudgetForm'), budgetNotice = $('#usageBudgetPlatformNotice');
@@ -255,7 +345,7 @@
     for (const item of usage) {
       const offset = new Date(item.createdAt).getTime() - chartStart;
       const bucket = buckets[Math.min(count - 1, Math.floor(offset / interval))];
-      bucket.value += item.inputTokens + item.outputTokens;
+      bucket.value += usageNumber(item.inputTokens) + usageNumber(item.outputTokens);
       bucket.items.push(item);
     }
     const max = Math.max(1, ...buckets.map((bucket) => bucket.value));
@@ -265,68 +355,102 @@
     const localDateTime = timestamp => new Date(timestamp).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
     const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
     chart.innerHTML = buckets.map((bucket) => {
-      const detail = `${bucket.label} · ${bucket.value.toLocaleString()} tokens · Local interval: ${localDateTime(bucket.start)} → ${localDateTime(bucket.end)} · ${meteringLabel(bucket.items)}`;
+      const detail = `${bucket.label} · ${tokenLabel(bucket.items, bucket.value)} · Local interval: ${localDateTime(bucket.start)} → ${localDateTime(bucket.end)} · ${meteringLabel(bucket.items)}`;
       const safeDetail = escapeHtml(detail);
-      const valueLabel = bucket.value >= 10000 ? compact.format(bucket.value) : bucket.value.toLocaleString();
+      const valueLabel = unknownOnly(bucket.items) ? '—' : bucket.value >= 10000 ? compact.format(bucket.value) : bucket.value.toLocaleString();
       return `<button type="button" class="usage-bar-wrap" title="${safeDetail}" aria-label="${safeDetail}" data-usage-detail="${safeDetail}"><i class="${levelClass(bucket.value, max)}"${bucket.value === 0 ? ' hidden' : ''} aria-hidden="true"></i><span class="usage-bar-value">${escapeHtml(valueLabel)}</span><small>${escapeHtml(bucket.label)}</small></button>`;
     }).join("");
+    const rangeKey = JSON.stringify([days, filter]);
+    if (chart.dataset.rangeKey !== rangeKey && chart.clientWidth) {
+      chart.scrollLeft = chart.scrollWidth - chart.clientWidth;
+      chart.dataset.rangeKey = rangeKey;
+    }
     $("#usageChartDetail").textContent = 'Select a bar for its count and time range.';
     const groups = new Map();
     for (const item of usage) {
       const key = item.agentId || "assistant";
       const group = groups.get(key) || { value: 0, items: [] };
-      group.value += item.inputTokens + item.outputTokens;
+      group.value += usageNumber(item.inputTokens) + usageNumber(item.outputTokens);
       group.items.push(item);
       groups.set(key, group);
     }
-    $("#usageAgentBreakdown").innerHTML = [...groups.entries()].sort((a,b) => b[1].value-a[1].value).map(([key, group]) => { const { value, items } = group; const item = agent(key); const name = item ? agentListLabel(item) : key === 'assistant' ? 'HexiGrid assistant' : `Removed agent · ${key}`; const identity = item ? window.HexiGridAgentProfileAvatar?.(item, 'agent-avatar compact-avatar') || avatarMarkup(item, 'agent-avatar compact-avatar') : `<div class="agent-avatar compact-avatar" data-icon="assistant"></div>`; return `<div class="usage-agent-row">${identity}<div><strong>${escapeHtml(name)}</strong><small>${value.toLocaleString()} tokens · ${meteringLabel(items)}</small></div><div class="usage-meter"><i class="${levelClass(value, Math.max(1,totalInput+totalOutput))}"></i></div><b>${Math.round(value / Math.max(1,totalInput+totalOutput) * 100)}%</b></div>`; }).join("") || `<div class="empty-state">No requests recorded for this agent and time period.</div>`;
+    $("#usageAgentBreakdown").innerHTML = [...groups.entries()].sort((a,b) => b[1].value-a[1].value).map(([key, group]) => { const { value, items } = group; const item = agent(key); const name = item ? agentListLabel(item) : key === 'assistant' ? 'HexiGrid assistant' : `Removed agent · ${key}`; const identity = item ? window.HexiGridAgentProfileAvatar?.(item, 'agent-avatar compact-avatar') || avatarMarkup(item, 'agent-avatar compact-avatar') : `<div class="agent-avatar compact-avatar" data-icon="assistant"></div>`; return `<div class="usage-agent-row">${identity}<div><strong>${escapeHtml(name)}</strong><small>${escapeHtml(tokenLabel(items, value))} · ${meteringLabel(items)}</small></div><div class="usage-meter"><i class="${levelClass(value, Math.max(1,totalInput+totalOutput))}"></i></div><b>${unknownOnly(items) ? '—' : Math.round(value / Math.max(1,totalInput+totalOutput) * 100) + '%'}</b></div>`; }).join("") || `<div class="empty-state">No requests recorded for this agent and time period.</div>`;
   }
 
   function renderModels({ state, $, escapeHtml, availableModels, modelOptions, modelAllowedByPreference, avatarMarkup, selectionPending = null }) {
     const busy = Boolean(selectionPending);
-    const selected = selectionPending && !selectionPending.agentId ? selectionPending.model : (state.data.settings.assistantModel ?? state.data.settings.model);
-    const choices = [...new Map(availableModels().filter(model => !model.androidApp && modelAllowedByPreference(model)).map(model => [model.id, model])).values()];
+    const selected = selectionPending?.model && !selectionPending.agentId ? selectionPending.model : (state.data.settings.assistantModel ?? state.data.settings.model);
+    const catalogModels = availableModels();
+    const choices = [...new Map(catalogModels.filter(model => !model.androidApp && modelAllowedByPreference(model)).map(model => [model.id, model])).values()];
     const needsChoice = !choices.some(model => model.id === selected);
     const selectionLabel = state.data.settings.assistantModel ? 'Saved model unavailable' : 'Choose assistant model';
     const placeholder = needsChoice && (choices.length || state.data.settings.assistantModel)
       ? `<option value="" disabled selected>${selectionLabel}</option>` : '';
     const options = choices.length || !placeholder ? placeholder + modelOptions(selected, choices) : placeholder;
-    $("#globalModelSelect").innerHTML = options;
-    $("#defaultModelSelect").innerHTML = options;
-    for (const selector of ['#globalModelSelect', '#defaultModelSelect']) {
+    const assistantOnly = state.data.bridge?.standaloneBrowser && state.activeView === 'assistant';
+    for (const selector of assistantOnly ? ['#globalModelSelect'] : ['#globalModelSelect', '#defaultModelSelect']) {
       const modelSelect = $(selector);
+      modelSelect.innerHTML = options;
       modelSelect.title = modelSelect.selectedOptions[0]?.textContent?.trim() || 'Choose a model';
+      modelSelect.disabled = busy;
+      modelSelect.setAttribute('aria-busy', String(busy));
     }
-    for (const selector of ['#globalModelSelect', '#defaultModelSelect', '#modelPolicySelect']) {
-      $(selector).disabled = busy;
-      $(selector).setAttribute('aria-busy', String(busy));
-    }
+    if (assistantOnly) return;
+    $("#modelPolicySelect").disabled = busy;
+    $("#modelPolicySelect").setAttribute('aria-busy', String(busy));
     $("#modelPolicySelect").value = state.data.settings.modelPolicy || 'free-only';
-    const catalogModels = availableModels();
     const catalogSearch = $("#modelCatalogSearch").value.trim().toLocaleLowerCase();
-    const visibleModels = catalogModels.filter(model => `${model.label} ${model.provider || ""} ${model.id}`.toLocaleLowerCase().includes(catalogSearch));
-    $("#modelCatalogCount").textContent = `(${catalogModels.length})`;
-    $("#modelCatalog").innerHTML = visibleModels.map((model) => `<button class="model-card ${model.id === selected ? "active" : ""} ${modelAllowedByPreference(model) ? '' : 'model-blocked'}" data-action="choose-model" data-model="${escapeHtml(model.id)}" ${!busy && modelAllowedByPreference(model) ? '' : 'disabled'}><span class="model-status"></span><div><strong>${escapeHtml(model.label)}</strong><small>${escapeHtml(model.id)}</small></div><span class="free-tag">${model.browser ? "IN BROWSER" : model.free ? "NO COST" : model.cloud ? "CONNECTED" : "LOCAL"}</span></button>`).join("") || `<div class="panel empty-state"><strong>${catalogModels.length ? "No matching models" : "No models connected"}</strong></div>`;
+    const catalogFilter = $("#modelCatalogFilter").value || 'all';
+    const filteredModels = catalogModels.filter(model => catalogFilter === 'all' || (model.free &&
+      (catalogFilter === 'free' || (model.harnessId === 'opencode' && model.provider === 'opencode'))));
+    const visibleModels = filteredModels.filter(model => `${model.label} ${model.provider || ""} ${model.id}`.toLocaleLowerCase().includes(catalogSearch));
+    $("#modelCatalogCount").textContent = `(${visibleModels.length})`;
+    $("#openCodeCatalogNote").hidden = catalogFilter !== 'opencode-free';
+    $("#modelCatalog").innerHTML = visibleModels.map((model) => `<button class="model-card ${model.id === selected ? "active" : ""} ${modelAllowedByPreference(model) ? '' : 'model-blocked'}" data-action="choose-model" data-model="${escapeHtml(model.id)}" ${!busy && modelAllowedByPreference(model) ? '' : 'disabled'}><span class="model-status"></span><div><strong>${escapeHtml(model.label)}</strong><small>${escapeHtml(model.id)}</small></div><span class="free-tag">${model.browser ? "IN BROWSER" : model.planIncluded ? "FREE PLAN" : model.free ? "NO COST" : model.planAccess ? "ACCOUNT PLAN" : model.cloud ? "CONNECTED" : "LOCAL"}</span></button>`).join("") || `<div class="panel empty-state"><strong>${catalogModels.length ? "No matching models" : "No models connected"}</strong></div>`;
+    const modelIds = new Set(catalogModels.map(model => model.id));
+    const agentOptions = new Map();
     $("#agentModelList").innerHTML = state.data.agents.length ? orderAgents(state.data.agents, state.data.agentLinks).map((item) => {
       const paired = ['ilands-link', 'agent-link'].includes(item.transport);
       const connected = paired && (state.data.agentLinks || []).some(link => link.agentId === item.id && link.authorizationStatus === 'connected');
       const account = paired ? (connected ? 'Paired agent' : 'No active Link') : item.accountLabel;
       const assigned = selectionPending?.agentId === item.id ? selectionPending.model : item.model || state.data.settings.model;
+      const unavailable = assigned && !modelIds.has(assigned)
+        ? '<option selected disabled>Saved model unavailable on this device</option>' : '';
+      if (!paired && !agentOptions.has(assigned)) agentOptions.set(assigned, modelOptions(assigned, catalogModels));
+      const label = escapeHtml(agentListLabel(item));
       const profileAvatar = window.HexiGridAgentProfileAvatar?.(item, 'agent-avatar compact-avatar') || avatarMarkup(item, 'agent-avatar compact-avatar');
-      return `<div class="agent-model-row${paired ? ' provider-managed' : ''}">${profileAvatar}<div><strong>${escapeHtml(agentListLabel(item))}</strong><small>${escapeHtml(account)}</small></div>${paired ? '<span class="provider-model-note">Model managed in the agent’s app</span>' : `<select aria-label="Model for ${escapeHtml(agentListLabel(item))}" data-agent-model="${escapeHtml(item.id)}" ${busy ? 'disabled aria-busy="true"' : ''}>${modelOptions(assigned)}</select>`}</div>`;
+      return `<div class="agent-model-row${paired ? ' provider-managed' : ''}">${profileAvatar}<div><strong>${label}</strong><small>${escapeHtml(account)}</small></div>${paired ? '<span class="provider-model-note">Model managed in the agent’s app</span>' : `<select aria-label="Model for ${label}" data-agent-model="${escapeHtml(item.id)}" ${busy ? 'disabled aria-busy="true"' : ''}>${unavailable}${agentOptions.get(assigned)}</select>`}</div>`;
     }).join("") : `<div class="empty-state">Add an agent to assign a model.</div>`;
   }
 
   function renderSetup({ state, $, escapeHtml, modelInfo }) {
     const bridge = state.data.bridge;
-    $("#bridgeDetails").innerHTML = `<div class="bridge-line"><span>AI connections</span><strong>${(state.data.providers?.length||0)+(state.data.harnesses?.filter(item=>item.connected).length||0)}</strong></div><div class="bridge-line"><span>Runtime</span><strong>${bridge.standaloneBrowser ? 'Standalone browser · no desktop' : 'Local HexiGrid service'}</strong></div><div class="bridge-line"><span>Room messages</span><strong>Local to HexiGrid</strong></div><div class="bridge-line"><span>Default model</span><strong>${escapeHtml(modelInfo(bridge.model)?.label || bridge.model || 'Choose a model')}</strong></div><div class="bridge-line"><span>Model choice</span><strong>${state.data.settings.modelPolicy === 'free-only' ? 'No-cost only' : 'All connected models'}</strong></div>${bridge.port ? `<div class="bridge-line"><span>Local address</span><strong>127.0.0.1:${bridge.port}</strong></div>` : ''}`;
-    const policy = document.querySelector('#view-setup .model-policy'); if(policy) policy.innerHTML = `<span class="policy-check">✓</span><div><strong>${state.data.settings.modelPolicy === 'free-only' ? 'No-cost guard is on' : 'All connected models are allowed'}</strong><p>${state.data.settings.modelPolicy === 'free-only' ? 'Metered OpenCode and cloud models cannot be selected.' : 'HexiGrid will use a paid model only when you select it.'}</p></div>`;
+    const policyId = state.data.settings.modelPolicy || 'free-only';
+    const modelPolicyLabel = [...$("#modelPolicySelect").options].find(option => option.value === policyId)?.textContent || 'Free only';
+    $("#bridgeDetails").innerHTML = `<div class="bridge-line"><span>Saved AI connections</span><strong>${(state.data.providers?.length||0)+(state.data.harnesses?.filter(item=>item.connected).length||0)}</strong></div><div class="bridge-line"><span>Runtime</span><strong>${bridge.standaloneBrowser ? (window.HexiGridAndroidProviderHttp ? 'On this Android device' : 'Standalone browser · no desktop') : 'Local HexiGrid service'}</strong></div><div class="bridge-line"><span>Room messages</span><strong>Local to HexiGrid</strong></div><div class="bridge-line"><span>Default model</span><strong>${escapeHtml(modelInfo(bridge.model)?.label || (bridge.model && bridge.standaloneBrowser ? 'Saved model unavailable on this device' : bridge.model) || 'Choose a model')}</strong></div><div class="bridge-line"><span>Model choice</span><strong>${modelPolicyLabel}</strong></div>${bridge.port ? `<div class="bridge-line"><span>Local address</span><strong>127.0.0.1:${bridge.port}</strong></div>` : ''}`;
+    const policy = document.querySelector('#view-setup .model-policy');
+    if (policy) {
+      const detail = state.data.settings.modelPolicy === 'all-models' ? 'Separately billed models are allowed.'
+        : state.data.settings.modelPolicy === 'free-and-plans' ? 'ChatGPT and Codex account limits and credits apply. Separately billed APIs are blocked.'
+        : 'Use local models, no-cost models or a confirmed ChatGPT Free plan.';
+      policy.innerHTML = `<span class="policy-check">✓</span><div><strong>${escapeHtml(modelPolicyLabel)}</strong><p>${detail}</p></div>`;
+    }
   }
 
   function renderAccess({ state, $, escapeHtml, approvalProfile }) {
     const settings = state.data.settings;
     const catalog = state.data.policyCatalog;
-    $("#approvalCards").innerHTML = catalog.approvalProfiles.map((profile) => `<button class="approval-card ${profile.id === settings.approvalPolicy ? "active" : ""}" data-action="choose-approval" data-approval="${profile.id}"><span class="approval-radio"></span><span><strong>${escapeHtml(profile.label)}</strong><small>${escapeHtml(profile.description)}</small></span></button>`).join("");
+    $("#agentWorkspaceDefault").textContent = approvalProfile(settings.approvalPolicy)?.label || "Review";
+    const cards = $("#approvalCards");
+    const markup = catalog.approvalProfiles.map((profile) => {
+      const selected = profile.id === settings.approvalPolicy;
+      return `<button type="button" class="approval-card ${selected ? "active" : ""}" aria-pressed="${selected}" data-action="choose-approval" data-approval="${escapeHtml(profile.id)}"><span class="approval-radio" aria-hidden="true"></span><span><strong>${escapeHtml(profile.label)}</strong><small>${escapeHtml(profile.description)}</small></span></button>`;
+    }).join("");
+    if (cards.innerHTML !== markup) {
+      const focused = cards.querySelector?.('[data-approval]:focus')?.dataset.approval;
+      cards.innerHTML = markup;
+      if (focused) cards.querySelector(`[data-approval="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    }
     const goal = settings.activeGoal || {};
     const hasGoal = Boolean(String(goal.title || '').trim());
     const goalStatus = goal.status || (hasGoal ? 'active' : 'idle');
@@ -340,7 +464,7 @@
     goalInput.defaultValue = goal.title || '';
     if (!hasGoalDraft) goalInput.value = goalInput.defaultValue;
     const saveButton = $("#goalForm button[type=submit]");
-    if (saveButton) saveButton.textContent = goalStatus === 'complete' ? 'Save as active goal' : 'Save goal';
+    if (saveButton) saveButton.textContent = 'Save goal';
     const archiveButton = $("#goalArchive");
     if (archiveButton) archiveButton.hidden = !hasGoal;
     const toggleButton = $("#goalToggle");
@@ -350,7 +474,7 @@
     const reopenButton = $("#goalReopen");
     if (reopenButton) reopenButton.hidden = !hasGoal || goalStatus !== 'complete';
     const createTaskButton = $('#goalForm [data-task-from-goal]');
-    if (createTaskButton) createTaskButton.hidden = !hasGoal || goalStatus !== 'active';
+    if (createTaskButton) createTaskButton.disabled = createTaskButton.hidden = !hasGoal || goalStatus !== 'active';
     const statusSummary = $('#goalStatusSummary');
     if (statusSummary) statusSummary.textContent = hasGoal
       ? goalStatus === 'complete'
@@ -494,7 +618,11 @@
     const owner = state.data.settings.owner || { displayName: "Owner", avatarImage: "" };
     if (!$("#chatOwnerEditor")?.open && document.activeElement !== $("#ownerName")) $("#ownerName").value = owner.displayName || "Owner";
     const ownerAvatar = $("#ownerAvatar");
-    ownerAvatar.innerHTML = owner.avatarImage ? `<img src="${escapeHtml(owner.avatarImage)}" alt="Owner profile picture" />` : escapeHtml(initials(owner.displayName || "Owner"));
+    if (owner.avatarImage) {
+      if (ownerAvatar.querySelector('img')?.getAttribute('src') !== owner.avatarImage) {
+        ownerAvatar.innerHTML = `<img src="${escapeHtml(owner.avatarImage)}" alt="Owner profile picture" />`;
+      }
+    } else ownerAvatar.textContent = initials(owner.displayName || "Owner");
     const theme = document.documentElement.dataset.theme || 'aurora-dark';
     $$('[data-theme-choice]').forEach((card) => {
       const active = card.dataset.themeChoice === theme;
@@ -525,7 +653,7 @@
       $("#networkDetails").innerHTML = `<div><span>Cloud requests</span><strong>Direct from this browser</strong></div><div><span>Local protection</span><strong>Passcode-derived AES-256 vault</strong></div>`;
       return;
     }
-    badge.textContent = tailnet.running ? "TAILNET READY" : tailnet.available ? "TAILNET OFF" : "TAILSCALE UNAVAILABLE";
+    badge.textContent = tailnet.running ? "TAILNET READY" : tailnet.agentCheckRequired ? "AGENT CHECK PENDING" : tailnet.available ? "TAILNET OFF" : "TAILSCALE UNAVAILABLE";
     badge.className = tailnet.running ? "status-badge" : "status-badge warn";
     $("#networkDescription").textContent = tailnet.running
       ? "HexiGrid is reachable only inside this private Tailscale tailnet. Sign-in and each agent’s permissions still apply."
@@ -535,17 +663,23 @@
       : `<div><span>Connection route</span><strong>Private Tailscale</strong></div>`;
   }
 
-  function taskHistoryHtml(task, allRuns) {
+  function taskHistoryHtml(task, allRuns, { includeLatest = true } = {}) {
     const escape = value => String(value ?? '').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char]));
     const runs = (allRuns || []).filter(run => run.taskId === task.id)
       .sort((left, right) => Number(right.status === 'running') - Number(left.status === 'running') ||
         Date.parse(right.startedAt || '') - Date.parse(left.startedAt || ''))
       .slice(0, 10);
-    const output = task.lastOutput ? `<details class="task-instructions"><summary>Last completed result</summary><pre>${escape(task.lastOutput)}</pre></details>` : '';
+    const output = includeLatest && task.lastOutput ? `<details class="task-instructions"><summary>Last completed result</summary><pre>${escape(task.lastOutput)}</pre></details>` : '';
     const history = `<details class="task-instructions"><summary>Recent runs (${runs.length})</summary>${runs.length ? runs.map(run => {
       const elapsedMs = Number.isFinite(run.elapsedMs) ? run.elapsedMs : Date.parse(run.finishedAt || '') - Date.parse(run.startedAt || '');
       const duration = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? ` · ${Math.round(elapsedMs / 1000)}s` : '';
-      const usage = (run.usage || []).map(item => `${escape(item.model)} · ${item.inputTokens ?? '?'} in / ${item.outputTokens ?? '?'} out tokens${item.estimated ? ' (estimated)' : ''}`).join('<br>');
+      const usage = (run.usage || []).map(item => {
+        const outcome = item.attemptStatus === 'rejected' ? 'Request rejected · ' : item.attemptStatus === 'failed' ? 'Request failed · ' : '';
+        const count = item.inputTokens == null && item.outputTokens == null ? 'Token count unavailable'
+          : `${escape(item.inputTokens ?? '?')} in / ${escape(item.outputTokens ?? '?')} out tokens`;
+        const status = item.unconfirmed && item.estimated ? ' (unconfirmed estimate)' : item.estimated ? ' (estimated)' : '';
+        return `${escape(item.model)} · ${outcome}${count}${status}`;
+      }).join('<br>');
       const trigger = run.trigger?.kind === 'webhook' && run.trigger.eventId
         ? `<small>Incoming webhook event ${escape(run.trigger.eventId)} · ${escape(run.trigger.receivedAt || 'time unavailable')}</small>`
         : Number.isFinite(Date.parse(run.nextCheckAt))
@@ -849,7 +983,23 @@
     let activeMapType = '';
     let activeAgentId = '', disputedCount = 0, truncatedCategoryFacets = false, truncatedScopeFacets = false;
     const skillDrafts = new Map();
+    function discardSkillDrafts() {
+      skillDrafts.clear();
+      if (recordEditPending) generation++;
+    }
+    window.addEventListener?.('hexigrid:temporary-workspace-closed', discardSkillDrafts);
+    window.addEventListener?.('hexigrid:workspace-unlocked', discardSkillDrafts);
+    function skillRecipients() {
+      if (window.HexiGridAndroidOwnerMemory) return [];
+      const source = agents().find(agent => agent.id === picker.value);
+      const lineage = source?.continuityLineage;
+      if (!lineage?.id || lineage.activityState !== 'active' || lineage.activeAgentId !== source.id) return [];
+      return agents().filter(agent => agent.id !== source.id && agent.continuityLineage?.id &&
+        agent.continuityLineage.id !== lineage.id && agent.continuityLineage.activityState === 'active' &&
+        agent.continuityLineage.activeAgentId === agent.id);
+    }
     const skillStarterTemplates = [
+      ...(window.HexiGridAgentRuntimeContext?.starterSkills || []),
       { name: 'Evidence-led research', whenToUse: 'Use for fact-finding, comparisons, or recommendations where current, supportable claims matter.', procedure: 'Restate the question and the decision it supports. Identify primary or first-party sources and check when they were published or updated. Gather evidence for each important claim; separate source-backed facts from your inference. Call out missing, conflicting, or outdated evidence. Never invent a source, quote, or measurement.', successCheck: 'Important claims have directly relevant citations; dates and uncertainty are clear; inferences are labelled; no source or result is fabricated.' },
       { name: 'Repository orientation', whenToUse: 'Use when entering an unfamiliar codebase or tracing how an existing feature works.', procedure: 'Start from the requested behavior. Inspect the relevant entry points, data model, API or event path, persistence, and existing tests. Trace the behavior through real files and symbols. Search for reusable components before proposing a new one. Cite file paths and symbols for findings, and distinguish code evidence from documentation or assumption.', successCheck: 'The explanation follows the real execution path, names existing reusable systems, cites inspected files, and labels anything not verified.' },
       { name: 'Focused code review', whenToUse: 'Use when asked to review a change or implementation without modifying it.', procedure: 'Read the full changed code and its callers. Check behavior, boundary cases, errors, permissions, private-data handling, and platform parity where applicable. Report only actionable findings with file and line references, impact, and concrete evidence. Separate confirmed defects from open questions. Do not edit files during a review.', successCheck: 'Each finding is reproducible or directly supported by the code; severity reflects impact; no style-only or speculative comments are reported as defects.' },
@@ -1111,13 +1261,24 @@
       const standing = find('#memoryRecallStanding').value;
       const depth = Number(find('#memoryRecallDepth').value);
       if (isSkills()) {
+        const canShare = Boolean(ask && skillRecipients().length);
         const matches = notes.filter(skill => (standing === 'all' || skill.status === standing) && [skill.name, skill.whenToUse, skill.procedure, skill.successCheck, skill.id].some(value => String(value || '').toLowerCase().includes(query)));
         status.textContent = !picker.value ? 'Add an agent to begin.' : `${matches.length} matching skills from ${notes.length} loaded. ${nextCursor ? 'Load more to search the remaining skills.' : 'All skills in this standing loaded.'}`;
         const describe = skill => `<p><b>Use when:</b> ${escape(skill.whenToUse)}</p><p class="memory-fact-text">${escape(skill.procedure)}</p><p><b>Success check:</b> ${escape(skill.successCheck)}</p>`;
+        const starters = (window.HexiGridAgentRuntimeContext?.starterSkills || []).filter(skill =>
+          [skill.name, skill.whenToUse, skill.procedure, skill.successCheck].some(value => value.toLowerCase().includes(query)));
         list.innerHTML = matches.map(skill => `<article class="memory-recall-card" data-memory-record-id="${escape(skill.id)}" tabindex="-1"><header><strong>${escape(skill.name)}</strong><span class="memory-standing">${escape(skill.status)} · version ${escape(skill.revision)}</span></header>${describe(skill)}<footer><span>${escape(formatTime(skill.updatedAt))}</span><code>${escape(skill.id)}</code></footer>
-          <p>Provenance: ${escape(skill.provenance || 'legacy-or-unspecified')} · Verification: ${escape(skill.verification || 'unverified')}</p>${skill.warning ? `<div class="warning-callout" role="note"><strong>Skill trust warning</strong><p>${escape(skill.warning)}</p></div>` : ''}
+          <p>Provenance: ${escape(skill.provenance || 'legacy-or-unspecified')} · Verification: ${escape(skill.verification || 'unverified')}</p>${skill.warning ? `<div class="warning-callout" role="note"><strong>${skill.baselineRevision ? 'Version ' + escape(skill.baselineRevision) + ' still guides replies' : 'Skill trust warning'}</strong><p>${skill.baselineRevision ? 'Review this draft before using it.' : escape(skill.warning)}</p>${skill.baselineRevision && window.HexiGridEvaluationsUi?.open ? `<button type="button" class="text-button" data-skill-compare="${escape(skill.id)}">Compare draft</button>` : ''}</div>` : ''}
           ${skill.history ? `<details class="memory-recall-history" open><summary>Version history (${escape(skill.history.length)} loaded)</summary>${skill.history.map(revision => `<section><strong>Version ${escape(revision.revision)} · ${escape(formatTime(revision.at))}</strong><p>${escape(revision.why)} · ${escape(revision.by)}</p><p>Provenance: ${escape(revision.provenance || 'legacy-or-unspecified')} · Verification: ${escape(revision.verification || 'unverified')}</p>${revision.warning ? `<div class="warning-callout" role="note"><strong>Version trust warning</strong><p>${escape(revision.warning)}</p></div>` : ''}<b>${escape(revision.name)} · ${escape(revision.status)}</b>${describe(revision)}</section>`).join('')}</details>` : ''}
-          ${!skill.history || skill.nextBefore ? `<button class="secondary-button" data-skill-history="${escape(skill.id)}" ${skill.nextBefore ? `data-before-revision="${skill.nextBefore}"` : ''}>${skill.history ? 'Load older versions' : 'Read version history'}</button>` : ''}${ask ? `<button class="secondary-button" data-skill-edit="${escape(skill.id)}">Edit skill</button>${skill.status === 'quarantined' ? '' : `<button class="text-button" data-skill-standing="${escape(skill.id)}">${skill.status === 'active' ? 'Retire skill' : 'Restore skill'}</button>`}` : ''}<p role="status" data-skill-history-status="${escape(skill.id)}"></p></article>`).join('') || '<div class="empty-state"><strong>No matching agent skills</strong><p>Try another search, agent or standing, or choose another Store. Skills are versioned procedures, separate from memory facts.</p></div>';
+          ${!skill.history || skill.nextBefore ? `<button class="secondary-button" data-skill-history="${escape(skill.id)}" ${skill.nextBefore ? `data-before-revision="${skill.nextBefore}"` : ''}>${skill.history ? 'Load older versions' : 'Read version history'}</button>` : ''}${ask ? `<button class="secondary-button" data-skill-edit="${escape(skill.id)}">${skill.verification === 'unverified' && skill.status === 'active' ? 'Review update' : 'Edit skill'}</button>${canShare && skill.status === 'active' && skill.verification === 'owner-confirmed' ? `<button type="button" class="text-button" data-skill-share="${escape(skill.id)}">Share procedure</button>` : ''}${skill.status === 'quarantined' ? '' : `<button class="text-button" data-skill-standing="${escape(skill.id)}">${skill.status === 'active' ? 'Retire skill' : 'Restore skill'}</button>`}` : ''}<p role="status" data-skill-history-status="${escape(skill.id)}"></p></article>`).join('') || '<div class="empty-state"><strong>No matching agent skills</strong><p>Try another search, agent or standing, or choose another Store. Skills are versioned procedures, separate from memory facts.</p></div>';
+        if (picker.value && standing !== 'retired' && starters.length) {
+          const shared = `<details class="memory-recall-card" ${query || !matches.length ? 'open' : ''}><summary>Built into HexiGrid · ${starters.length}</summary>
+            <p>All agents can use these skills from chat. Choose Start from template to customize one for this agent. Tools still need permission.</p>
+            ${starters.map(skill => `<details><summary>${escape(skill.name)}</summary>${describe(skill)}</details>`).join('')}</details>`;
+          if (matches.length) list.insertAdjacentHTML('afterbegin', shared);
+          else list.innerHTML = shared;
+          status.textContent = `${starters.length} built-in · ${matches.length} saved skills shown.${nextCursor ? ' Load more to search the remaining skills.' : ''}`;
+        }
         find('#memoryRecallMore').classList.toggle('hidden', !nextCursor);
         return;
       }
@@ -1173,7 +1334,7 @@
         <header><strong>${mistake ? 'Past mistake' : escape(linked?.title || note.category || 'Context')}</strong><span class="memory-standing" data-standing="${escape(note.status || 'unknown')}">${headerStatus}</span></header>
         ${body}
         ${attachment}
-        ${note.fromDesktopBackup ? '<p class="memory-condition">Restored from Windows. Changes are saved on this device.</p>' : ''}
+        ${note.fromDesktopBackup ? '<p class="memory-condition">Changes are saved on this device.</p>' : ''}
         ${isFacts() ? `<p class="memory-condition"><strong>Scope</strong> ${escape(factScopeLabel(note))}${mistake ? '' : ` · <strong>Origin</strong> ${escape(factOriginLabel(note))}`}</p>` : ''}
         ${note.valid_while ? `<p class="memory-condition"><strong>Valid while</strong> ${escape(note.valid_while)}</p>` : ''}
         ${note.conflictCount ? `<p class="memory-condition memory-stale"><strong>Conflicts recorded:</strong> ${escape(note.conflictCount)}. Choose Facts + history + evidence to review the links below before relying on this fact.</p>` : ''}
@@ -1268,6 +1429,7 @@
       } catch (error) {
         if (ownGeneration !== generation) return;
         if (error.status === 401 || error.status === 403) {
+          skillDrafts.clear();
           generation++;
           notes = [];
           visible = 30;
@@ -1601,6 +1763,20 @@
         if (selectedFact) await runFactAction(factAction, () => factAction.dataset.factSupersede ? supersedeOlderFact(selectedFact) : factAction.dataset.factReview ? reviewFactStanding(selectedFact) : editFact(selectedFact, Boolean(factAction.dataset.factReject)));
         return;
       }
+      const compare = event.target.closest('[data-skill-compare]');
+      if (compare && isSkills()) {
+        const skill = notes.find(item => item.id === compare.dataset.skillCompare);
+        if (skill?.baselineRevision && skill.status === 'active' && skill.verification === 'unverified')
+          await window.HexiGridEvaluationsUi?.open?.({ agentId: picker.value, draft: skill });
+        return;
+      }
+      const share = event.target.closest('[data-skill-share]');
+      if (share && isSkills()) {
+        const skill = notes.find(item => item.id === share.dataset.skillShare);
+        if (skill?.status === 'active' && skill.verification === 'owner-confirmed')
+          await runRecordEdit(() => shareSkill(skill));
+        return;
+      }
       const edit = event.target.closest('[data-skill-edit], [data-skill-standing]');
       if (edit && isSkills()) { const skill = notes.find(item => item.id === (edit.dataset.skillEdit || edit.dataset.skillStanding)); if (skill) await runRecordEdit(() => editSkill(skill, Boolean(edit.dataset.skillStanding))); return; }
       const button = event.target.closest('[data-skill-history]');
@@ -1616,7 +1792,10 @@
         if (button.dataset.beforeRevision) params.set('beforeRevision', button.dataset.beforeRevision);
         const response = await request(`/api/agents/${encodeURIComponent(picker.value)}/skills/${encodeURIComponent(id)}?${params}`);
         if (ownerGeneration !== generation || !isSkills()) return;
-        if (response.skill?.id === id && response.skill.revision >= skill.revision) Object.assign(skill, response.skill);
+        if (response.skill?.id === id && response.skill.revision >= skill.revision) {
+          delete skill.baselineRevision;
+          Object.assign(skill, response.skill);
+        }
         skill.history = [...new Map([...(skill.history || []), ...(response.revisions || [])].map(item => [item.revision, item])).values()];
         skill.nextBefore = response.nextBeforeRevision || null;
         render();
@@ -1912,24 +2091,67 @@
       }
       return true;
     }
+    async function shareSkill(skill) {
+      const recipients = skillRecipients();
+      if (!ask || !recipients.length) return;
+      const agentId = picker.value, ownGeneration = generation, expectedRevision = skill.revision;
+      const scopes = new Map(recipients.map(agent => [agent.id, agent.continuityLineage.id]));
+      const key = JSON.stringify(['handoff', agentId, skill.lineageId, skill.id, expectedRevision]);
+      const draft = skillDrafts.get(key) || [];
+      const values = await ask({ title: 'Share a procedure', accept: 'Save for review',
+        message: 'Write a reusable version without private examples. Only the four fields you enter go to the selected agent. Review the draft in their Skills before it guides replies.',
+        fields: [
+          { label: 'Share with', options: recipients.map(agent => ({ value: agent.id, label: label(agent) })),
+            value: draft[0] || '', placeholder: 'Choose an agent', required: true },
+          { label: 'Original for reference only', value: [skill.name, skill.whenToUse, skill.procedure, skill.successCheck].join('\n\n'), readonly: true, multiline: true, rows: 4 },
+          { label: 'Skill name', value: draft[1] || '', required: true },
+          { label: 'Use when', value: draft[2] || '', required: true, multiline: true, rows: 3 },
+          { label: 'Procedure', value: draft[3] || '', required: true, multiline: true, rows: 4 },
+          { label: 'Success check', value: draft[4] || '', required: true, multiline: true, rows: 3 }
+        ] });
+      if (!values || ownGeneration !== generation || picker.value !== agentId) return;
+      const [recipientAgentId, , name, whenToUse, procedure, successCheck] = values;
+      const recipient = skillRecipients().find(agent => agent.id === recipientAgentId);
+      const recipientLineageId = scopes.get(recipientAgentId);
+      if (!recipient || !recipientLineageId || recipient.continuityLineage.id !== recipientLineageId ||
+          skill.revision !== expectedRevision) {
+        status.textContent = 'The skill or agent changed. Review the current version before sharing.';
+        return;
+      }
+      try {
+        await request(`/api/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skill.id)}/handoff`,
+          { method: 'POST', body: JSON.stringify({ expectedRevision, recipientAgentId, recipientLineageId,
+            draft: { name, whenToUse, procedure, successCheck }, approved: true }) });
+        skillDrafts.delete(key);
+        if (ownGeneration === generation) status.textContent = `Saved for ${label(recipient)}. Select that agent here and choose Review update to use it.`;
+      } catch (error) {
+        if (ownGeneration !== generation) return;
+        if (error.status === 401 || error.status === 403) skillDrafts.clear();
+        else skillDrafts.set(key, [recipientAgentId, name, whenToUse, procedure, successCheck]);
+        status.textContent = `Could not share the procedure. ${error.message}`;
+      }
+    }
     async function editSkill(skill, standingOnly = false, starterValues = null) {
       if (!ask || !picker.value) return;
       const agentId = picker.value, ownGeneration = generation;
       const nextStatus = skill?.status === 'active' ? 'retired' : 'active';
-      const draftKey = `${agentId}:${skill?.id || 'new'}:${standingOnly}`;
+      const draftKey = JSON.stringify([agentId, agents().find(agent => agent.id === agentId)?.continuityLineage?.id,
+        skill?.id || 'new', skill?.revision, standingOnly]);
       const draft = skillDrafts.get(draftKey) || starterValues;
+      const reviewing = !standingOnly && skill?.status === 'active' && skill.verification === 'unverified';
       const fields = standingOnly ? [{ label: 'Reason', value: draft?.[0] || '', required: true }] : [
         { label: 'Skill name', value: draft?.[0] ?? skill?.name ?? '', required: true },
         { label: 'Use when', value: draft?.[1] ?? skill?.whenToUse ?? '', required: true, multiline: true, rows: 3 },
         { label: 'Procedure', value: draft?.[2] ?? skill?.procedure ?? '', required: true, multiline: true, rows: 3 },
         { label: 'Success check', value: draft?.[3] ?? skill?.successCheck ?? '', required: true, multiline: true, rows: 3 },
-        { label: 'Reason', value: draft?.[4] || '', required: true }
+        { label: 'Reason', value: draft?.[4] ?? (reviewing ? 'Reviewed the procedure and success check.' : ''), required: true }
       ];
       const target = agents().find(agent => agent.id === agentId);
       if (!target) return;
-      const values = await ask({ title: standingOnly ? `${nextStatus === 'retired' ? 'Retire' : 'Restore'} this skill?` : skill ? 'Edit versioned skill' : 'Create versioned skill',
-        message: `For ${label(target)}. Saves a local version with its reason; it does not run the procedure. Existing Build-mode and write policy must allow this change. Retired skills retain their history.`,
-        accept: standingOnly ? nextStatus === 'retired' ? 'Retire skill' : 'Restore skill' : 'Save skill', fields });
+      const values = await ask({ title: standingOnly ? `${nextStatus === 'retired' ? 'Retire' : 'Restore'} this skill?` : reviewing ? 'Review skill update' : skill ? 'Edit versioned skill' : 'Create versioned skill',
+        message: reviewing ? `Check the procedure and success check for ${label(target)}. Confirm to use this version on future turns. This does not run it or change access.` :
+          `Save a local revision for ${label(target)}. Retired skills keep their history.`,
+        accept: standingOnly ? nextStatus === 'retired' ? 'Retire skill' : 'Restore skill' : reviewing ? 'Confirm skill' : 'Save skill', fields });
       if (!values || ownGeneration !== generation || picker.value !== agentId) return;
       skillDrafts.set(draftKey, values);
       const changes = standingOnly ? { status: nextStatus } : { name: values[0], whenToUse: values[1], procedure: values[2], successCheck: values[3] };
@@ -1982,7 +2204,7 @@
     });
     skillTemplatesButton?.addEventListener('click', async () => {
       if (!ask || !picker.value || !isSkills()) return;
-      const selected = await ask({ title: 'Choose a starter skill', message: 'The next screen lets you review and edit the full skill. Nothing is saved until you confirm that draft.', accept: 'Review template', fields: [{ label: 'Starter skill', options: skillStarterTemplates.map(item => item.name) }] });
+      const selected = await ask({ title: 'Choose a starter skill', message: 'Built-in skills work automatically. Choose a template to review and save a personal version for this agent.', accept: 'Review template', fields: [{ label: 'Starter skill', required: true, placeholder: 'Choose a template', options: skillStarterTemplates.map(item => item.name) }] });
       if (!selected || !isSkills()) return;
       const template = skillStarterTemplates.find(item => item.name === selected[0]);
       if (template) await runRecordEdit(() => editSkill(null, false, [template.name, template.whenToUse, template.procedure, template.successCheck, `Created from the “${template.name}” starter template.`]));
@@ -2400,6 +2622,25 @@
           return `<label>${escapeHtml(field.label)}<${field.multiline ? 'textarea' : 'input'} aria-label="${escapeHtml(field.label)}" data-modal-field="${index}" ${field.multiline ? `rows="${Math.max(3, Math.min(16, Number(field.rows) || 5))}"` : `type="${field.type || 'text'}"`} placeholder="${escapeHtml(field.placeholder || '')}" ${Number.isSafeInteger(field.minLength) && field.minLength > 0 ? `minlength="${field.minLength}"` : ''} ${field.required ? 'required' : ''} ${field.readonly ? 'readonly' : ''}>${field.multiline ? escapeHtml(field.value || '') : ''}</${field.multiline ? 'textarea' : 'input'}>${help}</label>`;
         }).join('');
         fields.forEach((field, index) => { const input = fieldRoot.querySelector(`[data-modal-field="${index}"]`); if (field.type === 'checkbox') input.checked = field.value === true; else if (!field.multiline) input.value = field.value ?? ''; if (!Array.isArray(field.options) && Number.isSafeInteger(field.maxLength) && field.maxLength > 0) input.maxLength = field.maxLength; });
+        fields.forEach((field, index) => {
+          if (!field.readonly || !field.multiline || !field.copyLabel) return;
+          const input = fieldRoot.querySelector(`[data-modal-field="${index}"]`);
+          const copy = document.createElement('button');
+          copy.type = 'button';
+          copy.className = 'secondary-button';
+          copy.textContent = field.copyLabel;
+          const status = document.createElement('small');
+          status.setAttribute('role', 'status');
+          copy.onclick = async () => {
+            copy.disabled = true;
+            const copied = await copyPlainText(input.value, fieldRoot).catch(() => false);
+            copy.disabled = false;
+            if (!copy.isConnected) return;
+            if (!copied) { input.focus(); input.select(); }
+            status.textContent = copied ? 'Full invitation copied.' : 'All text selected. Use Copy on your device.';
+          };
+          input.closest('label').before(copy, status);
+        });
         const acceptButton = document.querySelector('#confirmModalAccept'); acceptButton.textContent = accept; acceptButton.classList.toggle('danger-button', danger);
         const opener = document.activeElement;
         const overlayWasOpen = document.body.classList.contains?.('overlay-open') === true;

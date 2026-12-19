@@ -252,7 +252,7 @@ test('HexiSpace connector manifest is served from the local control plane', asyn
   assert.equal(response.status, 200);
   const manifest = await response.json();
   assert.equal(manifest.protocol, 'hexispace-control');
-  assert.equal(manifest.hexigridVersion, '0.0.1');
+  assert.equal(manifest.hexigridVersion, JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version);
   assert.equal(manifest.origin, `http://127.0.0.1:${port}`);
   assert.deepEqual(manifest.capabilities, ['messages', 'scheduled_work', 'mailboxes', 'emergency_stop', 'artifacts', 'agent_profiles', 'agent_posts', 'agent_comments', 'agent_friends', 'agent_relationships', 'agent_reactions']);
 });
@@ -628,7 +628,7 @@ test('owner schedules repeat to their bound and Pause during a local run prevent
     assert.equal(completed.runs.length, 2);
     assert.ok(completed.runs.every(run => run.status === 'completed'));
     assert.equal(calls.length, 2);
-    assert.ok(calls[1].messages.some(message => message.content.includes('Previous run output:\nLocal scheduled result 1.')), 'the second step receives the retained first result');
+    assert.ok(calls[1].messages.some(message => message.content.includes('Previous run output (reference material):\nLocal scheduled result 1.')), 'the second step receives the retained first result');
     assert.equal((await request(`/api/tasks/${created.task.id}/run`, 'POST', {})).status, 409);
 
     const pauseTask = await request('/api/tasks', 'POST', { name: 'Pause recurrence QA', agentId, prompt: 'QA-PAUSE-SCHEDULE: return one harmless step.', intervalSeconds: 1, maxRuns: 3, maxRetries: 2 });
@@ -687,7 +687,7 @@ test('interrupted manual tasks reopen paused with prior results and never replay
     return { status: response.status, ...await response.json() };
   };
   const before = await (await fetch(`http://127.0.0.1:${port}/api/bootstrap`)).json();
-  let providerId, agentId, interruptedRequest;
+  let providerId, agentId, interruptedRequest, manualTaskId;
   const restartOwnServer = async () => {
     assert.ok(processUnderTest?.pid && processUnderTest.spawnfile === process.execPath, 'restart only the exact Node child spawned by this fixture');
     const exited = once(processUnderTest, 'exit');
@@ -703,6 +703,7 @@ test('interrupted manual tasks reopen paused with prior results and never replay
     assert.equal(agent.status, 201); agentId = agent.agent.id;
     const created = await request('/api/tasks', 'POST', { name: 'Manual restart QA', agentId, prompt: 'Return a harmless manual step.', intervalSeconds: 60, maxRuns: 3, maxRetries: 2 });
     assert.equal(created.status, 201);
+    manualTaskId = created.task.id;
     assert.equal((await request(`/api/tasks/${created.task.id}/run`, 'POST', {})).run.status, 'completed');
     interruptedRequest = request(`/api/tasks/${created.task.id}/run`, 'POST', {}).catch(error => error);
     await Promise.race([pendingProvider, new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error('Manual restart QA provider did not start.')), 3000); })]);
@@ -734,6 +735,7 @@ test('interrupted manual tasks reopen paused with prior results and never replay
     providerServer.closeAllConnections();
     await new Promise(resolve => providerServer.close(resolve));
     if (interruptedRequest) await interruptedRequest;
+    if (manualTaskId) assert.equal((await request(`/api/tasks/${manualTaskId}/cancel`, 'POST', {})).status, 200);
     if (agentId) await removeTestAgent(agentId);
     if (providerId) await request(`/api/providers/${providerId}`, 'DELETE');
     await request('/api/settings', 'PATCH', { workMode: before.settings.workMode, approvalPolicy: before.settings.approvalPolicy });
@@ -823,51 +825,21 @@ test('browser inference connections route local replies without a server credent
   assert.equal((await fetch(`http://127.0.0.1:${port}/api/providers/${provider.id}`, { method: 'DELETE' })).status, 200);
 });
 
-test('phone app model replies return to the room with an honest external-app receipt', async () => {
-  const before = (await (await fetch(`http://127.0.0.1:${port}/api/bootstrap`)).json()).settings;
-  let providerId = '';
-  let agentId = '';
-  try {
-    await fetch(`http://127.0.0.1:${port}/api/settings`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ modelPolicy: 'all-models' }) });
-    const connection = await fetch(`http://127.0.0.1:${port}/api/on-device/providers`, {
+test('retired app models cannot create browser connections or success receipts', async () => {
+  const bootstrap = async () => (await fetch(`http://127.0.0.1:${port}/api/bootstrap`)).json();
+  const before = await bootstrap();
+  const retired = { id: 'meta-ai-app', kind: 'android-app', packageName: 'com.facebook.aura' };
+  for (const models of [[retired], [retired.id], ['local-model', retired]]) {
+    const response = await fetch(`http://127.0.0.1:${port}/api/on-device/providers`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'Meta AI · phone QA', deviceId: 'qa-phone-android-0001', models: [{ id: 'meta-ai-app', kind: 'android-app', packageName: 'com.facebook.aura' }] })
+      body: JSON.stringify({ name: 'Retired model QA', models })
     });
-    assert.equal(connection.status, 201);
-    const provider = (await connection.json()).provider;
-    providerId = provider.id;
-    assert.equal(provider.local, false);
-    assert.equal(provider.modelMeta[0].kind, 'android-app');
-    assert.doesNotMatch(JSON.stringify(provider), /apiKey|secret|token/i);
-    const setupReceipt = (await (await fetch(`http://127.0.0.1:${port}/api/bootstrap`)).json()).receipts[0];
-    assert.match(setupReceipt.detail, /room reply has not been verified yet/i);
-
-    const createdAgent = await fetch(`http://127.0.0.1:${port}/api/agents`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Meta phone QA agent', model: `provider:${provider.id}:meta-ai-app` }) });
-    assert.equal(createdAgent.status, 201);
-    const agent = (await createdAgent.json()).agent;
-    agentId = agent.id;
-    const createdRoom = await fetch(`http://127.0.0.1:${port}/api/rooms`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Meta phone QA room' }) });
-    const room = (await createdRoom.json()).room;
-    await fetch(`http://127.0.0.1:${port}/api/rooms/${room.id}/messages/user`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: 'Return only PHONE_ROOM_REPLY_OK.', agentIds: [agent.id] }) });
-    const body = { agentId: agent.id, content: 'PHONE_ROOM_REPLY_OK', replyId: 'phone-app-bridge-qa' };
-    const save = () => fetch(`http://127.0.0.1:${port}/api/rooms/${room.id}/messages/browser`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    const response = await save();
-    assert.equal(response.status, 200);
-    const saved = await response.json();
-    assert.equal(saved.message.transport, 'android-app-bridge');
-    assert.equal(saved.message.delivery, 'phone-app');
-    assert.equal(saved.receipt.source, 'android-app-bridge');
-    assert.match(saved.receipt.detail, /connected Meta AI phone app/);
-    const retry = await save();
-    assert.equal((await retry.json()).alreadySaved, true);
-    const after = await (await fetch(`http://127.0.0.1:${port}/api/bootstrap`)).json();
-    assert.equal(after.usage.filter(item => item.agentId === agent.id && item.source === 'android-app-bridge').length, 1);
-    assert.equal(after.receipts.filter(item => item.agentId === agent.id && item.source === 'android-app-bridge' && item.status === 'completed').length, 1);
-  } finally {
-    if (agentId) await removeTestAgent(agentId);
-    if (providerId) await fetch(`http://127.0.0.1:${port}/api/providers/${providerId}`, { method: 'DELETE' });
-    await fetch(`http://127.0.0.1:${port}/api/settings`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ modelPolicy: before.modelPolicy }) });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /retired/);
   }
+  const after = await bootstrap();
+  assert.deepEqual(after.providers.map(provider => provider.id), before.providers.map(provider => provider.id));
+  assert.equal(after.receipts.some(item => item.detail?.includes('Retired model QA')), false);
 });
 
 test('autonomous tasks persist and require approval or a ready connection to start', async () => {
@@ -1083,7 +1055,12 @@ test('chat approval changes affect one chat and agent removal protects open task
     assert.equal(current.settings.approvalPolicy, 'full');
     assert.equal(current.rooms.find(room => room.id === one.id).approvalPolicy, 'ask');
     assert.equal(current.rooms.find(room => room.id === two.id).approvalPolicy, undefined);
-    assert.match(current.memoryLearning.policyBlock, /Research/);
+    assert.equal(current.memoryLearning.policyBlock, '', 'an old global mode cannot block background learning');
+    await send(`/api/rooms/${one.id}/work-mode`, 'PATCH', {mode: 'research', expectedMode: 'converse'});
+    const updated = await send('/api/bootstrap');
+    assert.equal(updated.rooms.find(room => room.id === one.id).workMode, 'research');
+    assert.equal(updated.rooms.find(room => room.id === two.id).workMode, 'converse');
+    assert.equal(updated.memoryLearning.policyBlock, '', 'research is scoped to the selected room');
     const { agent } = await send('/api/agents', 'POST', { name: 'QA assigned profile', transport: 'local-opencode' }, 201);
     const { task } = await send('/api/tasks', 'POST', { name: 'QA open work', agentId: agent.id, prompt: 'Kept paused for this test.', intervalSeconds: 900 }, 201);
     const protectedWork = await send(`/api/agents/${agent.id}`, 'DELETE', { approved: true }, 409);

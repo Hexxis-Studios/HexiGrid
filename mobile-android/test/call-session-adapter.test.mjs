@@ -65,8 +65,8 @@ test('Android recovers only the matching native call and honors mute, reload, an
   const liveSource = await readFile(new URL('../../public/live-call.js', import.meta.url), 'utf8');
   const sessionId = 'fixture-session-a';
   const key = 'hexigrid-android-call-session-v1';
-  function harness(id = sessionId) {
-    const snapshot = { sessionId: id, agentId: 'agent-a', roomId: 'room-a' };
+  function harness(id = sessionId, roomId = 'room-a') {
+    const snapshot = { sessionId: id, agentId: 'agent-a', roomId };
     const localStorage = new Map([[key, JSON.stringify(snapshot)]]);
     const state = { data: { settings: {}, agents: [{ id: 'agent-a', name: 'Fixture Agent' }], rooms: [{ id: 'room-a', name: 'Call', agentIds: ['agent-a'] }], agentLinks: [] } };
     const native = { active: true, sessionId, muted: true };
@@ -108,6 +108,15 @@ test('Android recovers only the matching native call and honors mute, reload, an
   assert.deepEqual(stale.stops, [sessionId]);
   assert.equal(stale.localStorage.has(key), false);
   assert.equal(stale.recognizers.length, 0);
+  const newCall = harness(sessionId, '');
+  await newCall.window.restoreCallForFixture();
+  assert.equal(newCall.window.HexiGridLiveCall.activeCall(), true);
+  assert.equal(newCall.node('#liveRoomSelect').value, '');
+  assert.equal(JSON.parse(newCall.localStorage.get(key)).roomId, '');
+  assert.deepEqual(newCall.stops, []);
+  const removed = harness(sessionId, 'missing-room');
+  await removed.window.restoreCallForFixture();
+  assert.deepEqual(removed.stops, [sessionId]);
 });
 
 test('Android declares a private microphone and playback foreground service', async () => {

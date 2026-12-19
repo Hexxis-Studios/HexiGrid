@@ -83,12 +83,12 @@ const emptyLaneCounts = () => Object.fromEntries(Object.keys(NODE_TYPES).map(typ
 const EDGE_TYPES = {
   RELATED:     { color:'rgba(180,180,255,0.4)', label:'related to'   },
   PROPOSED:    { color:'rgba(212,240,106,0.7)', label:'pending link' },
-  CAUSES:      { color:'rgba(255,200,80,0.5)',  label:'causes'       },
-  REQUIRES:    { color:'rgba(100,200,255,0.5)', label:'requires'     },
-  SUPPORTS:    { color:'rgba(100,255,150,0.5)', label:'supports'     },
+  CAUSES:      { color:'rgba(255,200,80,0.5)',  label:'causes', reverse:'caused by' },
+  REQUIRES:    { color:'rgba(100,200,255,0.5)', label:'requires', reverse:'required by' },
+  SUPPORTS:    { color:'rgba(100,255,150,0.5)', label:'supports', reverse:'supported by' },
   CONTRADICTS: { color:'rgba(255,80,80,0.6)',   label:'contradicts'  },
-  SUPERSEDES:  { color:'rgba(255,166,77,0.65)', label:'supersedes'   },
-  EXAMPLE_OF:  { color:'rgba(200,150,255,0.4)', label:'example of'  }
+  SUPERSEDES:  { color:'rgba(255,166,77,0.65)', label:'supersedes', reverse:'superseded by' },
+  EXAMPLE_OF:  { color:'rgba(200,150,255,0.4)', label:'example of', reverse:'has example' }
 };
 
 const BUDDY_COLORS = [
@@ -397,14 +397,51 @@ class NodeSystem {
   displayNodes() { return this.nodes.concat(this.sourceNodes); }
   displayEdges() { return this.edges.concat(this.sourceEdges); }
 
-  connectionIds(node) {
-    if (!node?.id) return [];
-    const ids = new Set(Array.isArray(node.conns) ? node.conns.filter(id => typeof id === 'string') : []);
-    for (const edge of this.displayEdges()) {
-      if (edge.aId === node.id) ids.add(edge.bId);
-      else if (edge.bId === node.id) ids.add(edge.aId);
+  // Literal matches stay in map order within a rank. A broad type or summary
+  // match should never bury an exact name, even on a large agent map.
+  searchNodes(query, type = '') {
+    const q = String(query || '').trim().toLocaleLowerCase();
+    const ranks = [[], [], [], [], []];
+    for (const node of this.displayNodes()) {
+      if (node.hexigridDraft || (type && node.type !== type)) continue;
+      if (!q) { ranks[0].push(node); continue; }
+      const label = node.label.toLocaleLowerCase();
+      if (label === q) ranks[0].push(node);
+      else if (label.startsWith(q)) ranks[1].push(node);
+      else if (label.includes(q)) ranks[2].push(node);
+      else if ((node.summary || '').toLocaleLowerCase().includes(q)) ranks[3].push(node);
+      else if (node.type.toLocaleLowerCase().includes(q) || node.ti.label.toLocaleLowerCase().includes(q)) ranks[4].push(node);
     }
-    return [...ids].filter(id => this.getNode(id));
+    return ranks.flat();
+  }
+
+  connectionsFor(node) {
+    if (!node?.id) return [];
+    const neighbors = new Map((node.conns || []).map(id => [id, null]));
+    for (const edge of this.displayEdges()) {
+      const id = edge.aId === node.id ? edge.bId : edge.bId === node.id ? edge.aId : null;
+      if (!id) continue;
+      const type = EDGE_TYPES[edge.type];
+      if (!type || neighbors.get(id) && edge.type === 'RELATED') continue;
+      neighbors.set(id, edge.aId === node.id ? type.label : type.reverse || type.label);
+    }
+    // Resolve every neighbor once. The profile links to the entire projection
+    // and should follow the actual record-to-record relationships.
+    const nodes = new Map(this.displayNodes().map(n => [n.id, n]));
+    const links = [];
+    let profile;
+    for (const [id, relationship] of neighbors) {
+      const other = nodes.get(id);
+      if (!other || other === node || other.hexigridDraft) continue;
+      if (other.hexigridSource?.anchor) profile = { node: other, relationship: 'map profile' };
+      else links.push({ node: other, relationship: node.hexigridSource?.anchor ? 'on this map' : relationship || EDGE_TYPES.RELATED.label });
+    }
+    if (profile) links.push(profile);
+    return links;
+  }
+
+  connectionIds(node) {
+    return this.connectionsFor(node).map(link => link.node.id);
   }
 
   setSourceNodes(nodes) {
@@ -476,16 +513,17 @@ class NodeSystem {
       pts:[[0,0,0],[node.rootX,node.rootY,node.rootZ],...node.wpts,[np.x,np.y,np.z]],
       hue:node.ti.hue, t:0, rev:false
     });
-    if (!spread) return;
-    const neighbors = this.connectionIds(node).filter(cid => {
-      const connected = this.getNode(cid);
+    if (!spread || node.hexigridSource?.anchor) return;
+    const neighbors = this.connectionsFor(node).filter(({ node: connected }) => {
       // The map profile is a visual hub; pulsing it should not fan out into
       // hundreds of nodes. Source nodes pulse their direct data relationships,
       // and authored nodes retain their saved local connections.
-      return connected && !node.hexigridSource?.anchor && !connected.hexigridSource?.anchor;
+      return !connected.hexigridSource?.anchor;
     }).slice(0, 24);
-    neighbors.forEach(cid=>{
+    const buddyId = this.activeBuddy;
+    neighbors.forEach(({ node: { id: cid } })=>{
       setTimeout(()=>{
+        if (this.activeBuddy !== buddyId) return;
         const cn=this.getNode(cid); if(!cn)return;
         cn.flash=0.65; cn.acts++;
         const np2=this.npos(cn,performance.now()*0.001);

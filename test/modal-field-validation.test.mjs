@@ -28,6 +28,35 @@ test('the confirmation dialog can take input above Android onboarding', async ()
   assert.equal(nodes['#workspace'].inert, true);
 });
 
+test('copy full invitation uses the entire field on every click and selects it if the clipboard fails', async () => {
+  const source = await readFile(new URL('../public/view-renderers.js', import.meta.url), 'utf8');
+  const nodes = new Map();
+  const classes = { add() {}, remove() {}, toggle() {} };
+  const copies = [];
+  const control = {value:'Complete instructions\n\nPrivate final line', focus() {}, select() { this.selected = true; },
+    closest:()=>({before:(button,status)=>{nodes.set('button',button);nodes.set('status',status);}})};
+  const querySelector = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, {classList:classes,querySelector:()=>control,querySelectorAll:()=>[control]});
+    return nodes.get(selector);
+  };
+  const ctx = vm.createContext({
+    document:{querySelector,body:{classList:classes},createElement:()=>({isConnected:true,setAttribute(){}}),addEventListener(){},removeEventListener(){}},
+    setBackgroundInert(){},escapeHtml:String,copyPlainText:async text=>{ copies.push(text); return copies.length===1; }
+  });
+  vm.runInContext(source.slice(source.indexOf('function modalRequest('), source.indexOf('return modalRequest;')), ctx);
+  const open = ctx.modalRequest({title:'Pair Link',fields:[{value:control.value,readonly:true,multiline:true,copyLabel:'Copy full invitation'}]});
+  const button = nodes.get('button');
+  assert.equal(button.type,'button');
+  await button.onclick();
+  assert.equal(nodes.get('status').textContent,'Full invitation copied.');
+  await button.onclick();
+  assert.equal(control.selected,true);
+  assert.deepEqual(copies,[control.value,control.value]);
+  querySelector('#confirmModalCancel').onclick();
+  assert.equal(await open,null);
+  assert.equal(querySelector('#confirmModalFields').textContent,'');
+});
+
 test('modal keeps short passphrases open and clears its error after correction', async () => {
   const source = await readFile(new URL('../public/view-renderers.js', import.meta.url), 'utf8');
   const nodes = new Map();

@@ -67,6 +67,7 @@ test('Codex testing default does not guess prices from model-name suffixes', asy
 });
 import { createModelPool, publicPoolAccounts } from '../lib/model-pool.mjs';
 import { createStateSaveQueue, EncryptedStateStore } from '../lib/local-state.mjs';
+import { setAutonomy } from '../lib/agent-autonomy.mjs';
 
 test('account details refresh after focus leaves, without interrupting controls inside the panel', async () => {
   const source = await readFile(new URL('../public/providers.js', import.meta.url), 'utf8');
@@ -131,8 +132,8 @@ test('removing a pooled profile releases its account for another profile and pre
   const removed = { id: 'qa-removed', name: 'QA pooled profile by Codex', codexPoolAccountId: account.id };
   const replacement = { id: 'qa-replacement', name: 'QA replacement profile by Codex', transport: 'local-opencode', model: 'codex', harness: 'codex', modelReasoningEffort: 'low' };
   const messages = [{ agentId: removed.id, content: 'Existing QA chat history' }];
-  const room = { agentIds: [removed.id, replacement.id], messages };
-  const serverState = { agents: [removed, replacement], rooms: [room], agentLinks: [], memories: [], tasks: [], settings: { workMode: 'research' } };
+  const room = { agentIds: [removed.id, replacement.id], messages, workMode: 'research' };
+  const serverState = { agents: [removed, replacement], rooms: [room], agentLinks: [], memories: [], tasks: [], settings: {} };
   const state = { data: structuredClone(serverState) };
   const model = { id: 'codex', harnessId: 'codex', remoteModel: 'qa-model', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] };
   const allowedModel = id => id === model.id ? model : id === 'claude' ? { id: 'claude', harnessId: 'claude-code' } : undefined;
@@ -152,7 +153,7 @@ test('removing a pooled profile releases its account for another profile and pre
   const vault = { async get() { return fixtureKey; } };
   const store = new EncryptedStateStore(stateFile, vault);
   const server = vm.createContext({
-    state: serverState, modelPool, allowedModel, removingCodexPoolAccounts: new Set(), codexPoolRemovalEpoch: new Map(),
+    state: serverState, modelPool, allowedModel, setAutonomy, removingCodexPoolAccounts: new Set(), codexPoolRemovalEpoch: new Map(),
     readBody: async request => request.body,
     isHostRequest: () => true, authenticatedMemoryOwner: () => 'qa-owner',
     findAgent: id => serverState.agents.find(item => item.id === id),
@@ -168,7 +169,10 @@ test('removing a pooled profile releases its account for another profile and pre
   const validation = serverSource.slice(serverSource.indexOf('async function validateCodexPoolAgentSelection'), serverSource.indexOf('async function modelPoolRequest'));
   const reasoning = serverSource.slice(serverSource.indexOf('const CODEX_REASONING_EFFORT_ORDER'), serverSource.indexOf('function resolveAgentReasoningEffort'));
   assert.doesNotMatch(serverSource, /assertPoolAccountAvailable/);
-  const routes = serverSource.slice(serverSource.indexOf('  const agentMatch = pathname.match('), serverSource.indexOf('  if (pathname === "/api/rooms" && method === "GET")'));
+  const routeStart = serverSource.indexOf('  const agentMatch = pathname.match(');
+  const routeEnd = serverSource.indexOf("  if (pathname === '/api/rooms' ||", routeStart);
+  assert.ok(routeStart >= 0 && routeEnd > routeStart);
+  const routes = serverSource.slice(routeStart, routeEnd);
   vm.runInContext(reasoning + validation + '\nasync function runAgentRoute(pathname, method, req, res) {\n' + routes + '\n}', server);
   const requests = [];
   const options = [];
@@ -214,7 +218,7 @@ test('removing a pooled profile releases its account for another profile and pre
   assert.doesNotMatch(directory.innerHTML, /QA pooled profile by Codex/);
   assert.match(directory.innerHTML, /QA replacement profile by Codex/);
   assert.deepEqual(poolRequests, []);
-  assert.deepEqual((await store.read()).rooms[0], { agentIds: [replacement.id], messages });
+  assert.deepEqual((await store.read()).rooms[0], { agentIds: [replacement.id], messages, workMode: 'research' });
   assert.equal(Array.from(page.codexAssignedAgents(account)).length, 0);
   assert.match(page.codexAssignment(account), /Assign agent/);
 
@@ -232,7 +236,7 @@ test('removing a pooled profile releases its account for another profile and pre
   state.data = await new EncryptedStateStore(stateFile, vault).read();
   page.renderCallDirectory();
   assert.deepEqual(state.data.agents.map(item => item.id), [replacement.id]);
-  assert.deepEqual(state.data.rooms[0], { agentIds: [replacement.id], messages });
+  assert.deepEqual(state.data.rooms[0], { agentIds: [replacement.id], messages, workMode: 'research' });
   assert.match(page.codexAssignment(publicPoolAccounts(pool)[0]), /QA replacement profile by Codex/);
   assert.doesNotMatch(directory.innerHTML, /QA pooled profile by Codex/);
   const sharedProfile = { ...replacement, id: 'qa-shared', name: 'QA shared profile by Codex', codexPoolAccountId: '' };

@@ -161,6 +161,14 @@
   }
   let vaultStatusPending = null;
   function checkVaultStatus() {
+    if (window.HexiGridAndroidProviderHttp && window.HexiGridStandalone?.isActive()) {
+      root.innerHTML = `<div class="phone-host-note">
+        <h3>Open HexiKeys on your PC</h3>
+        <p>Your encrypted vault stays on your PC. Sign in there as the workspace owner and open Tools &amp; integrations → HexiKeys.</p>
+        <button type="button" class="secondary-button" data-action="open-guide-topic" data-guide="vault">How to use HexiKeys</button>
+      </div>`;
+      return;
+    }
     if (vaultStatusPending) return vaultStatusPending;
     if (state.status?.vault?.unlocked) return;
     say('');

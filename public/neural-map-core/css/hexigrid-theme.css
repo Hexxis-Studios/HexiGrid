@@ -143,6 +143,8 @@ html,body{background:#101416;color:#e4ebed;font-family:Inter,ui-sans-serif,syste
 #search-type:focus-visible{outline:2px solid #79dfdb;outline-offset:2px}
 #search-wrap #search-results{top:calc(100% + 4px)}
 .node-search-status{padding:8px 10px;color:#b4c4ca;font-size:11px}
+.map-show-more{width:100%;min-height:44px;padding:6px;border:1px solid var(--hg-line);border-radius:5px;background:var(--hg-surface);color:var(--hg-text);font-size:12px;cursor:pointer}
+.map-show-more:focus-visible{outline:2px solid #79dfdb;outline-offset:-2px}
 @media(min-width:701px){
   #buddy-bar{left:18px;right:340px;width:auto;transform:none;justify-content:flex-end}
   #buddy-chips{min-width:0;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;scrollbar-color:#3d6568 transparent}
@@ -290,4 +292,30 @@ html[data-theme-mode="light"] :is(.leg-dot,.sr-dot,.conn-dot) { box-shadow:none!
 #shape-controls button,#shape-controls select { min-height:34px; padding:5px 9px; border:0; border-radius:7px; background:transparent; color:var(--hg-text); font:600 12px Inter,system-ui,sans-serif; }
 #shape-controls select { max-width:145px; cursor:pointer; }
 #shape-controls button[aria-pressed="true"] { background:var(--hg-violet-soft); color:var(--hg-violet); }
-@media(max-width:700px) { #shape-controls { top:60px; right:8px; } #shape-controls button,#shape-controls select { min-height:40px; } }
+#main-canvas { touch-action:none; }
+#hint span:last-child { display:none; }
+@media (pointer:coarse) {
+  #hint span:first-child { display:none; }
+  #hint span:last-child { display:inline; }
+}
+@media(max-width:700px) {
+  #shape-controls { top:112px; right:10px; max-width:calc(100% - 116px); gap:2px; padding:1px; }
+  #shape-controls button,#shape-controls select { min-height:40px; min-width:0; padding-inline:8px; }
+  #shape-controls button { min-width:40px; flex-shrink:0; }
+  #shape-controls select { flex:1 1 138px; text-overflow:ellipsis; }
+  #wrap:has(#search-wrap:focus-within) #shape-controls,
+  #wrap:has(#map-empty-state:not([hidden])) #shape-controls { display:none; }
+  #wrap #hud-bc { display:block; }
+  #hud-bc .map-action-items { position:absolute; }
+  #wrap:has(.map-action-details[open]) #hint, #wrap:has(#live-context:not([hidden])) #hint { display:none; }
+  #hint { font-size:11px; }
+  #npanel { top:8px; right:8px; bottom:8px; width:calc(100vw - 16px); max-height:calc(100dvh - 16px); }
+  #npanel #np-close { min-width:44px; min-height:44px; }
+}
+@media(max-width:410px) {
+  /* The select gives direct access to every shape on a narrow phone. */
+  #shape-prev,#shape-next { display:none; }
+}
+@media(max-width:340px) {
+  .map-action-details>summary { min-width:68px; padding-inline:8px; }
+}

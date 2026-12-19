@@ -3,8 +3,26 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import { OutboundCompanionConnection } from '../lib/companion-client.mjs';
+import { OutboundCompanionConnection, canRetryDiscoveryRead } from '../lib/companion-client.mjs';
 const resume={origin:'https://relay.example.test',inviteId:'synthetic-invite',deviceId:'synthetic-device'};
+
+test('private gateway retries are limited to signed discovery reads', () => {
+  const read = { transport: 'tailnet-direct', method: 'GET', body: null, pathname: '/agent-link/v1/orientation', status: 502 };
+  for (const status of [502, 503, 504]) {
+    for (const path of ['orientation', 'capabilities', 'action-catalog', 'workbench', 'workbench/rooms.create']) {
+      assert.equal(canRetryDiscoveryRead({ ...read, status, pathname: '/agent-link/v1/' + path }), true);
+    }
+  }
+  for (const status of [200, 401, 403, 404, 410, 429, 500]) assert.equal(canRetryDiscoveryRead({ ...read, status }), false);
+  for (const transport of ['dot-https', 'outbound-companion']) assert.equal(canRetryDiscoveryRead({ ...read, transport }), false);
+  for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) {
+    assert.equal(canRetryDiscoveryRead({ ...read, method, pathname: '/agent-link/v1/workbench' }), false);
+  }
+  assert.equal(canRetryDiscoveryRead({ ...read, body: {} }), false);
+  for (const path of ['desktop/frame', 'events', 'workbench/../orientation', 'orientation/extra', 'unknown']) {
+    assert.equal(canRetryDiscoveryRead({ ...read, pathname: '/agent-link/v1/' + path }), false);
+  }
+});
 
 test('new private Node pairing posts only to the supplied private origin and closes held requests', async () => {
   const origin = 'https://fixture.test.ts.net';
@@ -114,6 +132,23 @@ test('real storage-status CLI reports unreadability as safe JSON without opening
   assert.equal(body.code,'CONNECTION_STORAGE_UNREADABLE');assert.equal(body.credentialReadable,false);
   assert.equal(body.routingReadable,false);assert.equal(body.invitationUsed,false);
 });
+test('Dot, Muse and generic storage checks never select a different platform helper', () => {
+  for (const [exe, file] of [[process.execPath, 'companion_client.mjs'], [process.platform === 'win32' ? 'python' : 'python3', 'link_client.py']]) {
+    const script = fileURLToPath(new URL('../integrations/hexigrid-link/scripts/' + file, import.meta.url));
+    for (const framework of ['dot', 'muse', 'external-agent']) {
+      const result = spawnSync(exe, [script, 'storage-check', '--framework', framework, '--ephemeral'], {
+        encoding: 'utf8', windowsHide: true,
+        env: { ...process.env, HEXIGRID_LINK_SECRET_COMMAND: '', HEXIGRID_LINK_FRAMEWORK: 'ilands' }
+      });
+      assert.equal(result.status, 1, result.stderr);
+      const body = JSON.parse(result.stdout);
+      assert.equal(body.code, 'SECRET_STORE_NOT_CONFIGURED');
+      assert.equal(body.invitationUsed, false);
+      assert.doesNotMatch(body.error, /ilands|ilander/i);
+    }
+  }
+});
+
 test('real storage-check identifies the failed protected operation without leaking helper output or consuming an invitation',()=>{
   const script=fileURLToPath(new URL('../integrations/hexigrid-link/scripts/companion_client.mjs',import.meta.url));
   const result=spawnSync(process.execPath,[script,'storage-check','--ephemeral'],{

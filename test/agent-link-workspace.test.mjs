@@ -5,6 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import JSZip from 'jszip';
+import { reviewedRoomTools } from '../lib/room-workspace-actions.mjs';
+import { chatWorkModePrompt } from '../public/chat-work-mode.mjs';
+
+test('a first private check-in has no saved chat or inherited chat authority', () => {
+  for (const room of [undefined, null]) {
+    const prompt = chatWorkModePrompt(room, 'full');
+    assert.match(prompt, /No chat is open/);
+    assert.doesNotMatch(prompt, /Chat ID|Full access|tasks\.create|goal\.update|work-mode:/i);
+  }
+});
+import { WORK_MODES } from '../public/policy.mjs';
 import { buildAgentWorkspaceContext, listAgentLinkWorkspace, listApprovedProjectFiles, normalizeAgentWorkspaceFiles, readAgentLinkWorkspaceFile, searchAgentLinkWorkspace, writeAgentLinkWorkspaceFile } from '../lib/agent-link-workspace.mjs';
 import { executeRoomWorkspaceAction, parseRoomWorkspaceAction, roomWorkspaceCapability, roomWorkspaceInstructions, roomWorkspacePrompt } from '../lib/room-workspace-actions.mjs';
 
@@ -14,8 +25,64 @@ test('local chat catalog explains each workbench grant, risk, and approval path'
   assert.match(roomWorkspaceInstructions, /permissions\.update\([^)]*\) \[self-management=owner-enabled; capability=external_write; risk=critical\]/);
   assert.match(roomWorkspaceInstructions, /missing or inactive profile grant can trigger a chat approval/);
   assert.match(roomWorkspaceInstructions, /Approval for one action does not change standing profile grants/);
+  assert.match(roomWorkspaceInstructions, /startOnSave:false/);
+  assert.doesNotMatch(roomWorkspaceInstructions, /automations are created paused/);
   assert.match(roomWorkspaceInstructions, /work even if your native CLI tool list is empty/);
   assert.match(roomWorkspaceInstructions, /entire final reply \[HEXIGRID_WORKSPACE\] followed by exactly one JSON object/);
+});
+
+test('chat guidance, discovery and exact tool lookup follow each mode even with full approval', () => {
+  const capabilities = ['read_local', 'write_workspace', 'run_tools', 'generate_media', 'schedule'];
+  const server = { enabled: true, id: 'tools', tools: capabilities.map(name => ({ name, digest: name })),
+    toolGrants: Object.fromEntries(capabilities.map(name => [name, { approved: true, capability: name, digest: name }])) };
+  for (const [mode, definition] of Object.entries(WORK_MODES)) {
+    const allowed = cap => definition.capabilities.includes(cap);
+    const reviewed = reviewedRoomTools([server], { mode });
+    assert.deepEqual(reviewed.items.map(item => item.tool), capabilities.filter(allowed));
+    for (const tool of capabilities) {
+      assert.equal(reviewedRoomTools([server], { mode, server: server.id, tool }).items.length, Number(allowed(tool)));
+    }
+    const work = roomWorkspacePrompt(mode, reviewed);
+    const prompt = chatWorkModePrompt({ id: 'room', workMode: mode }, 'full');
+    assert.equal(prompt.includes('tasks.create'), allowed('schedule'), mode);
+    assert.equal(prompt.includes('startOnSave:false'), allowed('schedule'), mode);
+    if (allowed('schedule')) assert.match(prompt, /enabled on creation.*status and nextRunAt.*"status":"paused"/);
+    assert.equal(prompt.includes('goal.update'), allowed('write_workspace'), mode);
+    assert.equal(work.includes('rooms.create('), allowed('write_workspace'), mode);
+    assert.equal(work.includes('browser.open('), allowed('run_tools'), mode);
+    assert.match(prompt, /Full access/);
+    const browser = chatWorkModePrompt({ id: 'room', workMode: mode }, 'full', { replyOnly: true });
+    assert.doesNotMatch(browser, /tasks\.create|goal\.update/);
+    assert.match(browser, /cannot execute HexiGrid workbench/);
+  }
+});
+
+test('escaped workspace JSON cannot execute or appear as a successful memory reply', () => {
+  const value = JSON.stringify({action:'hexigrid',tool:'neural-map.memory.create',input:{type:'MEMORY',text:'wrong source'}});
+  assert.throws(() => parseRoomWorkspaceAction('\\[HEXIGRID_WORKSPACE] ' + value), /did not run/);
+  assert.equal(parseRoomWorkspaceAction('Example: \\[HEXIGRID_WORKSPACE] ' + value), null);
+});
+
+test('Dimensions search example and explicit read variants reach the same validated workbench action', () => {
+  const expected = { action: 'hexigrid', tool: 'dimensions.search', input: { query: 'Atlas' } };
+  const example = roomWorkspacePrompt('plan', {items: []}).split('\n').find(line => line.startsWith('[HEXIGRID_WORKSPACE]'));
+  assert.deepEqual(parseRoomWorkspaceAction(example), expected);
+  const request = value => '[HEXIGRID_WORKSPACE] ' + JSON.stringify({input: expected.input, ...value});
+  for (const value of [{action:'dimensions',tool:'search'}, {action:'dimensions',tool:'dimensions.search'}, {action:'dimensions.search'}]) {
+    assert.deepEqual(parseRoomWorkspaceAction(request(value)), expected);
+  }
+  assert.throws(() => parseRoomWorkspaceAction(request({action:'dimensions',tool:'update'})));
+  assert.equal(parseRoomWorkspaceAction(JSON.stringify(expected)), null);
+});
+
+test('chat memory guidance matches work mode and explains cursor paging and review', () => {
+  for (const { id, capabilities } of Object.values(WORK_MODES)) {
+    const prompt = roomWorkspacePrompt(id, { items: [] });
+    assert.equal(prompt.includes('nextCursor as cursor'), true, id);
+    assert.equal(prompt.includes('type:"MEMORY"'), id !== 'plan', id);
+    assert.equal(prompt.includes('pendingOwnerReview'), id !== 'plan', id);
+    assert.doesNotMatch(chatWorkModePrompt({id:'a', workMode:id}, 'full'), /\bsetup\b/i);
+  }
 });
 
 test('Plan keeps the read and discovery protocol without sending write or unrelated MCP tools', () => {
@@ -28,7 +95,11 @@ test('Plan keeps the read and discovery protocol without sending write or unrela
   assert.doesNotMatch(plan, /rooms\.create|permissions\.update|fixture\.write/);
   assert.ok(plan.length < roomWorkspacePrompt('build', reviewed).length / 2);
   assert.match(roomWorkspacePrompt('build', reviewed), /rooms\.create/);
-  assert.equal(roomWorkspacePrompt('converse', reviewed), '');
+  const converse = roomWorkspacePrompt('converse', reviewed);
+  assert.match(converse, /neural-map.memory.create/);
+  assert.doesNotMatch(converse, /rooms\.create|discover-tools|fixture\.write|permissions\.update/);
+  const action = parseRoomWorkspaceAction('[HEXIGRID_WORKSPACE] ' + converse.match(/Use (\{"action":"hexigrid".+?\}\}) to save/)[1]);
+  assert.equal(action.tool, 'neural-map.memory.create');
 });
 
 let root = '';
@@ -187,6 +258,30 @@ test('focused workspace context keeps a full path from the middle of the request
   assert.equal((await buildAgentWorkspaceContext(workspace, scope, 'Compare `array.find()` with `array.findLast()`.', { namedFilesOnly: true })).text, '');
   const general = await buildAgentWorkspaceContext(workspace, scope, query);
   assert.equal(general.citations[0], '/docs/selected.js:1-1');
+});
+
+test('a follow-up can reuse an emitted citation only within the current approved scope', async () => {
+  const workspace = await fixture();
+  await writeFile(path.join(workspace, 'docs/lines.txt'), 'one\ntwo\nthree\nfour\nfive\nsix\nneedle\neight\nnine\nten');
+  await writeFile(path.join(workspace, 'lines.txt'), 'unrelated');
+  const scope = ['lines.txt', 'docs/lines.txt'];
+  const first = await buildAgentWorkspaceContext(workspace, scope, 'needle');
+  assert.deepEqual(first.citations, ['/docs/lines.txt:5-9']);
+  for (const query of [`Explain \`${first.citations[0]}\``, 'Explain /docs/lines.txt:7']) {
+    const selected = await buildAgentWorkspaceContext(workspace, scope, query, { namedFilesOnly: true });
+    assert.equal(selected.text, first.text);
+    assert.equal((await buildAgentWorkspaceContext(workspace, ['lines.txt'], query, { namedFilesOnly: true })).text, '');
+  }
+});
+
+test('explicit file context survives unrelated high-scoring hits even without lexical overlap', async () => {
+  const workspace = await fixture();
+  await writeFile(path.join(workspace, 'docs/selected.js'), 'const answer = 42;');
+  await writeFile(path.join(workspace, 'other.js'), 'Explain selected\n'.repeat(250));
+  const context = await buildAgentWorkspaceContext(workspace, ['other.js','docs/selected.js'], 'Explain selected.js', { maxBytes: 130 });
+  assert.equal(context.citations[0], '/docs/selected.js:1-1');
+  assert.match(context.text, /answer = 42/);
+  assert.equal(context.truncated, true);
 });
 
 test('an approved chat read expands a cited line range without sending the rest of the file', async () => {

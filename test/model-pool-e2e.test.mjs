@@ -55,7 +55,8 @@ test('owner and signed owner-agent pool controls enforce policy, session, versio
   assert.equal((await signed('/routing', 'POST', input)).status, 200); assert.equal(writes, 1);
   assert.equal((await signed('/routing', 'POST', input)).status, 409); assert.equal(writes, 1);
   await call('/api/settings', 'PATCH', { workMode: 'plan' });
-  assert.equal((await signed('/routing', 'POST', { ...input, expectedVersion: 2 })).status, 403); assert.equal(writes, 1);
+  // Signed control outside a chat reaches version validation even with a legacy work mode.
+  assert.equal((await signed('/routing', 'POST', input)).status, 409); assert.equal(writes, 1);
   await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'ask' });
   assert.equal((await signed('/routing', 'POST', { ...input, expectedVersion: 2, approved: true })).status, 409); assert.equal(writes, 1);
   await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });

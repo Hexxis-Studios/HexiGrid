@@ -4,13 +4,14 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { assertUsageBudgetAvailable, usageBudgetFeedback } from '../lib/budget-feedback.mjs';
 import { createTokenBudgetReservations, estimateTaskInputTokens } from '../lib/task-token-budget.mjs';
+import { directModelQuota, dispatchQuota, isModelQuotaError, modelAttemptLimit, withQuotaFallback } from '../lib/model-quota.mjs';
 
 const source = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
 const start = source.indexOf('async function askModel(');
 const end = source.indexOf('\nfunction bridgeStatus()', start);
 assert.ok(start >= 0 && end > start);
 const reservationStart = source.indexOf('function reserveProviderTokenBudget(');
-const reservationEnd = source.indexOf('\nasync function recordUnconfirmedProviderUsage', reservationStart);
+const reservationEnd = source.indexOf('\nasync function recordProviderFailure', reservationStart);
 assert.ok(reservationStart >= 0 && reservationEnd > reservationStart);
 const routeGuardStart = source.indexOf('function assertUsageBudgetRouteSupported(');
 const routeGuardEnd = source.indexOf('\nfunction reserveProviderTokenBudget(', routeGuardStart);
@@ -40,22 +41,19 @@ function fixture(route, { used = 100, limit = 100, fail = false, holdProvider = 
     taskTokenReservations: createTokenBudgetReservations(), globalTokenReservations: createTokenBudgetReservations()
   });
   const routeGuard = vm.runInNewContext(`${source.slice(routeGuardStart, routeGuardEnd)}; assertUsageBudgetRouteSupported`, { state });
-  const ask = vm.runInNewContext(`${source.slice(start, end)}; askModel`, {
+  const context = {
     state, MODEL: 'model', allowedModel: () => route, modelCatalog: [],
+    directModelQuota, isModelQuotaError, modelAttemptLimit,
     modelProviderSecret: async () => 'unused', assertUsageBudgetAvailable, assertUsageBudgetRouteSupported: routeGuard,
     reserveProviderTokenBudget: reserve,
-    recordUnconfirmedProviderUsage: async ({ reservation, model, source }) => {
-      if (!reservation) return;
-      receipts.push({ model, source, unconfirmed: true });
-      state.usage.push({ ...record(reservation.inputTokens, reservation.outputTokenLimit), estimated: true, unconfirmed: true });
-      reservation.release();
-    },
-    completeWithProvider: execute, executeOpenCode: execute, executeTextHarness: execute,
+    completeWithProvider: execute, executeOpenCode: execute, executeTextHarness: execute, openCodeCatalogRuntimes: new WeakMap(),
     harnessCommand: () => ({ command: 'synthetic', prefixArgs: [] }), WORKSPACE_DIR: 'synthetic',
     recordUsage(data) { receipts.push(data); state.usage.push(record(data.inputTokens, data.outputTokens)); },
     saveState: async () => {}
-  });
-  return { state, ask, receipts, dispatches: () => dispatches, outputCaps, providerEntered, unblock: () => unblock() };
+  };
+  const ask = vm.runInNewContext(`${source.slice(start, end)}; askModel`, context);
+  return { state, ask, receipts, dispatches: () => dispatches, outputCaps, providerEntered, unblock: () => unblock(),
+    replaceWorkspace: next => { context.state = next; } };
 }
 
 for (const [name, route] of [
@@ -66,6 +64,46 @@ for (const [name, route] of [
   const f = fixture(route);
   await assert.rejects(() => f.ask('harmless'), { code: 'LOCAL_TOKEN_BUDGET_EXHAUSTED', status: 429 });
   assert.equal(f.dispatches(), 0);
+  assert.equal(f.receipts.length, 0);
+});
+
+test('assistant and preview stop at a profile cooldown, including checks started before the refusal', async () => {
+  const primary = 'provider:p:limited';
+  const f = fixture({ providerId: 'p', remoteModel: 'limited' }, { limit: null });
+  const provider = f.state.providers[0];
+  const wait = directModelQuota(f.state, primary, provider);
+  const failure = Object.assign(new Error('Rate limit reached'), { status: 429 });
+  await assert.rejects(withQuotaFallback({
+    workspace: f.state, agent: {}, primary, scopeFor: () => provider,
+    attempt(id, reject, bindCooldown) {
+      reject(failure);
+      bindCooldown({}, modelAttemptLimit(failure));
+      assert.throws(wait.check, { code: 'PROVIDER_RATE_LIMITED' });
+      throw failure;
+    }
+  }), error => error === failure);
+  for (const source of ['assistant', 'communication-preview']) {
+    await assert.rejects(f.ask('blocked', primary, source), { status: 429, quota: dispatchQuota({}, { providerId: 'p' }) });
+  }
+  assert.equal(f.dispatches(), 0);
+  assert.equal(f.receipts.length, 0);
+});
+
+test('assistant stops when the key revision changes during credential lookup', async () => {
+  const f = fixture({ providerId: 'p', remoteModel: 'main' }, { limit: null });
+  const pending = f.ask('blocked', 'provider:p:main');
+  f.state.providers[0].quotaRevision = 1;
+  await assert.rejects(pending, /provider connection changed/);
+  assert.equal(f.dispatches(), 0);
+});
+
+test('a pending assistant turn cannot deliver its result or usage to a new workspace', async () => {
+  const f = fixture({ providerId: 'p', remoteModel: 'main' }, { limit: null, holdProvider: true });
+  const pending = f.ask('pending', 'provider:p:main');
+  await f.providerEntered;
+  f.replaceWorkspace(structuredClone(f.state));
+  f.unblock();
+  await assert.rejects(pending, /workspace changed/);
   assert.equal(f.receipts.length, 0);
 });
 

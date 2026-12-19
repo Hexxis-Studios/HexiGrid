@@ -12,7 +12,8 @@ import { EventEmitter } from 'node:events';
 import { decryptBackup } from '../lib/backup.mjs';
 import { verifyWholeAppManifest } from '../lib/whole-app-backup.mjs';
 const require = createRequire(import.meta.url);
-const { isAppUrl, externalUrl, mediaKeys, validIdentity } = require('../desktop/policy.cjs');
+const { isAppUrl, externalUrl, gmailAuthorizationUrl, mediaKeys, validIdentity } = require('../desktop/policy.cjs');
+const { createGoogleChatMail } = await import('../lib/google-agent-drive.mjs');
 const { startEngine, identity, stopOwnedChild } = require('../desktop/engine.cjs');
 
 test('engine shutdown reports an owned child that does not exit and removes its listener', async () => {
@@ -26,6 +27,19 @@ test('engine shutdown reports an owned child that does not exit and removes its 
 const { resolveUserDataPath, resolveEngineReuse, applyLoginItemSetting, buildTrayMenu, chooseBackupDirectory, windowsStartupEnabled, updateWindowsStartup } = require('../desktop/main.cjs');
 const { linuxAutostartEnabled, setLinuxAutostart } = require('../desktop/autostart.cjs');
 const root = fileURLToPath(new URL('..', import.meta.url));
+
+test('desktop Gmail launch accepts the provider URL from the real grant builder only for this workspace callback', () => {
+  const origin = 'http://127.0.0.1:4318';
+  const mail = createGoogleChatMail({ clientId: 'fixture.apps.googleusercontent.com',
+    redirectUri: origin + '/oauth/google/agent-sync', vault: { isAvailable: () => true } });
+  const { authorizationUrl } = mail.begin({ subject: 'owner', googleId: 'chat-mail', email: 'different@example.test', authorize() {} });
+  assert.equal(gmailAuthorizationUrl(authorizationUrl, origin), authorizationUrl);
+  assert.equal(gmailAuthorizationUrl(authorizationUrl, 'http://127.0.0.1:4319'), null);
+  assert.equal(gmailAuthorizationUrl(authorizationUrl.replace('accounts.google.com', 'accounts.google.com.example.test'), origin), null);
+  assert.equal(gmailAuthorizationUrl(authorizationUrl.replace('/o/oauth2/v2/auth', '/signin'), origin), null);
+  assert.equal(gmailAuthorizationUrl(authorizationUrl + '&redirect_uri=https://example.test', origin), null);
+  assert.equal(gmailAuthorizationUrl(authorizationUrl.replace('state=mail-', 'state='), origin), null);
+});
 
 test('desktop native boundary rejects other origins, credentials and executable URLs', () => {
   const origin = 'http://127.0.0.1:4318';
@@ -175,7 +189,7 @@ test('desktop preload exposes reviewed channels and enables updates only in the 
   } };
   vm.runInNewContext(preload, context);
   assert.equal(update, undefined);
-  assert.deepEqual(Object.keys(exposed).sort(), ['browserAction', 'browserBounds', 'chooseBackupDirectory', 'chooseProjectDirectory', 'chooseVmImage', 'games', 'openGuestWorkspace']);
+  assert.deepEqual(Object.keys(exposed).sort(), ['browserAction', 'browserBounds', 'chooseBackupDirectory', 'chooseProjectDirectory', 'chooseVmImage', 'games', 'openGmailAuthorization', 'openGuestWorkspace']);
   assert.deepEqual(await exposed.chooseBackupDirectory(), { canceled: true });
   assert.deepEqual(await exposed.chooseProjectDirectory(), { canceled: true });
   assert.deepEqual(await exposed.chooseVmImage(), { canceled: true });
@@ -184,8 +198,10 @@ test('desktop preload exposes reviewed channels and enables updates only in the 
   await exposed.browserBounds(null);
   await exposed.browserAction('browser.tabs', {});
   await exposed.openGuestWorkspace();
+  await exposed.openGmailAuthorization('https://accounts.google.com/o/oauth2/v2/auth');
   assert.deepEqual(invoked, [['hexigrid:choose-backup-directory'], ['hexigrid:choose-project-directory'], ['hexigrid:choose-vm-image'],
-    ['hexigrid:games', 'play', options], ['hexigrid:browser-bounds', null], ['hexigrid:browser-action', 'browser.tabs', {}], ['hexigrid:open-guest-workspace']]);
+    ['hexigrid:games', 'play', options], ['hexigrid:browser-bounds', null], ['hexigrid:browser-action', 'browser.tabs', {}], ['hexigrid:open-guest-workspace'],
+    ['hexigrid:open-gmail-authorization', 'https://accounts.google.com/o/oauth2/v2/auth']]);
   vm.runInNewContext(preload, { ...context, process: { argv: ['--hexigrid-app-update'] } });
   await update('check');
   assert.deepEqual(invoked.at(-1), ['hexigrid:app-update', 'check']);
@@ -219,7 +235,10 @@ test('Windows installer registers the toast activator on its packaged Start Menu
   assert.ok(desktopMain.indexOf("app.setToastActivatorCLSID('eb1fdd5b-8f70-4b5a-b230-998a2dc19303')") < desktopMain.indexOf('await app.whenReady()'));
   assert.match(installer, /Set-HexiGridToastShortcut\.ps1/);
   assert.match(installer, /DetailPrint "Windows call alerts could not be registered; calls remain available in HexiGrid\."/);
-  const toastSetup = installer.slice(installer.indexOf('${if} ${FileExists} "$newStartMenuLink"'));
+  const toastStart = installer.indexOf('${if} ${FileExists} "$newStartMenuLink"');
+  const updateStart = installer.indexOf('${if} ${isUpdated}', toastStart);
+  assert.ok(toastStart >= 0 && updateStart > toastStart);
+  const toastSetup = installer.slice(toastStart, updateStart);
   assert.doesNotMatch(toastSetup, /\bAbort\b|\bQuit\b/);
   assert.match(helper, /\[switch\]\$VerifyOnly/);
   assert.match(helper, /\[HexiGridToastShortcut\]::VerifyOnly/);
@@ -240,10 +259,12 @@ test('Linux sign-in preference is a per-user removable autostart entry', async t
   assert.equal(await linuxAutostartEnabled(appData), false);
 });
 
-test('desktop engine starts with isolated user data and stops only its own child', { timeout: 35000 }, async t => {
+test('desktop engine keeps the same local port across restart and stops only its own child', { timeout: 35000 }, async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hexigrid-desktop-test-'));
-  const engine = await startEngine({ root, node: process.execPath, dataDir, port: 0, reuse: false });
-  t.after(async () => { await engine.stop(); await fs.rm(dataDir, { recursive: true, force: true }); });
+  const start = () => startEngine({ root, node: process.execPath, dataDir, port: 0, rememberPort: true, reuse: false });
+  let engine;
+  t.after(async () => { await engine?.stop(); await fs.rm(dataDir, { recursive: true, force: true }); });
+  engine = await start();
   const port = Number(new URL(engine.origin).port);
   assert.equal(engine.attached, false);
   const engineIdentity = await identity(port);
@@ -257,6 +278,31 @@ test('desktop engine starts with isolated user data and stops only its own child
   const started = Date.now();
   await engine.stop();
   assert.ok(Date.now() - started < 1000, 'stopping an already exited engine returns promptly');
+  engine = await start();
+  assert.equal(Number(new URL(engine.origin).port), port);
+  const restarted = await identity(port);
+  t.diagnostic(`restarted desktop engine port ${port}; PID ${restarted.pid}`);
+  assert.notEqual(restarted.instanceId, engineIdentity.instanceId);
+});
+
+test('desktop engine repairs an interrupted port write and reopens the same workspace', { timeout: 35000 }, async t => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hexigrid-port-test-'));
+  const file = path.join(dataDir, 'desktop-engine-port');
+  const start = () => startEngine({ root, node: process.execPath, dataDir, port: 0, rememberPort: true, reuse: false });
+  let engine;
+  t.after(async () => { await engine?.stop(); await fs.rm(dataDir, { recursive: true, force: true }); });
+  await fs.writeFile(file, '');
+  engine = await start();
+  const port = Number(new URL(engine.origin).port);
+  assert.equal(await fs.readFile(file, 'utf8'), String(port));
+  const first = await identity(port);
+  t.diagnostic(`isolated ${dataDir}, port ${port}, PID ${first.pid}`);
+  await engine.stop();
+  engine = await start();
+  assert.equal(Number(new URL(engine.origin).port), port);
+  const second = await identity(port);
+  t.diagnostic(`reopened PID ${second.pid}`);
+  assert.notEqual(second.instanceId, first.instanceId);
 });
 
 test('desktop engine chooses another local port when the requested port belongs to another app', { timeout: 35000 }, async t => {

@@ -36,6 +36,52 @@ test('explicit Google sign-in opens the account chooser and reports a rejected a
   assert.equal(element('#authGoogle').disabled, false);
 });
 
+test('first Google sign-in checks for an existing synced workspace after account selection', async () => {
+  const element = () => ({
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, setAttribute() {}, addEventListener() {}
+  });
+  const account = { uid: 'workspace-owner' };
+  const steps = [];
+  const context = vm.createContext({
+    document: { querySelector: element, body: element() },
+    isStandaloneBrowser: () => false,
+    api: async () => ({ configured: false, authenticated: false, canOpenGoogleWorkspace: false }),
+    refresh: async () => {
+      steps.push('reload signed-in state');
+      context.api = async () => ({ configured: true, authenticated: true, googleLinked: true });
+      return context.window.checkWorkspaceAuth();
+    },
+    applyWorkspaceTheme() {},
+    window: {
+      HexiGridGoogle: { current: () => account },
+      restoreHexiGridGoogle: () => assert.fail('First bootstrap must keep the verified sign-in session'),
+      connectHexiGridGoogle: async options => {
+        assert.equal(options.openWorkspace, true);
+        steps.push('sign in');
+        return account;
+      },
+      finishHexiGridGoogleSetup: async (actual, options) => {
+        assert.equal(actual, account);
+        assert.equal(options.workspaceSignIn, true);
+        steps.push('open encrypted workspace');
+        return true;
+      }
+    }
+  });
+  vm.runInContext(await readFile(new URL('../public/auth-ui.js', import.meta.url), 'utf8'), context);
+  await context.window.checkWorkspaceAuth();
+  await context.submitGoogleAuth(element());
+  assert.deepEqual(steps, ['sign in', 'reload signed-in state', 'open encrypted workspace']);
+  steps.length = 0;
+  context.refresh = async () => { steps.push('reload signed-in state'); return true; };
+  delete context.window.restoreHexiGridGoogle;
+  context.api = async () => ({ configured: true, authenticated: false, googleLinked: true, canOpenGoogleWorkspace: false });
+  context.window.connectHexiGridGoogle = async () => { steps.push('returning owner'); return account; };
+  await context.window.checkWorkspaceAuth();
+  await context.submitGoogleAuth(element());
+  assert.deepEqual(steps, ['returning owner', 'reload signed-in state', 'open encrypted workspace']);
+});
+
 test('the unlock screen offers recovery only when the hosting workspace supports it', async () => {
   const elements = new Map();
   const element = selector => {

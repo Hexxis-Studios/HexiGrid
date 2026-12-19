@@ -3,6 +3,7 @@ import { assertMemoryWriteRiskSafe, boundedString, isStale, normalizeChanges, no
   normalizeIdentityAnchor, normalizeImportance, validateMemoryProposal, withinKnownValidityBounds } from './dated-memory-schema.mjs';
 import { pageMemoryFacts } from './memory-fact-browser.mjs';
 import { chatWorkMode } from './chat-work-mode.mjs';
+import { excludeChatMemory, nextChatOnly, ownerMemoryQuote } from './chat-intent.mjs';
 import { WORK_MODES } from './policy.mjs';
 
 const factIdPattern = /^memory-[0-9a-f-]{36}$/i;
@@ -187,6 +188,21 @@ export async function localFactRequest({ url, method, options, state, writeMemor
     if (!fact) fail(404, 'Memory fact not found.');
     return { memory: project(fact, depth) };
   }
+  // A local map needs all active edges, without evidence or revision history.
+  // Build one snapshot instead of cloning the lineage again for every edge.
+  if (query.get('view') === 'map' && depth === 0 && query.get('standing') === 'all' && !query.has('after')) {
+    const nodes = facts.filter(fact => fact.metadata?.linkedProfile?.kind !== 'media').map(fact => {
+      const node = project(fact, 0);
+      if (Array.isArray(fact.conflicts)) {
+        node.conflicts = fact.conflicts.filter(link => link.active !== false)
+          .map(({id, relation, role, otherId, active}) => ({id, relation, role, otherId, active}));
+        delete node.conflictsTruncated;
+      }
+      return node;
+    });
+    nodes.sort((a,b) => a.id.localeCompare(b.id));
+    return {facts:nodes, ...(archiveWarning ? {archiveWarning} : {})};
+  }
   const filter = Object.fromEntries(['query', 'standing', 'category', 'mapType', 'scope', 'kind', 'recordedFrom', 'recordedTo', 'order', 'after']
     .filter(key => query.has(key)).map(key => [key, query.get(key)]));
   const typeLabels = new Map((state.settings.neuralMapTypes?.types || []).map(type => [type.id, type.label]));
@@ -199,23 +215,19 @@ export async function localFactRequest({ url, method, options, state, writeMemor
 function canPropose(room, agent) {
   const mode = chatWorkMode(room);
   return agent.useMemories !== false && !room.archived && room.agentIds.includes(agent.id) &&
-    mode !== 'setup' && WORK_MODES[mode].capabilities.some(capability => ['write_notes', 'write_workspace'].includes(capability));
-}
-
-function ownerMemoryQuote(content) {
-  const match = /^\s*(?:please\s+)?remember\s+this(?:\s+fact)?(?:\s+for\s+later)?\s*:\s*([^\r\n]+)\s*$/i.exec(String(content || ''));
-  const quote = match?.[1].trim();
-  return quote && quote.length <= 2000 ? quote : '';
+    WORK_MODES[mode].capabilities.includes('write_own_memory');
 }
 
 export function localProposalInstruction(room, agent) {
-  if (!canPropose(room, agent) || ownerMemoryQuote(room.messages.findLast(item => item.role === 'user')?.content)) return '';
-  return 'If the owner asks you to remember a fact from their latest message, answer normally, then add this line with the actual fact and exact evidence:\n' +
+  const text = room.messages.findLast(item => item.role === 'user')?.content;
+  if (!canPropose(room, agent) || nextChatOnly(text) || excludeChatMemory(text)) return '';
+  if (ownerMemoryQuote(text)) return 'HexiGrid handles this memory request automatically after your reply. The owner must review it. No workbench call or mode change is needed. Do not claim it is already saved.';
+  return 'You can propose private memories for review here without a workbench call or mode change. If the owner asks you to remember a fact from their latest message, answer normally, then add this line with the actual fact and exact evidence:\n' +
     `${proposalMarker} {"text":"the durable fact","evidence_excerpt":"exact words from the latest owner message"}\n` +
     'Put any other response control marker after it. The owner reviews the proposal before it is saved as a fact.';
 }
 
-export function captureLocalProposal(state, room, agent, reply, startedMode, createLineage) {
+export function captureLocalProposal(state, room, startedAgent, reply, startedMode, createLineage) {
   if (reply.role !== 'agent') return;
   const parent = room.messages.findLast(item => item.role === 'user');
   const quote = ownerMemoryQuote(parent?.content);
@@ -234,9 +246,21 @@ export function captureLocalProposal(state, room, agent, reply, startedMode, cre
     reply.content = [modeMarker ? visible.slice(0, modeMarker.index).trimEnd() : visible, message, modeMarker?.[0].trim()]
       .filter(Boolean).join('\n\n');
   };
-  if (!canPropose(room, agent) || startedMode !== chatWorkMode(room) || !parent || parent.id !== reply.parentMessageId ||
+  // Direct provider replies can finish after a profile change. Use the profile in the vault write.
+  if (nextChatOnly(parent?.content) || excludeChatMemory(parent?.content)) {
+    notice('No lasting memory was saved from this message.');
+    return;
+  }
+  const agent = state.agents.find(item => item.id === startedAgent.id);
+  if (quote && agent?.id === reply.agentId && parent?.id === reply.parentMessageId) {
+    if (agent.useMemories === false) return notice('Memory is off for this agent. No memory was saved.');
+    if (chatWorkMode(room) === 'plan') return notice('Plan is read-only. Ask again in Converse to submit this memory for review.');
+  }
+  if (!agent || agent.id !== reply.agentId || startedAgent.useMemories === false ||
+      startedAgent.continuityLineage?.id !== agent.continuityLineage?.id ||
+      !canPropose(room, agent) || startedMode !== chatWorkMode(room) || !parent || parent.id !== reply.parentMessageId ||
       (parent.memoryProjectId || null) !== (room.memoryProjectId || null)) {
-    if (matches.length) notice('The memory proposal was not queued because the chat or its work mode changed.');
+    notice('The memory proposal was not queued because the chat, work mode or profile changed.');
     return;
   }
   const proposals = state.memoryProposals ||= [];
@@ -300,6 +324,8 @@ async function decideProposal({ state, id, body, writeMemory }) {
     const parent = room?.messages.find(item => item.id === proposal.parentMessageId && item.role === 'user');
     const reply = room?.messages.find(item => item.id === proposal.replyId && item.role === 'agent' && item.agentId === proposal.agentId);
     if (!agent || activeLineage(current, agent)?.id !== proposal.lineageId || agent.useMemories === false ||
+        !room || room.archived || !room.agentIds.includes(agent.id) ||
+        (room.memoryProjectId || null) !== (payload.contextScope?.projectId || null) ||
         !reply || reply.localMemoryProposalId !== id || reply.parentMessageId !== parent?.id ||
         (parent?.memoryProjectId || null) !== (payload.contextScope?.projectId || null) ||
         !String(parent?.content || '').includes(payload.evidence_excerpt) ||

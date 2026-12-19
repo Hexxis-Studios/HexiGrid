@@ -10,7 +10,7 @@ That is the entire connection setup. Users do not create an OAuth client, paste 
 
 The app encrypts the workspace before upload. Google Drive holds the encrypted snapshot, and the signed-in Google account can recover its key through Firestore. Provider credentials, account sessions, and device grants stay on their respective devices.
 
-Saved images and 3D avatars follow the same workspace sync. HexiGrid encrypts new file contents before uploading them and reuses unchanged files when other records sync.
+Saved images, 3D avatars, and files attached to synced agent projects or media follow the same workspace sync. HexiGrid encrypts file contents before upload and reuses existing encrypted copies when other records change.
 
 If the workspace is still loading, keep the device online and give it time to finish. If it opens a different workspace, check which Google account you chose.
 
@@ -40,7 +40,7 @@ HexiGrid saves the sync password in each device's protected credential store whe
 
 ## Ongoing workspace sync
 
-HexiGrid checks for eligible workspace changes while the workspace is open and online. This includes agent profiles, chat details, saved messages, owner notes, appearance, and eligible cloud provider definitions. Google Drive holds the encrypted record revisions. Device-local credentials, local models, and tool permissions stay on their devices. If a synced connection needs attention, open its provider page in **Connections** and follow its sign-in or key prompt. If both devices edit the same record, HexiGrid keeps both copies for review.
+HexiGrid checks for workspace changes while the workspace is open and online. This includes agent profiles, chat history, owner notes, appearance, custom Neural Map types, and supported cloud provider definitions. An existing device merges its records with the saved workspace when you sign in. If both devices edit the same record, HexiGrid keeps both copies for review. Device-local credentials, local models, and tool permissions stay on their devices. If a synced connection needs attention, open its provider page in **Connections** and follow its sign-in prompt.
 
 Workspace text documents up to 1 MB also sync between Windows and Android. On Android, **Workspace** lists the account’s documents and **New workspace file** creates a document in that workspace. **Choose a file** opens a phone document through Android’s picker and edits that original file in place. Device files opened through the picker, credential paths, and working caches stay local. Workspace sync asks for review before restoring a document that is missing on a device that already synced it.
 

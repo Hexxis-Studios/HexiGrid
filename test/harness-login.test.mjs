@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { harnessLoginChallenge } from '../lib/harness-login.mjs';
+
+test('OpenCode login only publishes the native Console device authorization', () => {
+  const url = 'https://opencode.ai/console/device?user_code=ABCD-EFGH&client_id=opencode-cli';
+  assert.deepEqual(harnessLoginChallenge('opencode', `Visit ${url}\n`), { url, code: 'ABCD-EFGH' });
+  assert.equal(harnessLoginChallenge('opencode', `Visit ${url}&device_code=private-value\n`), null);
+  assert.equal(harnessLoginChallenge('opencode', `Visit ${url.replace('opencode.ai', 'opencode.ai.invalid')}\n`), null);
+});
 import { runHarnessProcess, parseClaudeOutput, selectCodexDefaultModel } from '../lib/harnesses.mjs';
 
 test('captured harness output remains bounded', async () => {
