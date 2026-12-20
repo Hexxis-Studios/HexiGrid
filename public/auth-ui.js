@@ -166,7 +166,16 @@ async function initAuth() {
   if (status.authenticated) {
     const account = window.HexiGridGoogle?.current?.();
     if (!pendingGoogleWorkspace && (status.googleLinked || (status.googleWorkspace && !status.temporary)) && account && !signedOutHere()) {
-      void window.finishHexiGridGoogleSetup?.(account, { interactive: false }).catch(() => {});
+      if (google.native && !state.data) {
+        // The local snapshot carries the owner's sync-off preference.
+        window.addEventListener('hexigrid:workspace-ready', () => {
+          if (google.current()?.uid === account.uid && !signedOutHere()) {
+            void window.finishHexiGridGoogleSetup?.(account, { interactive: false }).catch(() => {});
+          }
+        }, { once: true });
+      } else {
+        void window.finishHexiGridGoogleSetup?.(account, { interactive: false }).catch(() => {});
+      }
     }
     return true;
   }

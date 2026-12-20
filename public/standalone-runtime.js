@@ -1819,7 +1819,7 @@
       workspaceChanges = { ...JSON.parse(JSON.stringify(payload)), mediaData: files };
     }
 
-    if (pathname === '/api/system/identity') return { product: 'hexigrid', version: '0.0.1', instanceId: 'standalone-browser', scheme: location.protocol.replace(':', ''), developmentFreshStart: false, standaloneBrowser: true };
+    if (pathname === '/api/system/identity') return { product: 'hexigrid', version: window.HexiGridAppVersion || null, instanceId: 'standalone-browser', scheme: location.protocol.replace(':', ''), developmentFreshStart: false, standaloneBrowser: true };
     if (pathname === '/api/auth/status' && method === 'GET') return workspaceAuthStatus();
     if (pathname === '/api/auth/workspace' && method === 'POST') {
       const google = window.HexiGridGoogle;
@@ -1864,7 +1864,9 @@
         const current = () => generation === authGeneration && google.current()?.uid === uid && androidWorkspaceScope() === scope;
         pinOperation = true;
         try {
-          const saved = await workspaceAuthStatus();
+          // A personal resume has already checked this exact workspace. Switching
+          // accounts still needs a fresh read of the destination vault.
+          const saved = body.resume === true && status.googleWorkspace && !status.temporary ? status : await workspaceAuthStatus();
           if (!current()) failure(401, 'The Google account changed. Sign in again.');
           if (saved.lockPin) return saved;
           const key = await google.workspaceKey('', !saved.configured, true);

@@ -1332,7 +1332,10 @@ async function refreshWorkspace() {
     if (!activeRoom()) state.activeRoomId = state.data.rooms[0]?.id;
     renderAll();
     startIncomingVoiceCallMonitor();
-    if (firstSnapshot) showView(viewFromHash(window.location.hash), { updateHistory: false, refreshMapSnapshot: false });
+    if (firstSnapshot) {
+      showView(viewFromHash(window.location.hash), { updateHistory: false, refreshMapSnapshot: false });
+      window.dispatchEvent?.(new Event('hexigrid:workspace-ready'));
+    }
     window.hexigridBoot?.complete();
     await loadNetwork();
     startRoomEvents();

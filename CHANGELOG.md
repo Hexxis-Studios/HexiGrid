@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.2.5 Alpha — In development
+## 0.2.7 Alpha
+
+- Android can save a new ChatGPT authorization on a personal device and retain it across restarts. Shared sessions remain temporary.
+- Workspace startup reuses the selected account check and waits for saved settings before starting automatic sync.
+- Help and agent answers now point to browser permissions, memory and learning, pending records, attachments, media providers and reconnect steps.
+- The standalone app explains where scheduled tasks run. On-device chat sends shorter instructions for routine messages.
+
+## 0.2.6 Alpha
+
+- Improved cross-device sync, Google account changes, reconnecting an existing profile, attachments and media generation.
+
+## 0.2.5 Alpha
 
 - Keep the current model while reconnecting a profile for missing records. Chat can send original files and images from the + menu.
 - Signed Link reports the host version and when it checked the heartbeat. Agents can use the workspace example directly. Updated clients keep approved sync sources through temporary sign-in problems and discard them on revocation.
