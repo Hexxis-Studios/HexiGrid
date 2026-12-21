@@ -28,7 +28,8 @@ test('Codex default uses advertised Luna unless an explicit available override i
 
 test('Claude structured sign-in errors give actionable guidance without exposing provider output', () => {
   for (const result of ['Invalid OAuth token: private-fixture', 'Authentication failed: private-fixture', 'Credential expired: private-fixture']) {
-    assert.throws(() => parseClaudeOutput(JSON.stringify({ is_error: true, result })), error => /Sign in again/.test(error.message) && !error.message.includes('private-fixture'));
+    assert.throws(() => parseClaudeOutput(JSON.stringify({ is_error: true, result })), error =>
+      error.code === 'HARNESS_AUTH_REQUIRED' && /sign in again/i.test(error.message) && !error.message.includes('private-fixture'));
   }
   assert.throws(() => parseClaudeOutput(JSON.stringify({ is_error: true, result: 'other private-fixture' })), error => /reported an error/.test(error.message) && !error.message.includes('private-fixture'));
 });

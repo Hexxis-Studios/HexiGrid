@@ -209,11 +209,14 @@ test('roster supplies owner identity and workspace context only to an authentica
  const source=await readFile(new URL('../server.mjs',import.meta.url),'utf8');
  const block=source.slice(source.indexOf('  if (pathname === "/api/agents" && method === "GET")'),source.indexOf('  if (pathname === "/api/agents" && method === "POST")'));
  const helper=source.slice(source.indexOf('function workspaceContextSettings()'),source.indexOf('function saveState(options'));
- const state={agents:[],agentLinks:[],settings:{activeGoal:{title:'Owner goal'},owner:{displayName:'Owner',avatarImage:'image',privateField:'not exposed'}}};
+ const statuses=source.slice(source.indexOf('function publicHarnessStatuses()'),source.indexOf('async function runConnectedHarness('));
+ const state={agents:[],agentLinks:[],harnessConnections:[],settings:{activeGoal:{title:'Owner goal'},owner:{displayName:'Owner',avatarImage:'image',privateField:'not exposed'}}};
  for (const authorized of [true,false]) {
   const context=vm.createContext({pathname:'/api/agents',method:'GET',req:{},res:{},url:new URL('http://localhost/api/agents?includeLinks=1'),state,
    currentNeuralMapTypes,authenticatedMemoryOwner:()=>authorized,publicAgent:x=>x,publicAgentLink:x=>x,json:(_res,_status,body)=>body});
-  const result=vm.runInContext(`${helper}\n(()=>{${block}})()`,context);
+  context.detectedHarnesses=[];
+  const result=vm.runInContext(`${helper}\n${statuses}\n(()=>{${block}})()`,context);
+  assert.equal(Array.isArray(result.harnesses),authorized);
   assert.equal(Boolean(result.workspaceContext),authorized);
   assert.equal(Boolean(result.owner),authorized);
   if (authorized) { assert.equal(result.owner.displayName,'Owner'); assert.equal(result.owner.privateField,undefined); assert.equal(result.workspaceContext.activeGoal.title,'Owner goal'); }

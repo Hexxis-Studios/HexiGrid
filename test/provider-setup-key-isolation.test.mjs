@@ -205,7 +205,7 @@ test('standalone setup refuses a discovery redirect and saves one connection on 
     }
   });
   runtime.window = runtime;
-  for (const file of ['browser-providers.js', 'standalone-runtime.js']) {
+  for (const file of ['creation-routes.js', 'browser-providers.js', 'standalone-runtime.js']) {
     vm.runInContext(await readFile(new URL('../public/' + file, import.meta.url), 'utf8'), runtime);
   }
   const api = runtime.HexiGridStandalone.request;

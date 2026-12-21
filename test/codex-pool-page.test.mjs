@@ -205,7 +205,7 @@ test('removing a pooled profile releases its account for another profile and pre
   vm.runInContext(providerSource.slice(assignmentStart, signInStart) + '\n});', page);
   vm.runInContext(agentSource.slice(agentSource.indexOf('async function removeAgentById'), agentSource.indexOf('async function deleteAgent')), page);
   vm.runInContext(callSource.slice(callSource.indexOf('  function callLinks('), callSource.indexOf('  function nameForLink(')), page);
-  vm.runInContext(callSource.slice(callSource.indexOf('  function directCallReadiness('), callSource.indexOf('  async function startDirectCall(')), page);
+  vm.runInContext(callSource.slice(callSource.indexOf('  function usesDirectModel('), callSource.indexOf('  async function startDirectCall(')), page);
 
   assert.match(page.codexAssignment(account), /QA pooled profile by Codex/);
   page.renderCallDirectory();

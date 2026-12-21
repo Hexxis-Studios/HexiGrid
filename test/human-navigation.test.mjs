@@ -9,7 +9,7 @@ function refreshFixture(source, overrides) {
   assert.ok(start >= 0 && end > start);
   const context = vm.createContext({
     workspaceRefreshInFlight: null, state: { data: null }, memoryLearningResumePending: false, memoryLearningResumeMessage: '',
-    document: { body: { classList: { toggle() {} } } },
+    document: { body: { classList: { toggle() {} } }, querySelector: () => null },
     isStandaloneBrowser: () => false, activeRoom: () => true, renderAll() {}, loadNetwork: async () => {},
     googleSetupInProgress: false, applyWorkspaceTheme() {}, maybeShowOnboarding() {},
     startRoomEvents() {}, startIncomingVoiceCallMonitor() {}, connectDesktopWorkbench() {},

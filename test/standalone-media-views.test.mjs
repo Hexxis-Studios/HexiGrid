@@ -32,7 +32,7 @@ test('standalone Chat preserves originals, limits recipients and delivers each i
   const model = 'provider:local:vision';
   await vault.setup('public-disposable-QA-fixture-only', {
     rooms: [{ id: roomId, agentIds: [agentId, 'other'], messages: [] }], settings: {}, usage: [],
-    agents: [{ id: agentId, model }, { id: 'other', model }, { id: 'linked', transport: 'agent-link' }],
+    agents: [{ id: agentId, model }, { id: 'other', model }, { id: 'linked', name: 'Unpaired', transport: 'agent-link' }],
     providers: [{ id: 'local', kind: 'browser-cloud', baseUrl: 'https://localhost/v1', modelIds: ['vision'] }]
   });
   const send = (attachments, agentIds = [agentId]) => runtime.request(route + 'user', {
@@ -44,7 +44,7 @@ test('standalone Chat preserves originals, limits recipients and delivers each i
     data: (await readFile(new URL('../public/hexos-heartbeat.webp', import.meta.url))).toString('base64') };
   const text = { name: 'note.txt', mimeType: 'text/plain', data: Buffer.from('Owner note 🗒\r\n').toString('base64') };
   const attachments = [image, text, second];
-  await assert.rejects(send([text], [agentId, 'linked']), /Phone Link/);
+  await assert.rejects(send([text], [agentId, 'linked']), /Choose a connected model for Unpaired before attaching files/);
   await assert.rejects(send([{ ...text, data: 'AA==' }]), /UTF-8/);
   await assert.rejects(send([{ ...text, mimeType: 'application/octet-stream', name: 'archive.zip' }]), /UTF-8/);
   await assert.rejects(chat.checkLocalAttachments('text-only', [image]), /vision model/);

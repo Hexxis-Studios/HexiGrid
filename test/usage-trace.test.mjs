@@ -19,6 +19,7 @@ import { createTokenBudgetReservations } from '../lib/task-token-budget.mjs';
 import { localUsageReport } from '../lib/usage-report.mjs';
 
 const source = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
+const creationRoutes = await readFile(new URL('../public/creation-routes.js', import.meta.url), 'utf8');
 const traceStart = source.indexOf('function addActivity(');
 const receiptStart = source.indexOf('function addReceipt(');
 const receiptEnd = source.indexOf('\nfunction safeMcpRecord(', receiptStart);
@@ -41,6 +42,7 @@ function fixture(store) {
     saveState: store && createStateSaveQueue({ getState: () => state, store }),
     cleanString: value => String(value ?? '').trim()
   });
+  vm.runInContext(creationRoutes, context);
   vm.runInContext([source.slice(traceStart, receiptEnd), source.slice(usageStart, usageEnd),
     source.slice(failureStart, failureEnd)].join('\n'), context);
   return context;

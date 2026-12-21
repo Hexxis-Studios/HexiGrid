@@ -141,8 +141,8 @@ test('AI connection choices do not recommend one vendor over local routes', asyn
   assert.match(source, /<select id="providerPreset"><option value="" selected disabled>Choose an API provider<\/option>/);
   assert.match(source, /Choose a local model app/);
   assert.match(source, /Choose an API provider/);
-  assert.match(source, /OpenCode Zen is an optional cloud connection/);
-  assert.match(source, /For a local route, choose Local model app or This device/);
+  assert.match(source, /Zen API requests can cost money.*free OpenCode chat, choose OpenCode CLI/);
+  assert.match(source, /Connecting a key will not select a paid model/);
   assert.match(source, /<strong>Local model app<\/strong>/);
   assert.match(source, /<strong>This device<\/strong>/);
   const shell = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -180,7 +180,7 @@ test('Android offers Muse and iLands through Link without a model or app setup r
       vm.runInNewContext(section, { extra, item, window, isStandaloneBrowser: () => true });
       assert.ok(extra.innerHTML.includes(`data-provider-pair="${platform}">Pair Link`));
       assert.ok(extra.innerHTML.includes(`private ${chat} chat`));
-      assert.match(extra.innerHTML, /signed Link supports messages and status/);
+      assert.match(extra.innerHTML, /Allow profile sync to receive memories and files.*Source coverage/);
     }
     assert.ok(!views.some(item => item.kind === 'phone-app'));
   } finally {

@@ -47,6 +47,8 @@ test('standalone assistant and room reply check the local ledger before provider
     fetch: async () => { requests++; throw Error('fetch must not run'); } });
   context.window = context;
   context.HexiGridBrowserVault = vault;
+  vm.runInContext(await read('model-cost-policy.js'), context);
+  vm.runInContext(await read('creation-routes.js'), context);
   vm.runInContext(await read('browser-providers.js'), context);
   vm.runInContext(await read('standalone-runtime.js'), context);
   const api = (path, method = 'GET', body) => context.HexiGridStandalone.request(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -56,6 +58,7 @@ test('standalone assistant and room reply check the local ledger before provider
   const { room } = await api('/api/rooms', 'POST', { name: 'Synthetic' });
   await api(`/api/rooms/${room.id}`, 'PATCH', { agentIds: [agent.id] });
   saved.settings.tokenBudget7d = 100;
+  saved.settings.modelPolicy = 'all-models';
   saved.settings.model = agent.model;
   saved.usage = exhausted;
   assert.equal((await api('/api/usage/budget')).budget.flag, 'exhausted');

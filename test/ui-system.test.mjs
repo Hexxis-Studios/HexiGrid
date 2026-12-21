@@ -157,7 +157,7 @@ test('refresh keeps the model setup detour and closing the agent form resumes se
   const context = vm.createContext({
     state, window: { hexigridAuthInitialized: true, checkWorkspaceAuth: async () => true }, memoryLearningResumePending: true,
     googleSetupInProgress: false,
-    document: { body: { classList: { remove() {}, toggle() {} } } },
+    document: { body: { classList: { remove() {}, toggle() {} } }, querySelector: () => null },
     $: selector => draft[selector] || ({ classList: { add: () => hidden.add(selector), contains: () => hidden.has(selector) }, focus() {} }),
     api: async () => state.data, loadNetwork: async () => {},
     renderAll() {}, applyWorkspaceTheme() {}, activeRoom: () => true, isStandaloneBrowser: () => false,

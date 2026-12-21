@@ -8,6 +8,7 @@ import { evaluatePolicy } from '../lib/policy.mjs';
 import { chatApprovalPolicy } from '../public/chat-work-mode.mjs';
 
 const source = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
+const creationRoutes = await readFile(new URL('../public/creation-routes.js', import.meta.url), 'utf8');
 const begin = source.indexOf("  if (pathname === '/api/live/realtime/call' && method === 'POST') {");
 const end = source.indexOf("  if (pathname === '/api/live/custom-voice'", begin);
 assert.ok(begin >= 0 && end > begin);
@@ -23,7 +24,7 @@ function fixture({ key = async () => 'synthetic-key', handshake } = {}) {
   const receipts = [], responses = [], calls = [];
   const provider = { id: 'synthetic', enabled: true, hasKey: true, name: 'Synthetic', capabilities: ['realtime'], modelIds: ['model'] };
   const state = { providers: [provider], settings: { approvalPolicy: 'full', workMode: 'converse' }, receipts };
-  const run = vm.runInNewContext(`(async () => { ${policySource} ${route} })`, { pathname: '/api/live/realtime/call', method: 'POST', req: {}, res, state, AbortController,
+  const run = vm.runInNewContext(`${creationRoutes}\n(async () => { ${policySource} ${route} })`, { pathname: '/api/live/realtime/call', method: 'POST', req: {}, res, state, AbortController,
     activeChatPolicy: new AsyncLocalStorage(), chatApprovalPolicy, evaluatePolicy,
     authenticatedMemoryOwner: () => ({ sessionId: 'owner' }),
     assertUsageBudgetRouteSupported() {},

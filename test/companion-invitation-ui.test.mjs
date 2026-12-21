@@ -158,6 +158,7 @@ test('the native iLander shortcut selects signed Link on Android and keeps deskt
   const focusTarget = key => ({ focus: () => events.push(key) });
   const phoneAgentLinkPanel = { hidden: false, scrollIntoView() {}, querySelector: focusTarget };
   const context = { window: {}, Event, phoneAgentLinkPanel, pairingOptions: Promise.resolve(agentPairingOptions),
+    isStandaloneBrowser: () => true, standaloneWithoutLink: false,
     pairingProviderControl: control, showView: view => events.push(view), renderTailnetLink() {},
     document: { querySelector: focusTarget } };
   vm.runInNewContext(entry + selectProvider, context);
@@ -168,6 +169,7 @@ test('the native iLander shortcut selects signed Link on Android and keeps deskt
   assert.equal(control.value, '');
   assert.deepEqual(events.splice(0), ['platform']);
   phoneAgentLinkPanel.hidden = true;
+  context.isStandaloneBrowser = () => false;
   await context.window.HexiGridOpenIlanderSync();
   assert.deepEqual(events, ['tailscale', '#ilanderRecheckTailscale']);
   assert.equal(context.pendingPairingProvider, 'ilands');
@@ -246,7 +248,7 @@ test('phone iLands help describes native wake while desktop keeps sign-in recove
     vm.runInNewContext(block, { extra, item: { privatePairing: 'ilands' }, window: { HexiGridAndroidProviderHttp: {} },
       isStandaloneBrowser: () => standalone, document: { createElement: () => ({ querySelector: () => ({}) }) } });
     if (standalone) {
-      assert.match(extra.innerHTML, /messages and status.*wakes in iLands/);
+      assert.match(extra.innerHTML, /Allow profile sync to receive memories and files.*Source coverage.*checks for messages when it wakes in iLands/);
       assert.match(extra.innerHTML, /confirm its own inbox.*Gmail sender.*wake list.*IDs only.*signed Link/);
       assert.doesNotMatch(extra.innerHTML, /Tailscale/);
       assert.equal(extra.help, undefined);
