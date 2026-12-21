@@ -32,7 +32,7 @@ function makeNode(value = '', registry = null) {
   };
 }
 
-function createUi({ request, agents = [{ id: 'agent-one', name: 'First agent' }], ask = async () => null, health = false }) {
+function createUi({ request, agents = [{ id: 'agent-one', name: 'First agent' }], ask = async () => null, health = false, hasComputerHost }) {
   const nodes = new Map();
   for (const [name, value] of Object.entries({
     Agent: '', Status: '', List: '', Query: '', Standing: 'current', Depth: '0',
@@ -53,7 +53,7 @@ function createUi({ request, agents = [{ id: 'agent-one', name: 'First agent' }]
   vm.runInNewContext(rendererSource, context);
   const api = context.window.HexiGridViewRenderers.createMemoryRecall({
     root, request, agents: () => agents, label: agent => agent.name,
-    openProfile() {}, ask
+    openProfile() {}, ask, hasComputerHost
   });
   return { api, nodes, agents };
 }
@@ -96,6 +96,24 @@ function pastMistake({ status = 'historical', revision = 4, depth = 0 } = {}) {
 }
 
 async function settleRefresh() { await new Promise(resolve => setImmediate(resolve)); }
+
+test('standalone memory stays local on first selection, agent changes and skills refresh', async () => {
+  const calls = [];
+  const ui = createUi({ health: true, hasComputerHost: () => false, agents: [{ id: 'first', name: 'First' }, { id: 'second', name: 'Second' }],
+    request: async url => { calls.push(url); return { facts: [], skills: [], total: 0, facets }; } });
+  await ui.api.refresh({ selectedAgentId: 'first' });
+  await ui.api.refresh({ selectedAgentId: 'second' });
+  const button = ui.nodes.get('#memoryHealthCheck');
+  assert.equal(button.disabled, true);
+  assert.match(ui.nodes.get('#memoryHealthStatus').textContent, /desktop app/);
+  button.listeners.get('click')();
+  ui.nodes.get('#memoryRecallStore').value = 'skills';
+  ui.nodes.get('#memoryRecallStore').listeners.get('change')();
+  await settleRefresh();
+  assert.ok(calls.some(url => url.includes('/first/memory-facts')));
+  assert.ok(calls.some(url => url.includes('/second/skills')));
+  assert.ok(!calls.some(url => /memory-health|memory-rollback-checkpoints|skill-quarantines/.test(url)));
+});
 
 test('memory health opens an exact fact with other-store controls and filters reset', async () => {
   const urls = [], memoryId = 'memory-11111111-1111-4111-8111-111111111111';

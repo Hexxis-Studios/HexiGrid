@@ -1,6 +1,8 @@
 async function changeLocalPasscode() {
   const answer = await modalRequest({ title:'Change local passcode', accept:'Change passcode',
-    message:'Other sessions on this computer will sign out. Your recovery code, Google account and backup passwords stay the same.',
+    message: isStandaloneBrowser()
+      ? 'This changes the passcode for this workspace on this device. Reopen other tabs before saving. Your Google and backup passwords stay the same.'
+      : 'Other sessions on this computer will sign out. Your recovery code, Google account and backup passwords stay the same.',
     fields:['Current passcode','New passcode (10+ characters)','Confirm new passcode'].map((label,index) =>
       ({label,type:'password',required:true,minLength:index ? 10 : 1,maxLength:400})) });
   if (!answer) return;
@@ -8,7 +10,7 @@ async function changeLocalPasscode() {
   try {
     await api('/api/auth/passcode',{method:'PUT',body:JSON.stringify({current:answer[0], password:answer[1]})});
     notify('Local passcode changed.');
-    void loadSessions();
+    if (!isStandaloneBrowser()) void loadSessions();
   } catch (error) { notify(error.message,true); }
 }
 
@@ -24,7 +26,7 @@ function renderSecurity() {
   const credentialNotice = browser ? 'Provider keys are device-specific. Add them again after restoring a downloaded backup.' : 'Provider API keys stay in the operating system vault and must be entered again on another device.';
   const rollbackScope = browser ? 'the local workspace' : 'the current HexiGrid records and private app files';
   root.innerHTML = `<div class="eyebrow">SECURITY + RECOVERY</div><h3>Protect and move your local data</h3><p class="panel-copy">Encrypted backups include ${workspaceContents}. ${credentialNotice}${window.HexiGridAndroidWorkspace ? ' Files opened through the Android picker are stored separately by the selected storage provider.' : ''}</p>${browser ? '' : `<div class="security-status"><span class="status-badge ${schedule.enabled ? '' : 'warn'}">${schedule.enabled ? 'SNAPSHOTS ON' : 'SNAPSHOTS OFF'}</span><span>${schedule.enabled ? `Encrypted local snapshot every ${schedule.intervalHours} hours.${schedule.lastRunAt ? ` Last completed ${new Date(schedule.lastRunAt).toLocaleString()}.` : ''}` : 'Optional automatic snapshots stay on this computer and are off by default.'}</span></div>`}<div class="provider-actions"><button class="secondary-button" data-control-action="export-backup">Download encrypted backup</button><button class="secondary-button" data-control-action="import-backup">Restore encrypted backup</button>${browser ? '' : `<button class="secondary-button" data-control-action="backup-schedule">${schedule.enabled ? 'Turn off automatic snapshots' : 'Set up automatic snapshots'}</button>`}</div><input id="backupFile" type="file" accept="application/json,.json" hidden>`;
-  if (!browser && state.data.settings.auth?.localPasscode && isHostBrowser()) {
+  if (browser ? state.data.settings.auth?.canChangePasscode : state.data.settings.auth?.localPasscode && isHostBrowser()) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'secondary-button';

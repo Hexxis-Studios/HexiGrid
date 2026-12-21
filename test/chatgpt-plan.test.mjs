@@ -1,10 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
+import { request as httpsRequest } from 'node:https';
+import { authorizedChatGPTConnection, chatGPTRegistrationMatches, readChatGPTPlanModels, refreshChatGPTSession } from '../public/chatgpt-plan.mjs';
 import { beginChatGPTAuthorization, finishChatGPTAuthorization, chatGPTConnectionForAuthorization, chatGPTConnectionRecord, chatGPTModelMetadata, chatGPTRegistrationKey, createChatGPTSessions, completeWithChatGPTPlan, registeredChatGPTClientId, restoreSavedChatGPTProviderStatus } from '../public/chatgpt-plan.mjs';
 
 const callback = 'http://127.0.0.1:4318/auth/chatgpt/callback';
 const hostId = `urn:uuid:${crypto.randomUUID()}`;
+
+test('a reset retries the ChatGPT catalog once, never token exchange or inference', async () => {
+  const requests = [];
+  const disconnect = (url, options) => new Promise((resolve, reject) => {
+    requests.push([options.method || 'GET', new URL(url).pathname]);
+    // Close the real request before sending any data. Node reports ECONNRESET.
+    const request = httpsRequest(url, { method: options.method, agent: false });
+    request.once('error', reject);
+    request.destroy();
+  });
+  await assert.rejects(readChatGPTPlanModels('', disconnect), { code: 'PROVIDER_NETWORK_INTERRUPTED', message: /loading ChatGPT models/ });
+  await assert.rejects(refreshChatGPTSession({}, disconnect), { code: 'ECONNRESET' });
+  await assert.rejects(completeWithChatGPTPlan('', { input: [], fetcher: disconnect }), { code: 'ECONNRESET' });
+  assert.deepEqual(requests, [['GET', '/v1/models'], ['GET', '/v1/models'], ['POST', '/api/accounts/oauth/token'], ['POST', '/v1/responses']]);
+
+  requests.length = 0;
+  const connection = await authorizedChatGPTConnection('same-account', {}, new Date().toISOString(), disconnect);
+  assert.equal(connection.id, 'same-account');
+  assert.deepEqual(connection.modelIds, []);
+  assert.deepEqual(connection.modelMeta, []);
+  assert.match(connection.lastError, /sign-in succeeded.*Refresh account/);
+  assert.deepEqual(requests, [['GET', '/v1/models'], ['GET', '/v1/models']]);
+
+  const session = { workspaceRef: 'provider-chatgpt-' + 'b'.repeat(32), chatGPTWorkspaceKey: 'c'.repeat(32) };
+  const saved = chatGPTConnectionRecord('same-account', session, [{ id: 'existing-model', label: 'Selected model' }], new Date().toISOString());
+  const reconnect = previous => authorizedChatGPTConnection(saved.id, session, new Date().toISOString(), disconnect, previous);
+  const recovered = await reconnect(saved);
+  assert.deepEqual(recovered.modelIds, saved.modelIds);
+  assert.deepEqual(recovered.modelMeta, saved.modelMeta);
+  assert.match(recovered.lastError, /last saved model list/);
+  const other = await reconnect({ ...saved, chatGPTWorkspaceKey: 'd'.repeat(32) });
+  assert.deepEqual(other.modelIds, []);
+  assert.deepEqual(other.modelMeta, []);
+});
 
 test('an invalid first authorization code can be replaced under its issued client', async () => {
   const first = await beginChatGPTAuthorization({ callback, hostId });
@@ -39,7 +75,16 @@ test('workspace-less reconnect uses the exact dynamic registration, even when em
   assert.equal(first.hasKey, true);
   assert.equal(first.enabled, true);
   assert.equal(second.hasKey, undefined);
-  assert.equal(chatGPTConnectionForAuthorization([first, second], personal, undefined, new Set([first])), first);
+  const rows = [first, second];
+  const { registrationId, matches } = await chatGPTRegistrationMatches(rows, personal, async () => undefined);
+  assert.equal(registrationId, first.id);
+  assert.deepEqual([...matches], [first]);
+  assert.equal(chatGPTConnectionForAuthorization(rows, personal, undefined, matches), first);
+  const legacy = { ...first, id: 'provider-legacy', credentialRef: 'local-device' };
+  const existing = await chatGPTRegistrationMatches([legacy], personal, item => sessions.registration(item.credentialRef));
+  assert.equal(chatGPTConnectionForAuthorization([legacy], personal, undefined, existing.matches), legacy);
+  const other = await chatGPTRegistrationMatches([legacy], business, item => sessions.registration(item.credentialRef));
+  assert.equal(other.matches.size, 0);
 });
 
 test('restores assignable status only when this device vault has the matching ChatGPT workspace', async () => {
@@ -81,7 +126,7 @@ test('a workspace reauthorized under a new OAuth client keeps its saved assignme
 test('explicit reconnect can recover a legacy row after local credential loss without guessing a workspace', () => {
   const saved = { id: 'provider-legacy', apiStyle: 'chatgpt-plan', name: 'owner@example.com', hasKey: false };
   const session = { email: 'Owner@example.com', emailVerified: true };
-  assert.throws(() => chatGPTConnectionForAuthorization([saved], session), /choose Reconnect/);
+  assert.throws(() => chatGPTConnectionForAuthorization([saved], session), /choose Sign in again or Reconnect/);
   assert.equal(chatGPTConnectionForAuthorization([saved], session, saved.id), saved);
   assert.throws(() => chatGPTConnectionForAuthorization([saved], { ...session, emailVerified: false }, saved.id), /same ChatGPT account/);
   assert.throws(() => chatGPTConnectionForAuthorization([saved], { ...session, email: 'other@example.com' }, saved.id), /same ChatGPT account/);

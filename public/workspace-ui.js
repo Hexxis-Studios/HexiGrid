@@ -46,7 +46,36 @@ function refreshLinkedWorkspaceFiles(changed = false) {
 document.addEventListener?.('visibilitychange', () => refreshLinkedWorkspaceFiles());
 
 function workspaceSearchHelp() {
+  if (workspaceLayout?.dataset.standalone) return 'Search text saved in this workspace. Choose Use in chat to add an excerpt to a draft.';
   return 'Searches readable text, PDF, Word, PowerPoint, and Excel files locally. Results cite lines, PDF pages, document paragraphs, or spreadsheet rows.';
+}
+
+async function newWorkspaceDocument() {
+  if (workspacePendingSaves.size) return;
+  if (workspaceDraftChanged() && !await userConfirm('Discard unsaved edits?', 'Cancel to keep the current draft.', 'New file')) return;
+  displayWorkspaceFile({ path: '', content: '', sha256: '' });
+  $('#workspacePathInput').focus();
+}
+
+function prepareStandaloneWorkspace() {
+  if (!workspaceLayout || workspaceLayout.dataset.standalone || !globalThis.HexiGridStandalone?.isActive?.()) return;
+  workspaceLayout.dataset.standalone = 'true';
+  for (const selector of ['.terminal-panel', '#workspaceMobileTabs [data-workspace-pane="terminal"]']) {
+    document.querySelector(selector)?.classList.add('hidden');
+  }
+  if (workspaceLayout.dataset.activePane === 'terminal') setWorkspacePane('files');
+  if (globalThis.HexiGridAndroidWorkspace) return;
+  const create = document.createElement('button');
+  create.type = 'button';
+  create.className = 'secondary-button';
+  create.textContent = 'New workspace file';
+  create.addEventListener('click', newWorkspaceDocument);
+  workspaceLayout.querySelector('.editor-toolbar').append(create);
+  if (!workspaceFileOpened && !workspaceDraftChanged()) {
+    $('#workspacePathInput').value = workspaceSavedDraft.path = '';
+    $('#workspacePathInput').placeholder = 'Notes.md';
+    renderWorkspaceDraftStatus();
+  }
 }
 
 function workspaceDocumentPreviewNote(type, response) {
@@ -76,9 +105,13 @@ function renderWorkspaceDraftStatus() {
   const path = $('#workspacePathInput').value;
   const pending = workspacePendingSaves.has(path);
   const copying = canSaveWorkspaceConflictCopy(path);
+  if (workspaceLayout?.dataset.standalone) {
+    const reload = workspaceLayout.querySelector('[data-action="reload-workspace-file"]');
+    if (reload) reload.disabled = !path.trim() || pending;
+  }
   const saveButton = document.querySelector('[data-action="save-workspace-file"]');
   if (saveButton) {
-    saveButton.disabled = workspaceReadOnly || pending || !changed || Boolean(workspaceSaveConflict && !copying);
+    saveButton.disabled = workspaceReadOnly || pending || !path.trim() || !changed || Boolean(workspaceSaveConflict && !copying);
     saveButton.textContent = copying ? 'Save a copy' : 'Save';
   }
   const saveCopy = document.getElementById?.('androidWorkspaceSaveCopy');
@@ -106,7 +139,7 @@ function renderWorkspaceDraftStatus() {
   } else if (workspaceSaveConflict) {
     status.textContent = saveCopy ? 'The original file changed. Save a copy of your draft or reload the file.'
       : 'Your draft is kept. Enter a new file path to save a copy, or reload to review the file on disk.';
-  } else status.textContent = changed ? 'Unsaved changes' : workspaceFileOpened ? 'No unsaved changes' : saveCopy ? 'Choose a text file to start' : 'Open a file or enter a new path';
+  } else status.textContent = changed ? 'Unsaved changes' : workspaceFileOpened ? 'No unsaved changes' : workspaceLayout?.dataset.standalone ? 'Enter a file name such as Notes.md, then write your text.' : 'Open a file or enter a new path';
 }
 
 function syncWorkspaceOpenFile() {
@@ -147,6 +180,7 @@ function workspaceEntryButtons(entries) {
 }
 
 async function loadWorkspace(folder = state.workspaceFolder, openFirst = false, background = false) {
+  prepareStandaloneWorkspace();
   const generation = ++workspaceFolderGeneration;
   workspaceFolderLoading = true;
   linkedWorkspaceDirty = false;
@@ -198,7 +232,7 @@ async function loadWorkspace(folder = state.workspaceFolder, openFirst = false, 
       };
     }
     syncWorkspaceOpenFile();
-    if (openFirst) {
+    if (openFirst && !workspaceDraftChanged() && workspaceLayout?.dataset.activePane !== 'files') {
       const firstFile = response.entries.find((entry) => ['file','text-file','document-file'].includes(entry.type));
       if (firstFile) await openWorkspaceFile(firstFile.path);
     }
@@ -294,7 +328,11 @@ function displayWorkspaceFile(response) {
   $('#workspaceEditor').value = response.content;
   workspaceSavedDraft = { path: response.path, content: $('#workspaceEditor').value, sha256: response.sha256 };
   ++workspaceFileGeneration;
-  workspaceFileOpened = true;
+  workspaceFileOpened = Boolean(response.path);
+  if (workspaceLayout?.dataset.standalone) {
+    $('#workspacePathInput').readOnly = response.path.startsWith('/@phone/');
+    $('#workspacePathInput').placeholder = 'Notes.md';
+  }
   workspaceReadOnly = Boolean(response.readOnly || response.documentType);
   workspacePreviewNote = response.readOnlyNote || workspaceDocumentPreviewNote(response.documentType, response);
   workspaceSaveConflict = false;

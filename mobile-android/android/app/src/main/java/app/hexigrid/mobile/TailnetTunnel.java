@@ -21,9 +21,17 @@ final class TailnetTunnel {
 
     // Android extracts only the libraries for the selected ABI. Check before
     // touching Appctr, whose JNI initializer cannot run on other architectures.
+    static boolean nativeAbiMatches(String preferred, String installed) {
+        // Native Bridge may advertise ARM on x86. It cannot run the Go tunnel reliably.
+        return ("arm64-v8a".equals(preferred) && ("arm64".equals(installed) || "arm64-v8a".equals(installed)))
+            || ("x86_64".equals(preferred) && "x86_64".equals(installed));
+    }
+
     static boolean isAvailable(Context context) {
         String directory = context.getApplicationInfo().nativeLibraryDir;
-        return directory != null && new File(directory, "libgojni.so").isFile()
+        String[] abis = android.os.Build.SUPPORTED_64_BIT_ABIS;
+        return directory != null && abis.length > 0 && nativeAbiMatches(abis[0], new File(directory).getName())
+            && new File(directory, "libgojni.so").isFile()
             && new File(directory, "libtailscale.so").canExecute();
     }
 

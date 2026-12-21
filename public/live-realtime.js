@@ -21,7 +21,8 @@
     const select = document.querySelector('#realtimeModel');
     if (!select) return;
     const prior = select.value;
-    const models = selectedProvider()?.modelIds || [];
+    const provider = selectedProvider();
+    const models = window.HexiGridCreationRoutes?.mediaModels(provider, 'realtime') || provider?.modelIds || [];
     select.innerHTML = models.map((model) => `<option value="${escapeHtml(model)}">${escapeHtml(model)}</option>`).join('') || '<option value="">No realtime models reported</option>';
     if (models.includes(prior)) select.value = prior;
     else {
@@ -100,13 +101,14 @@
     window.HexiGridLiveCall?.setStatus(`Live visual context on at ${fps} frame${fps === 1 ? '' : 's'} per second.`);
   }
 
-  async function start() {
+  async function start({ fromChat = false } = {}) {
     if (activeCall) return;
     const provider = selectedProvider();
     const model = document.querySelector('#realtimeModel')?.value;
     const agent = window.HexiGridLiveCall?.selectedAgent?.();
     if (!provider || !model || !agent) return window.HexiGridLiveCall?.setStatus('Choose an agent and a realtime provider model first.', true);
     if (!window.RTCPeerConnection || !navigator.mediaDevices?.getUserMedia) return window.HexiGridLiveCall?.setStatus('Realtime audio calls are not supported in this browser. Text and device voice still work.', true);
+    if (!fromChat) window.HexiGridLiveCall?.startTranscript?.();
     const call = { agent: { id: agent.id, name: agent.name }, controller: new AbortController(), connected: false };
     activeCall = call; setConnected();
     const request = {
@@ -179,7 +181,7 @@
     }
     agentSelect.value = agentId;
     if (roomId && roomSelect && [...roomSelect.options].some(option => option.value === roomId)) roomSelect.value = roomId;
-    return start();
+    return start({ fromChat: true });
   }
 
   function mount() {
@@ -192,7 +194,7 @@
 
   document.addEventListener('click', (event) => { const button = event.target.closest('[data-realtime-action]'); if (!button) return; if (button.dataset.realtimeAction === 'start') start(); else stop(); });
   document.addEventListener('change', (event) => {
-    if (event.target.matches('#realtimeProvider, #realtimeModel, #liveAgentSelect') && activeCall) stop('Call ended because the selected agent or connection changed. Start a new call when ready.');
+    if (event.target.matches('#realtimeProvider, #realtimeModel, #liveAgentSelect, #liveRoomSelect') && activeCall) stop('Call ended because the selected agent, chat or connection changed. Start a new call when ready.');
     if (event.target.id === 'realtimeProvider') renderModels();
     if (event.target.id === 'realtimeTurnDetection') syncTurnControls();
     if (event.target.matches('#realtimeVision, #realtimeVisionRate')) syncVision();

@@ -72,7 +72,7 @@ async function prepareDevelopmentSession() {
   }
 }
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]);
-const isHostBrowser = () => ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname.toLowerCase());
+const isHostBrowser = () => !isStandaloneBrowser() && ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname.toLowerCase());
 const isStandaloneBrowser = () => Boolean(window.HexiGridStandalone?.isActive());
 function protectHostOnlyControls(root, message = 'Open HexiGrid on the computer that runs it to configure credentials or install local code.') {
   if (isHostBrowser() || !root) return true;
@@ -447,7 +447,9 @@ function renderModels() {
   }
 
   $("#assistantModelBadge").textContent = !selected ? "Choose a model" : selected.browser ? "On this device" : selected.cloud ? "Cloud model" : "Default model";
-  $("#assistantModelDetail").textContent = !selected ? "Choose a default model to ask HexiGrid a question."
+  $("#assistantModelDetail").textContent = !selected ? availableModels().some(item => !item.androidApp && modelAllowedByPreference(item))
+    ? "Choose a model below to ask HexiGrid a question."
+    : "Open Connections → Add connection, then come back here and choose a model."
     : selected.browser ? `${selected.label} answers on this device.`
         : `${selected.label} receives your question and workspace setup context.`;
 }
@@ -850,7 +852,7 @@ function viewFromHash(hash) {
     ? candidate : 'room';
 }
 
-function showView(view, { updateHistory = true, refreshMapSnapshot = true } = {}) {
+function showView(view, { updateHistory = true, refreshMapSnapshot = true, connectionKind } = {}) {
   const openCodexPool = view === 'codex-cli' || (!updateHistory && window.location.hash === '#codex-cli');
   const previousView = state.activeView;
   if (['memory', 'skills'].includes(previousView) && $('#memoryRecallAgent')?.value) {
@@ -880,7 +882,7 @@ function showView(view, { updateHistory = true, refreshMapSnapshot = true } = {}
     neuralMapSyncGeneration++;
     neuralMapSyncController?.abort();
   }
-  window.dispatchEvent(new CustomEvent('hexigrid:view-change', { detail: { view, previousView, openCodexPool } }));
+  window.dispatchEvent(new CustomEvent('hexigrid:view-change', { detail: { view, previousView, openCodexPool, connectionKind } }));
   if (!phone || document.body.classList.contains('nav-open')) setMobileNavigation(false, { restoreFocus: false });
   const destination = document.getElementById(`view-${view}`);
   for (const section of document.querySelectorAll('.view.active-view')) {
@@ -974,6 +976,7 @@ function showView(view, { updateHistory = true, refreshMapSnapshot = true } = {}
     if (skills) $('#view-skills').append(recall);
     else $('#humanMemoryReview').before(recall);
     if (!state.memoryRecall) state.memoryRecall = window.HexiGridViewRenderers.createMemoryRecall({
+      hasComputerHost: () => !isStandaloneBrowser(),
       contextPreviewAvailable: !isStandaloneBrowser(),
       typeLabel: id => state.data?.settings?.neuralMapTypes?.types?.find(type => type.id === id)?.label || '',
       mapTypes: () => state.data?.settings?.neuralMapTypes?.types || [],
@@ -991,14 +994,19 @@ function showView(view, { updateHistory = true, refreshMapSnapshot = true } = {}
   }
   if (view === 'memory') {
     $('#humanMemoryReview').hidden = Boolean(selectedMapType);
-    $('#humanMemorySharing').hidden = Boolean(selectedMapType);
+    const sharing = $('#humanMemorySharing');
+    sharing.hidden = Boolean(selectedMapType);
     if (!selectedMapType && !state.memoryReview) state.memoryReview = window.HexiGridViewRenderers.createMemoryReview({
       root: $("#humanMemoryReview"), request: api, agents: () => state.data?.agents || []
     });
     if (!selectedMapType) {
       void state.memoryReview.refresh();
-      if (!state.memorySharing) state.memorySharing = window.HexiGridMemorySharing.create({ root: $('#humanMemorySharing'), request: api, agents: () => state.data?.agents || [], links: () => state.data?.agentLinks || [] });
-      void state.memorySharing.refresh();
+      if (phone) {
+        sharing.textContent = 'To share selected memories with another agent, open Neural Map → Memory → Shared memory in the desktop app. You can save and edit your own records here.';
+      } else {
+        if (!state.memorySharing) state.memorySharing = window.HexiGridMemorySharing.create({ root: sharing, request: api, agents: () => state.data?.agents || [], links: () => state.data?.agentLinks || [] });
+        void state.memorySharing.refresh();
+      }
     }
   }
 }
@@ -1100,13 +1108,13 @@ async function askAssistant(event) {
   try {
     const modelId = state.data.settings.assistantModel ?? state.data.settings.model;
     const selected = modelInfo(modelId);
-    if (!selected) throw new Error("Choose an available default model first.");
+    if (!selected) throw new Error($("#assistantModelDetail").textContent);
     if (selected.androidApp || !modelAllowedByPreference(selected)) throw new Error("Choose an available assistant model first.");
     let response;
-    if (selected.browser) {
+    if (selected.browser && !state.data.bridge?.standaloneBrowser) {
       if (!window.HexiGridOnDevice?.complete) throw new Error("The browser model engine is unavailable. Refresh the page or choose another model.");
       await window.hexigridCheckUsageBudget();
-      const generated = await window.HexiGridOnDevice.complete({ modelId: selected.remoteModel, model: selected.id, messages: [{ role: "system", content: "You are the local HexiGrid control assistant. Explain setup and agent workflows in plain language. Never claim to have changed anything or used a tool unless the dashboard confirms it." }, { role: "user", content } ] });
+      const generated = await window.HexiGridOnDevice.complete({ modelId: selected.remoteModel, model: selected.id, messages: [{ role: "system", content: window.HexiGridBrowserChat.assistantPrompt(state.data.settings) }, { role: "user", content } ] });
       await api("/api/usage/browser", { method: "POST", body: JSON.stringify({ model: modelId, inputTokens: generated.inputTokens, outputTokens: generated.outputTokens, inputText: content, outputText: generated.content, reservationId: generated.usageReservationId }) });
       response = { content: generated.content, model: modelId };
     } else response = await api("/api/assistant", { method: "POST", body: JSON.stringify({ content, model: modelId }) });
@@ -1115,7 +1123,7 @@ async function askAssistant(event) {
     input.value = content;
     const retryAdvice = /7-day token budget is exhausted/i.test(error.message || '')
       ? 'Open AI usage to adjust the workspace budget, or wait for older usage to expire. Switching models does not reset this budget.'
-      : 'Check AI connections or choose another default model above, then retry.';
+      : 'Check the connection or choose another available model below, then retry.';
     messages.insertAdjacentHTML("beforeend", `<div class="assistant-message error-message"><strong>Unavailable</strong><br>${escapeHtml(error.message)}<br>${retryAdvice} Your request is kept in the input.</div>`);
   }
   finally { input.disabled = false; messages.scrollTop = messages.scrollHeight; }
@@ -1329,6 +1337,8 @@ async function refreshWorkspace() {
     if (!memoryLearningResumePending) memoryLearningResumeMessage = '';
     window.HexiGridConnectivity?.markOnline();
     document.body.classList.toggle('standalone-browser', isStandaloneBrowser());
+    const taskDraft = document.querySelector('#chatActions [data-task-from-chat]');
+    if (taskDraft) taskDraft.hidden = isStandaloneBrowser();
     if (!activeRoom()) state.activeRoomId = state.data.rooms[0]?.id;
     renderAll();
     startIncomingVoiceCallMonitor();
@@ -1355,7 +1365,7 @@ function maybeShowOnboarding() {
     && $("#onboarding").classList.contains("hidden") && $("#authGate").classList.contains("hidden")) showOnboarding(0);
 }
 
-// A full-page navigation would discard the phone's in-memory Google workspace.
+// A full-page navigation would discard an unlocked standalone workspace.
 // Keep the bundled workbench in the same authenticated session until dismissed.
 function openPhoneWorkbench() {
   if ($('#phoneWorkbench') || !$('#authGate')?.classList.contains('hidden')) return;
@@ -1388,7 +1398,7 @@ function openPhoneWorkbench() {
 }
 
 document.addEventListener("click", async (event) => {
-  if (event.target.closest('a[href="/agent-interface.html"]') && window.HexiGridAndroidProviderHttp && isStandaloneBrowser()) {
+  if (event.target.closest('a[href="/agent-interface.html"]') && isStandaloneBrowser()) {
     event.preventDefault();
     openPhoneWorkbench();
     return;
@@ -1396,9 +1406,15 @@ document.addEventListener("click", async (event) => {
   const usageBar = event.target.closest("#usageChart [data-usage-detail]");
   if (usageBar) { $("#usageChartDetail").textContent = usageBar.dataset.usageDetail; return; }
   const nav = event.target.closest("[data-view]");
-  if (nav) return showView(nav.dataset.view);
+  if (nav) return showView(nav.dataset.view, { connectionKind: nav.dataset.setupKind });
   const target = event.target.closest("[data-action], [data-view-target], [data-usage-period]");
   if (!target) return;
+  if (target.dataset.viewTarget === 'workspace' && target.closest('#chatActions')) {
+    showView('workspace');
+    setWorkspacePane('files', { bringIntoView: true });
+    $('#workspaceSearchQuery').focus();
+    return;
+  }
   if (target.dataset.viewTarget) return showView(target.dataset.viewTarget);
   const action = target.dataset.action;
   if (action === 'toggle-chat-list') {
@@ -1558,7 +1574,15 @@ document.addEventListener("click", async (event) => {
     }
     return;
   }
-  if (action === "save-subagents") updateSettings({ subagents: { enabled: $("#subagentsEnabled").checked, maxConcurrent: Number($("#subagentLimit").value) } }, "Subagent limits saved.", true);
+  if (action === "save-subagents") {
+    const limit = $("#subagentLimit");
+    const maxConcurrent = Number(limit.value);
+    if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 16) {
+      limit.focus();
+      return notify("Choose a whole number from 1 to 16 for parallel work.", true);
+    }
+    await updateSettings({ subagents: { enabled: $("#subagentsEnabled").checked, maxConcurrent } }, "Subagent limits saved.", true);
+  }
   if (action === "clear-goal") updateSettings({ activeGoal: { title: "" } }, "Goal archived. Its task links and history are kept.", true);
   if (action === 'complete-goal') {
     const goal = state.data.settings.activeGoal;
@@ -1606,7 +1630,7 @@ document.addEventListener("click", async (event) => {
   if (action === "close-mobile-nav") setMobileNavigation(false);
   if (action === "toggle-sidebar-collapse") { setSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed')); return; }
   if (action === "dismiss-device-notice") { sessionStorage.setItem("hexigrid-device-notice", "hidden"); $("#deviceNotice").classList.add("hidden"); }
-  if (action === "open-guide-topic") openGuideTopic(target.dataset.guide);
+  if (action === "open-guide-topic") openGuideTopic(target.dataset.guide, target.closest('#guideGrid')?.dataset.guideQuery);
   if (action === "open-guide-from-onboarding") openOnboardingGuide(target.dataset.guide);
   if (action === "copy-integration-prompt") {
     const prompt = target.dataset.guide === 'selfIntegrate' ? window.HEXIGRID_SETUP_PROMPTS?.connectHexiGridFor(state.network) : guideTopics[target.dataset.guide]?.prompt;
@@ -2084,7 +2108,7 @@ async function initialize() {
   setSidebarCollapsed(window.HexiGridPreferences.getItem('hexigrid-sidebar-collapsed') === 'on', { persist: false });
   initializeChatControls();
   if ("serviceWorker" in navigator && !window.Capacitor?.isNativePlatform?.()) {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
   }
   await refresh();
 }

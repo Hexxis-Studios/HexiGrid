@@ -161,7 +161,7 @@
   }
   let vaultStatusPending = null;
   function checkVaultStatus() {
-    if (window.HexiGridAndroidProviderHttp && window.HexiGridStandalone?.isActive()) {
+    if (window.HexiGridStandalone?.isActive()) {
       root.innerHTML = `<div class="phone-host-note">
         <h3>Open HexiKeys on your PC</h3>
         <p>Your encrypted vault stays on your PC. Sign in there as the workspace owner and open Tools &amp; integrations → HexiKeys.</p>

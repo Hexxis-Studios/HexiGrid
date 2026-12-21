@@ -1,4 +1,4 @@
-import { createDriveAgentProfileStore } from '../lib/drive-agent-profiles.mjs';
+import { createDriveAgentProfileStore, driveResponseError } from '../lib/drive-agent-profiles.mjs';
 
 export function createAndroidGoogleAccount(bridge, fetchImpl = fetch, fetchDriveRange) {
   let account = null;
@@ -30,7 +30,7 @@ export function createAndroidGoogleAccount(bridge, fetchImpl = fetch, fetchDrive
 
   async function openDriveRequest({ uid, interactive = false } = {}) {
     const assertAccount = async () => {
-      if (!uid || (await prepare())?.uid !== uid) throw new Error('The Google account changed. Open agent sync again.');
+      if (!uid || (await prepare())?.uid !== uid) throw new Error('The Google account changed. Open Connections → Google Drive and check the account.');
     };
     await assertAccount();
     const grant = await bridge.authorizeDrive({ uid, interactive });
@@ -49,7 +49,9 @@ export function createAndroidGoogleAccount(bridge, fetchImpl = fetch, fetchDrive
         ? await fetchDriveRange(url, requestOptions)
         : await fetchImpl(url, requestOptions);
       await assertAccount();
-      if (!response.ok && !allowed.includes(response.status)) throw new Error('Google Drive could not sync agent profiles. Try again.');
+      if (!response.ok && !allowed.includes(response.status)) {
+        throw await driveResponseError(response) || new Error('Google Drive could not sync the workspace. Try again.');
+      }
       return response;
     };
   }

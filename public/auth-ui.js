@@ -34,21 +34,25 @@ function showAuthGate(setup) {
   const google = window.HexiGridGoogle;
   const androidGoogle = browser && google?.native && google.available();
   const googleSetup = settingUpGoogleOnAndroid();
+  const browserKey = Boolean(browser && !google?.native && pendingGoogleSetup);
+  const deviceChoice = !desktopGuest && !browserKey && google && (google.native ? androidGoogle : browser || window.hexigridDesktop?.openGuestWorkspace);
   const pinUnlock = pinUnlockAvailable();
   const pinForm = googleSetup || pinUnlock;
   const restoring = Boolean(pendingGoogleWorkspace);
-  const googleOnly = restoring || desktopGuest || !pinForm && Boolean(browser ? currentAuthStatus?.lockPin || currentAuthStatus?.googleWorkspace :
+  const googleOnly = restoring || desktopGuest || !browserKey && !pinForm && Boolean(browser ? currentAuthStatus?.lockPin || currentAuthStatus?.googleWorkspace :
     !authSetupMode && currentAuthStatus?.googleLinked && !currentAuthStatus?.localPasscode);
   if (typeof setOnboardingVisible === 'function') setOnboardingVisible(false);
   else document.querySelector('#onboarding')?.classList.add('hidden');
   gate.classList.remove('hidden');
   gate.setAttribute?.('aria-hidden', 'false');
   document.body.classList.add('overlay-open');
-  document.querySelector('#authTitle').textContent = restoring ? 'Open your Google workspace' : desktopGuest ? 'Open a guest workspace' : googleSetup ? 'Set your lock PIN' : pinUnlock ? 'Unlock HexiGrid' :
+  document.querySelector('#authTitle').textContent = restoring ? 'Open your Google workspace' : desktopGuest ? 'Shared device' : googleSetup ? 'Set your lock PIN' : pinUnlock ? 'Unlock HexiGrid' :
     googleOnly && browser ? 'Open your Google workspace' : authSetupMode ? 'Create your local passcode' : 'Unlock your workspace';
   document.querySelector('#authCopy').textContent = restoring
     ? 'HexiGrid will check for your saved workspace before opening this device.' : desktopGuest
-    ? 'Sign in with Google to open your workspace for this session.'
+    ? 'Continue with Google here. This window keeps your workspace only until you sign out or close it.'
+    : browserKey ? authSetupMode ? 'Create a local passcode to protect this Google workspace in this browser.'
+      : 'Enter the local passcode you created for this Google workspace in this browser.'
     : googleSetup
     ? 'Choose 4 to 12 digits. Your PIN unlocks HexiGrid on this phone, including offline.'
     : pinUnlock ? 'Enter your PIN to unlock this device.'
@@ -64,9 +68,9 @@ function showAuthGate(setup) {
   document.querySelector('#authConfirmWrap').classList.toggle('hidden', !authSetupMode);
   document.querySelector('#authForm').classList.toggle('hidden', googleOnly);
   document.querySelector('#authSubmit').textContent = googleSetup ? 'Set PIN and continue' : authSetupMode ? 'Protect this workspace' : 'Unlock';
-  const canUseLocal = !desktopGuest && browser && window.HexiGridGoogle?.native && currentAuthStatus?.googleWorkspace;
+  const canUseLocal = !desktopGuest && browser && currentAuthStatus?.googleWorkspace && !browserKey;
   const switchMode = document.querySelector('#authSwitch');
-  switchMode.classList.toggle('hidden', restoring || !canUseLocal && (googleOnly || Boolean(currentAuthStatus?.configured && !currentAuthStatus.authenticated)));
+  switchMode.classList.toggle('hidden', restoring || browserKey || !canUseLocal && (googleOnly || Boolean(currentAuthStatus?.configured && !currentAuthStatus.authenticated)));
   switchMode.textContent = canUseLocal ? (currentAuthStatus.localWorkspaceAvailable ? 'Open local workspace' : 'Create a local workspace')
     : authSetupMode ? 'I already have a passcode' : 'Create a local passcode instead';
   const passwordLabel = document.querySelector('#authPasswordLabel');
@@ -75,10 +79,12 @@ function showAuthGate(setup) {
   if (confirmLabel) confirmLabel.textContent = googleSetup ? 'Confirm PIN' : 'Confirm passcode';
   const googleButton = document.querySelector('#authGoogle');
   googleButton.textContent = restoring ? 'Retry opening workspace' : 'Continue with Google';
-  googleButton.classList.toggle('hidden', !restoring && (pinForm || !google || (google.native === true && !google.available())));
-  document.querySelector('#authKeepLocalChoice')?.classList.toggle('hidden', restoring || pinForm || !androidGoogle);
+  googleButton.classList.toggle('hidden', !restoring && (browserKey || pinForm || !google || (google.native === true && !google.available())));
+  document.querySelector('#authKeepLocalChoice')?.classList.toggle('hidden', restoring || pinForm || !deviceChoice);
+  const guestButton = gate.querySelector?.('[data-auth-action="open-guest"]');
+  if (guestButton) guestButton.hidden = !window.hexigridDesktop?.openGuestWorkspace || Boolean(deviceChoice && !pinForm) || restoring;
   document.querySelector('#authGoogleRestore')?.classList.toggle('hidden', restoring || pinUnlock || browser || !google || !(authSetupMode || currentAuthStatus?.canOpenGoogleWorkspace));
-  document.querySelector('#authLockedSignOut')?.classList.toggle('hidden', !restoring && !pinUnlock);
+  document.querySelector('#authLockedSignOut')?.classList.toggle('hidden', !restoring && !pinUnlock && !browserKey);
   const recoveryButton = document.querySelector('#authRecover');
   if (recoveryButton) recoveryButton.hidden = restoring || pinUnlock || browser || authSetupMode || !currentAuthStatus?.recoveryAvailable;
   const password = document.querySelector('#authPassword');
@@ -152,11 +158,15 @@ async function initAuth() {
         }
       } else if (status.lockPin) pendingGoogleSetup = account;
     }
+  } else if (isStandaloneBrowser() && !desktopGuest && status.googleWorkspace && status.configured &&
+      !status.authenticated && !status.temporary && !signedOutHere()) {
+    pendingGoogleSetup = await window.restoreHexiGridGoogle?.(status) || null;
   }
   // The active sign-in has just verified its owner. A second Firebase restore
   // during the first bootstrap can replace that session mid-transfer.
+  let restoration;
   if (!pendingGoogleWorkspace && status.googleLinked && !status.locked && !signedOutHere() && !isStandaloneBrowser() && window.restoreHexiGridGoogle) {
-    const restoration = window.restoreHexiGridGoogle(status);
+    restoration = window.restoreHexiGridGoogle(status);
     if (!status.authenticated && await restoration) status = await api('/api/auth/status');
   }
   currentAuthStatus = status;
@@ -164,18 +174,19 @@ async function initAuth() {
   document.querySelector('#authGoogle').classList.toggle('hidden', !google || (google.native === true && !google.available()));
   window.hexigridAuthInitialized = true;
   if (status.authenticated) {
-    const account = window.HexiGridGoogle?.current?.();
-    if (!pendingGoogleWorkspace && (status.googleLinked || (status.googleWorkspace && !status.temporary)) && account && !signedOutHere()) {
-      if (google.native && !state.data) {
-        // The local snapshot carries the owner's sync-off preference.
-        window.addEventListener('hexigrid:workspace-ready', () => {
-          if (google.current()?.uid === account.uid && !signedOutHere()) {
-            void window.finishHexiGridGoogleSetup?.(account, { interactive: false }).catch(() => {});
-          }
-        }, { once: true });
-      } else {
-        void window.finishHexiGridGoogleSetup?.(account, { interactive: false }).catch(() => {});
-      }
+    if (!pendingGoogleWorkspace && (status.googleLinked || (status.googleWorkspace && !status.temporary)) && !signedOutHere()) {
+      // Desktop identity recovery and local bootstrap can finish in either order.
+      const ready = restoration || google?.current?.();
+      const startSync = async () => {
+        const account = await ready;
+        if (account?.uid && google?.current?.()?.uid === account.uid && !signedOutHere() &&
+            currentAuthStatus === status && !pendingGoogleWorkspace && state.data?.settings) {
+          await window.finishHexiGridGoogleSetup?.(account, { interactive: false });
+        }
+      };
+      const resume = () => { void startSync().catch(() => {}); };
+      if (ready && !state.data) window.addEventListener?.('hexigrid:workspace-ready', resume, { once: true });
+      else if (ready) resume();
     }
     return true;
   }
@@ -244,9 +255,13 @@ async function submitAuth(event) {
     document.querySelector('#authPasswordConfirm').value = '';
     const account = pendingGoogleSetup;
     pendingGoogleSetup = null;
-    if (!account) hideAuthGate();
+    // Once unlocked, an existing Personal copy can open offline. First
+    // sign-in still waits for its initial restore before showing the app.
+    const localCopy = account && isStandaloneBrowser() && !window.HexiGridGoogle?.native &&
+      !authSetupMode && currentAuthStatus?.googleWorkspace && !currentAuthStatus.temporary;
+    if (!account || localCopy) hideAuthGate();
     if (result.recoveryCode && window.hexigridModal) await window.hexigridModal({ title: 'Save your recovery code', message: `Store this somewhere private. It is shown once and can reset the local passcode.\n\n${result.recoveryCode}`, accept: 'I saved it' });
-    if (account) await openGoogleWorkspaceAfterUnlock(account);
+    if (account && !localCopy) await openGoogleWorkspaceAfterUnlock(account);
     else await refresh();
   } catch (error) {
     if (document.querySelector('#authGate')?.classList.contains('hidden')) notify(error.message, true);
@@ -282,29 +297,40 @@ async function submitGoogleAuth(button, openWorkspace = false) {
   }
   const remember = document.getElementById?.('authKeepLocal');
   const shared = document.getElementById?.('authShared');
-  if (window.HexiGridGoogle?.native && shared && !shared.checked && !remember.checked) {
+  const chooseDevice = !desktopGuest && (isStandaloneBrowser() || window.hexigridDesktop?.openGuestWorkspace);
+  if (chooseDevice && !openWorkspace && shared && !shared.checked && !remember?.checked) {
     feedback.textContent = 'Choose Personal or Shared to continue.';
     remember.focus();
     return;
   }
   button.disabled = true;
-  const temporary = desktopGuest || window.HexiGridGoogle?.native && remember?.checked === false;
+  const temporary = desktopGuest || Boolean(chooseDevice && shared?.checked);
   if (remember) remember.disabled = true;
   if (shared) shared.disabled = true;
   feedback.textContent = 'Opening Google account chooser. Choose the owner account, then HexiGrid will finish sign-in automatically.';
   try {
+    if (temporary && openWorkspace) {
+      feedback.textContent = 'A full restore changes a saved workspace. Choose Personal to restore, or Continue with Google for a temporary session.';
+      return;
+    }
+    if (temporary && !desktopGuest && window.hexigridDesktop?.openGuestWorkspace) {
+      await window.hexigridDesktop.openGuestWorkspace();
+      feedback.textContent = 'Continue in the shared window. Your personal workspace stays locked here.';
+      return;
+    }
     const canResume = !isStandaloneBrowser() && Boolean(currentAuthStatus?.canOpenGoogleWorkspace);
     const force = !window.HexiGridGoogle?.native || signedOutHere();
     const firstDesktopSignIn = !isStandaloneBrowser() && authSetupMode;
-    const account = await window.connectHexiGridGoogle?.({ unlock: true, force, ...(desktopGuest || openWorkspace || canResume || firstDesktopSignIn ? { openWorkspace: true } : {}) });
+    const web = isStandaloneBrowser() && !window.HexiGridGoogle?.native;
+    const account = await window.connectHexiGridGoogle?.({ unlock: true, force, ...(web ? { temporary } : {}), ...(web || openWorkspace || canResume || firstDesktopSignIn ? { openWorkspace: true } : {}) });
     if (!account) {
       feedback.textContent = '';
       return;
     }
-    window.HexiGridPreferences?.setItem(signOutPreference, 'no');
+    if (!temporary || window.HexiGridGoogle?.native) window.HexiGridPreferences?.setItem(signOutPreference, 'no');
     if (isStandaloneBrowser()) {
       if (temporary) {
-        if (!desktopGuest) window.HexiGridPreferences?.setItem(temporaryGooglePreference, 'yes');
+        if (window.HexiGridGoogle?.native) window.HexiGridPreferences?.setItem(temporaryGooglePreference, 'yes');
         currentAuthStatus = await api('/api/auth/workspace', { method: 'POST', body: JSON.stringify({ temporary: true }) });
         await openGoogleWorkspaceAfterUnlock(account);
         return;
@@ -326,7 +352,10 @@ async function submitGoogleAuth(button, openWorkspace = false) {
         showAuthGate(!currentAuthStatus.configured);
         return;
       }
-      feedback.textContent = 'Google is connected. Create or enter your local encryption passcode to open this browser workspace.';
+      currentAuthStatus = await api('/api/auth/workspace', { method: 'POST', body: JSON.stringify({ personal: true }) });
+      pendingGoogleSetup = account;
+      feedback.textContent = '';
+      showAuthGate(!currentAuthStatus.configured);
       return;
     }
     if (!openWorkspace && (authSetupMode || canResume)) {
@@ -371,7 +400,7 @@ document.addEventListener?.('click', async event => {
       await api('/api/auth/logout', { method: 'POST' });
       pendingGoogleWorkspace = null;
       googleSetupInProgress = false;
-      window.HexiGridPreferences?.setItem(signOutPreference, 'yes');
+      if (!temporary || window.HexiGridGoogle?.native) window.HexiGridPreferences?.setItem(signOutPreference, 'yes');
       try {
         await window.signOutHexiGridGoogle?.();
         if (temporary) window.HexiGridPreferences?.setItem(temporaryGooglePreference, 'no');
@@ -395,7 +424,7 @@ document.addEventListener?.('click', async event => {
       await api('/api/auth/pin', { method: 'PUT', body: JSON.stringify({ pin: fields[0] }) });
     }
     const canLock = isStandaloneBrowser() || (status.googleLinked && !status.paired);
-    if (status.googleWorkspace && !status.lockPin) window.HexiGridPreferences?.setItem(signOutPreference, 'yes');
+    if (window.HexiGridGoogle?.native && status.googleWorkspace && !status.lockPin) window.HexiGridPreferences?.setItem(signOutPreference, 'yes');
     await api(canLock ? '/api/auth/lock' : '/api/auth/logout', { method: 'POST' });
     location.reload();
   } catch (error) {

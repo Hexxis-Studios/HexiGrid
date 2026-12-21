@@ -93,7 +93,11 @@ function Assert-GoogleAssets($Archive) {
 
 function Assert-NativePageAlignment($Archive, [string]$Tool, [string]$BuildToolsDirectory) {
     $libraries = @($Archive.Entries | Where-Object { $_.FullName -match '^lib/(arm64-v8a|x86_64)/[^/]+\.so$' })
-    if (!$libraries.Count) { return 0 }
+    foreach ($abi in 'arm64-v8a', 'x86_64') {
+        foreach ($name in 'libgojni.so', 'libtailscale.so') {
+            if (!$Archive.GetEntry("lib/$abi/$name")) { throw "Missing Phone Link library for $abi ($name)." }
+        }
+    }
     if (!$Tool) {
         $sdk = Split-Path (Split-Path (Get-Item -LiteralPath $BuildToolsDirectory).FullName -Parent) -Parent
         $ndk = Join-Path $sdk 'ndk'

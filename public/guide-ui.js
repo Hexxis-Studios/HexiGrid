@@ -31,7 +31,8 @@ function matchingGuides(guides, query) {
   const direct = globalThis.HexiGridGuideAnswer?.(query);
   const words = [...new Set(phrase.split(' ').filter(word => !guideWords.has(word)))];
   return Object.entries(guides).map(([key,topic])=>({
-    key, topic, position:everyday.includes(key) ? everyday.indexOf(key) : everyday.length,
+    key, topic, answer: direct?.key === key ? direct : undefined,
+    position:everyday.includes(key) ? everyday.indexOf(key) : everyday.length,
     score:direct?.key === key ? 1150 : phrase ? guideMatch(topic, phrase, words) : 1
   })).filter(entry=>entry.score).sort((a,b)=>b.score-a.score || a.position-b.position);
 }
@@ -42,7 +43,7 @@ function renderGuide() {
   if (grid.dataset.guideQuery === query && grid.childElementCount) return;
   const topics = matchingGuides(guideTopics, query);
   if ($('#guideSearchStatus')) $('#guideSearchStatus').textContent = `${topics.length} ${topics.length === 1 ? 'guide' : 'guides'}${query ? ' found' : ''}`;
-  grid.innerHTML = topics.map(({key, topic}) => `<button class="guide-card" data-action="open-guide-topic" data-guide="${escapeHtml(key)}"><span class="guide-icon" data-icon="${escapeHtml(topic.icon || 'guide')}" aria-hidden="true"></span><div><strong>${escapeHtml(topic.title)}</strong><p>${escapeHtml(topic.summary)}</p></div></button>`).join('') || '<p>No matching guides. Try a feature name such as memory, calls, or backup.</p>';
+  grid.innerHTML = topics.map(({key, topic, answer}) => `<button class="guide-card" data-action="open-guide-topic" data-guide="${escapeHtml(key)}"><span class="guide-icon" data-icon="${escapeHtml(topic.icon || 'guide')}" aria-hidden="true"></span><div><strong>${escapeHtml(topic.title)}</strong><p>${escapeHtml(answer?.answer || topic.summary)}</p></div></button>`).join('') || '<p>No matching guides. Try a feature name such as memory, calls, or backup.</p>';
   grid.dataset.guideQuery = query;
 }
 
@@ -85,7 +86,7 @@ document.addEventListener('click', event => {
   if (trigger) openGuideImage(trigger);
 });
 
-function openGuideTopic(key) {
+function openGuideTopic(key, query) {
   const topic = Object.hasOwn(guideTopics, key) ? guideTopics[key] : guideTopics.start;
   const overview = topic === guideTopics.overview;
   const headings = ['chat','models','link','tasks','shield'];
@@ -112,6 +113,13 @@ function openGuideTopic(key) {
   body.innerHTML = `<p class="drawer-lead">${escapeHtml(topic.lead)}</p>${picture}${numberedGuide}${troubleshooting}${prompt}<div class="guide-note"><strong>Good to know</strong><p>${escapeHtml(topic.note)}</p></div>${related ? `<nav class="guide-related" aria-label="Related guides">${related}</nav>` : ''}`;
   $("#guideDrawer").classList.remove("hidden");
   body.scrollTop = 0;
+  const match = query && globalThis.HexiGridGuideAnswer?.(query);
+  if (match && match.key === key) {
+    const heading = [...body.querySelectorAll('.drawer-steps strong, .guide-troubleshooting summary')]
+      .find(node => node.textContent === match.label);
+    if (heading?.tagName === 'SUMMARY') heading.parentElement.open = true;
+    heading?.scrollIntoView({ block: 'start' });
+  }
   document.body.classList.add("overlay-open");
   if (movingBetweenGuides) {
     const title = $("#guideDrawerTitle");

@@ -3,6 +3,7 @@
 # Built application files
 *.apk
 *.aar
+!app/libs/tailsocks-appctr.aar
 *.ap_
 *.aab
 

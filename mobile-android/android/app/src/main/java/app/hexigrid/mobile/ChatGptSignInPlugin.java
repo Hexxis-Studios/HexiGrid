@@ -41,7 +41,8 @@ public final class ChatGptSignInPlugin extends Plugin {
                 if (!prefs.edit().putString("host", host).commit()) throw new IllegalStateException();
             }
             listener = new CompanionLocalServer(target -> capture(target));
-            timer.postDelayed(expire, 300_000);
+            // Keep the callback available for the full sign-in window in public/chatgpt-plan.mjs.
+            timer.postDelayed(expire, 15 * 60_000L);
             JSObject result = new JSObject();
             result.put("callback", redirect());
             result.put("hostId", host);

@@ -30,9 +30,14 @@
       response = await fetch(url, { ...options, mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout });
     } catch (error) {
       if (options.signal?.aborted) throw error;
-      const failure = new Error(navigator.onLine === false
-        ? 'This device is offline. Reconnect and try again.'
-        : 'This provider did not allow the browser to connect directly, or its address could not be reached. Check the address first; if it is correct, use a provider-supported browser key, a user-owned relay, or a paired HexiGrid host.');
+      const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname);
+      const failure = new Error(local
+        ? 'Can’t reach the local model. Check that its server is running on this device and the address is correct, then try again.'
+        : navigator.onLine === false
+          ? 'This device is offline. Reconnect and try again.'
+          : window.HexiGridAndroidProviderHttp
+            ? 'Can’t reach the provider. Check your connection and the provider address, then try again.'
+            : 'Can’t reach the provider. Check its address and whether it accepts connections from this browser.');
       failure.code = DIRECT_ERROR;
       failure.cause = error;
       throw failure;
@@ -50,28 +55,24 @@
         const { grokRateLimitError } = await import('/grok-oauth.mjs');
         throw grokRateLimitError(response.status, body);
       }
+      if (response.status === 429) {
+        const quota = ['insufficient_quota', 'usage_limit_reached'].some(code => body?.error?.code === code || body?.error?.type === code);
+        throw Object.assign(new Error(quota
+          ? 'The provider reported insufficient quota. Check account usage or choose another connection.'
+          : 'The provider reached a rate or usage limit. Try again later or check account usage.'),
+        { code: 'PROVIDER_RATE_LIMITED', status: 429 });
+      }
       throw new Error(response.status === 401 || response.status === 403 ? 'The provider rejected this key or its permissions.' : `The provider returned HTTP ${response.status}. Check that provider's status page and API address, then try again.`);
     }
     return body;
   }
 
-  function modelRecords(provider, body) {
-    const items = provider.apiStyle === 'google-gemini' ? body.models : body.data;
-    if (!Array.isArray(items)) return [];
-    return items.map((item) => {
-      if (provider.apiStyle === 'google-gemini' && Array.isArray(item?.supportedGenerationMethods) && !item.supportedGenerationMethods.includes('generateContent')) return null;
-      const id = String(item?.id || item?.name || '').replace(/^models\//, '').trim();
-      if (!id || /\s/.test(id) || id.length > 240) return null;
-      return { id, label: String(item?.displayName || item?.name || item?.id || id).replace(/^models\//, '').slice(0, 240), pricing: item?.pricing || item?.cost || null };
-    }).filter(Boolean).slice(0, 300);
-  }
-
   async function discover(provider, secret) {
     const normalized = { ...provider, baseUrl: cleanUrl(provider.baseUrl) };
-    const body = await requestJson(`${normalized.baseUrl}/models`, { headers: headers(normalized, secret) });
-    const models = modelRecords(normalized, body);
-    if (!models.length) throw new Error('The provider connected but did not return usable model IDs. Open Connection details and enter an exact model ID only if the provider documents it.');
-    return { models, message: `Direct browser connection succeeded and reported ${models.length} model${models.length === 1 ? '' : 's'}.` };
+    const models = await window.HexiGridCreationRoutes.readCatalog(normalized, url =>
+      requestJson(url, { headers: headers(normalized, secret) }, 30000, normalized.apiStyle));
+    if (!models?.length) throw new Error('The provider connected but did not return usable model IDs. Open Connection details and enter an exact model ID only if the provider documents it.');
+    return { models, message: `Connected. Found ${models.length} model${models.length === 1 ? '' : 's'}.` };
   }
 
   function visionParts(content) {
@@ -148,6 +149,7 @@
   }
 
   async function complete(provider, secret, model, messages, { signal, maxOutputTokens, reasoningEffort } = {}) {
+    window.HexiGridCreationRoutes?.checkChatModel(provider, model);
     if (maxOutputTokens !== undefined && (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 32768)) throw new Error('Per-request output token limit must be an integer from 1 to 32768.');
     const effectiveProvider = maxOutputTokens === undefined ? provider : { ...provider, maxOutputTokens };
     enforceInputContextLimit(effectiveProvider, messages);
@@ -169,7 +171,11 @@
     let response;
     try {
       response = await fetch(`${baseUrl}/audio/speech`, { method: 'POST', mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(180000), headers: headers(provider, secret, true), body: JSON.stringify({ model, voice: /^voice_[A-Za-z0-9_-]+$/.test(voice) ? { id: voice } : voice, input: text, response_format: 'mp3' }) });
-    } catch { throw new Error('This speech provider did not allow a direct browser request. Use the local HexiGrid host or a provider that permits browser calls.'); }
+    } catch {
+      throw new Error(window.HexiGridAndroidProviderHttp
+        ? 'Can’t reach the speech provider. Check your connection and the provider address, then try again.'
+        : 'Can’t reach the speech provider. Check its address and whether it accepts connections from this browser.');
+    }
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? 'The speech provider rejected this key or voice permission.' : `Speech generation failed (${response.status}).`);
     const length = Number(response.headers.get('content-length') || 0);
     if (length > 20 * 1024 * 1024) throw new Error('The generated voice clip is larger than 20 MB.');

@@ -67,6 +67,14 @@ test('metadata containing braces and escaped quotes does not end the entry early
   assert.equal(model.free, true);
 });
 
+test('verbose CLI discovery drops disabled and non-chat models, preserves legacy text and accounts for cache charges', () => {
+  const output = [
+    ['voice', { type: 'speech' }], ['disabled', { enabled: false }], ['legacy', { name: 'Legacy' }],
+    ['tier', { type: 'chat', cost: { input: 0, output: 0, cache_read: 0.01 } }],
+  ].map(([id, details]) => 'opencode/' + id + '\n' + JSON.stringify(details, null, 2)).join('\n');
+  assert.deepEqual(parseOpenCodeModels(output).map(item => [item.id, item.free]), [['opencode/legacy', false], ['opencode/tier', false]]);
+});
+
 test('unknown, coerced and negative prices never qualify a model for free-only routing', () => {
   for (const cost of [{input:null,output:null},{input:'',output:''},{input:false,output:false},
     {input:'0',output:'0'},{input:0},{input:0,output:null},{input:-1,output:0},{}]) {

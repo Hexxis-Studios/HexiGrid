@@ -5,6 +5,8 @@
   const RECOVERY = 'encrypted-before-restore';
   const TEMPORARY = 'temporary';
   let memoryKey = null;
+  let sessionSalt;
+  let changingPasscode = false;
   let unlockedWithPin = false;
   let pinSalt;
   let memoryState = null;
@@ -170,7 +172,7 @@
     });
   }
 
-  async function record(mode, value, authorize, { name = RECORD, recovery, scope = workspaceScope, keyOnly } = {}) {
+  async function record(mode, value, authorize, { name = RECORD, recovery, scope = workspaceScope, keyOnly, expectedSalt, expectedIv } = {}) {
     if (scope === TEMPORARY) {
       authorize?.();
       if (mode === 'readonly') return temporaryRecords.get(name);
@@ -187,11 +189,28 @@
       catch (error) { db.close(); reject(error); return; }
       const transaction = db.transaction(STORE, mode);
       const store = transaction.objectStore(STORE);
-      const request = mode === 'readonly' ? (keyOnly && store.getKey ? store.getKey(recordName) : store.get(recordName)) : store.put(value, recordName);
-      if (recovery === null) store.delete(recoveryName);
-      else if (recovery) store.put(recovery, recoveryName);
+      function put() {
+        const request = store.put(value, recordName);
+        if (recovery === null) store.delete(recoveryName);
+        else if (recovery) store.put(recovery, recoveryName);
+        return request;
+      }
+      const request = mode === 'readonly' ? (keyOnly && store.getKey ? store.getKey(recordName) : store.get(recordName))
+        : expectedSalt ? store.get(recordName) : put();
       let result;
-      request.onsuccess = () => { result = request.result; if (mode === 'readonly') { db.close(); resolve(result); } };
+      request.onsuccess = () => {
+        result = request.result;
+        if (mode === 'readonly') { db.close(); resolve(result); }
+        else if (expectedSalt) {
+          // Compare and commit together so an older tab cannot undo a passcode change.
+          if (result?.salt !== expectedSalt || (expectedIv && result.iv !== expectedIv)) {
+            reject(new Error('This workspace changed in another tab. Reopen it before saving.'));
+            transaction.abort();
+            return;
+          }
+          put();
+        }
+      };
       request.onerror = () => { db.close(); reject(new Error('This browser could not access its encrypted storage.')); };
       transaction.oncomplete = () => { if (mode === 'readwrite') { db.close(); resolve(result); } };
       transaction.onabort = () => { db.close(); reject(new Error('This browser could not save its encrypted storage.')); };
@@ -229,6 +248,7 @@
     resetHistoryCache();
     generation++;
     memoryKey = key;
+    sessionSalt = envelope.salt;
     unlockedWithPin = pinProtected;
     pinSalt = pinProtected || (scope && scope !== TEMPORARY) ? envelope.salt : undefined;
     replaceMemoryState(initial);
@@ -245,6 +265,7 @@
     if (value?.marker !== 'hexigrid-standalone-state' || !value.state) throw new Error('The browser vault is not valid.');
     clearMediaUrls();
     memoryKey = key;
+    sessionSalt = envelope.salt;
     unlockedWithPin = envelope.pinProtected === true;
     pinSalt = unlockedWithPin || (workspaceScope && workspaceScope !== TEMPORARY) ? envelope.salt : undefined;
     replaceMemoryState(value.state);
@@ -256,11 +277,13 @@
   }
 
   function lock() {
+    window.HexiGridAndroidAgentLink?.clearUploads?.();
     clearMediaUrls();
     temporaryRecords.clear();
     generation++;
     resetHistoryCache();
     memoryKey = null;
+    sessionSalt = undefined;
     unlockedWithPin = false;
     pinSalt = undefined;
     replaceMemoryState(null);
@@ -270,6 +293,8 @@
 
   const readViews = new Map([
     ['agents', ['agents']],
+    ['phoneProfile', ['agents', 'settings']],
+    ['phoneProfileData', ['agents', 'settings', 'agentSkills', 'linkedAgentMedia', 'memoryFacts', 'privateFiles']],
     ['rooms', ['rooms', 'syncedFolderReviews', 'syncedFolderDecisions']],
     ['models', ['providers']],
     ['receipts', ['receipts']],
@@ -323,7 +348,7 @@
         view.privateFiles = { files: (privateFiles?.files || []).map(({ area, path, size, sha256 }) => ({ area, path, size, sha256 })) };
       }
     }
-    if (scope === 'syncRead') return copyWorkspace(view);
+    if (scope === 'syncRead' || scope === 'phoneProfileData') return copyWorkspace(view);
     if (scope === 'media') {
       view.privateFiles = { files: (privateFiles?.files || []).filter(file => file.area === 'media' || file.area === 'workspace') };
       return copyWorkspace(view);
@@ -339,8 +364,8 @@
     if (scope === 'profiles') {
       const { agents, agentProfileSync, workspaceAgentProfileSync } = memoryState;
       return structuredClone({ agentProfileSync, workspaceAgentProfileSync,
-        agents: agents.map(({ id, name, role, personality, instructions, rules, appearanceDescription, color, specialties, continuityLineage }) =>
-          ({ id, name, role, personality, instructions, rules, appearanceDescription, color, specialties, continuityLineage })) });
+        agents: agents.map(({ id, name, role, personality, instructions, rules, appearanceDescription, color, specialties, useMemories, learnFromConversations, continuityLineage }) =>
+          ({ id, name, role, personality, instructions, rules, appearanceDescription, color, specialties, useMemories, learnFromConversations, continuityLineage })) });
     }
     if (scope !== undefined) throw new Error('Unknown workspace projection.');
     return copyWorkspace(memoryState);
@@ -452,7 +477,45 @@
     if (pinSalt && workspaceScope !== TEMPORARY) return { salt: pinSalt, pinProtected: unlockedWithPin, recoveryAvailable };
   }
 
+  function changePasscode(current, password, authorize) {
+    if (!memoryKey || workspaceScope === TEMPORARY || unlockedWithPin || projecting || changingPasscode)
+      throw new Error('Unlock your local workspace and wait for any pending save.');
+    if (!current || typeof password !== 'string' || password.length < 10 || password.length > 400 || current === password)
+      throw new Error('Choose a different passcode with 10 to 400 characters.');
+    const start = generation, scope = workspaceScope, expectedSalt = sessionSalt;
+    const guard = () => {
+      if (generation !== start || scope !== workspaceScope) throw new Error('The workspace changed. Reopen it before continuing.');
+      authorize();
+    };
+    changingPasscode = true;
+    const operation = queue.catch(() => {}).then(async () => {
+      const old = await record('readonly', undefined, guard, { scope });
+      if (old?.salt !== expectedSalt || old.pinProtected) throw new Error('Reopen this workspace before changing the passcode.');
+      const api = window.HexiGridBrowserCrypto;
+      const oldKey = await api.deriveKey(current, api.base64ToBytes(old.salt), old.iterations || api.ITERATIONS);
+      const value = await api.open(old, oldKey);
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      const salt = api.bytesToBase64(bytes);
+      const key = await api.deriveKey(password, bytes);
+      const next = await api.seal(value, key, { salt, recoveryAvailable: old.recoveryAvailable === true });
+      let recovery;
+      if (old.recoveryAvailable) {
+        const previous = await record('readonly', undefined, guard, { name: RECOVERY, scope });
+        recovery = await api.seal(await api.open(previous, oldKey), key, { salt });
+      }
+      await record('readwrite', next, guard, { scope, recovery, expectedSalt, expectedIv:old.iv });
+      if (generation === start) {
+        memoryKey = key;
+        sessionSalt = salt;
+        if (pinSalt) pinSalt = salt;
+      }
+    }).finally(() => { changingPasscode = false; });
+    queue = operation;
+    return operation;
+  }
+
   function write(nextState) {
+    if (changingPasscode) return Promise.reject(new Error('Wait for the passcode change before saving.'));
     if (!memoryKey) return Promise.reject(new Error('Unlock this browser first.'));
     if (projecting || nextState.localRestoreVersion !== memoryState.localRestoreVersion || nextState.ownerMemoryVersion !== memoryState.ownerMemoryVersion ||
         nextState.chatModeRevision !== memoryState.chatModeRevision ||
@@ -468,6 +531,7 @@
     const activeGeneration = generation;
     const scope = workspaceScope;
     const header = pinHeader();
+    const expectedSalt = unlockedWithPin || (scope && window.HexiGridGoogle?.native) ? undefined : sessionSalt;
     const sequence = ++writeSequence;
     clearMediaUrls(snapshot);
     replaceMemoryState(snapshot);
@@ -475,10 +539,10 @@
       const guard = () => {
         if (scope === TEMPORARY && generation !== activeGeneration) throw new Error('The temporary workspace closed.');
       };
-      const current = header || await record('readonly', undefined, guard, { scope });
+      const current = header || (expectedSalt ? { salt: expectedSalt, recoveryAvailable } : await record('readonly', undefined, guard, { scope }));
       const envelope = await window.HexiGridBrowserCrypto.seal({ marker: 'hexigrid-standalone-state', state: snapshot }, key,
         { salt: current.salt, recoveryAvailable: current.recoveryAvailable === true, ...(current.pinProtected ? { pinProtected: true } : {}) });
-      await record('readwrite', envelope, guard, { scope });
+      await record('readwrite', envelope, guard, { scope, expectedSalt });
       if (generation === activeGeneration) committedState = snapshot;
     }).catch(error => {
       if (generation === activeGeneration && sequence === writeSequence) {
@@ -492,6 +556,7 @@
   }
 
   function writeProjection(project, authorize = () => {}, restoreAction, { queueIfBusy = false, previousView } = {}) {
+    if (changingPasscode) return Promise.reject(new Error('Wait for the passcode change before saving.'));
     if (!memoryKey) return Promise.reject(new Error('Unlock this browser first.'));
     if (projecting && !queueIfBusy) return Promise.reject(Object.assign(new Error('A workspace update is already saving. Try again shortly.'), { status: 409 }));
     projecting++;
@@ -506,7 +571,8 @@
     };
     const operation = queue.catch(() => {}).then(async () => {
       guard();
-      const current = (!restoreAction && pinHeader()) || await record('readonly');
+      const expectedSalt = unlockedWithPin || (workspaceScope && window.HexiGridGoogle?.native) ? undefined : sessionSalt;
+      const current = (!restoreAction && (pinHeader() || (expectedSalt && { salt: expectedSalt, recoveryAvailable }))) || await record('readonly');
       let source;
       if (restoreAction === 'undo') {
         const recovery = await record('readonly', undefined, guard, { name: RECOVERY });
@@ -521,7 +587,7 @@
       const envelope = await window.HexiGridBrowserCrypto.seal({ marker: 'hexigrid-standalone-state', state: next }, key,
         { salt: current.salt, recoveryAvailable: hasRecovery, ...(current.pinProtected ? { pinProtected: true } : {}) });
       const recovery = restoreAction === 'restore' ? current : restoreAction === 'undo' ? null : undefined;
-      await record('readwrite', envelope, guard, { recovery });
+      await record('readwrite', envelope, guard, { recovery, expectedSalt, expectedIv:restoreAction && current.iv });
       if (generation === activeGeneration) {
         clearMediaUrls(restoreAction ? undefined : next);
         committedState = next;
@@ -551,9 +617,11 @@
   }
 
   window.HexiGridBrowserVault = Object.freeze({ status, setup, unlock, lock, read, readView, readAgentRecords, readDesktopFacts, readDatedEvents, mediaUrl, attachmentUrl, chatAttachmentUrl, downloadChunk, write, writeProjection, selectWorkspace,
+    changePasscode,
     hasLocalWorkspace: async () => Boolean(await record('readonly', undefined, undefined, { scope: '', keyOnly: true })),
     hasRestorePoint: () => recoveryAvailable,
     pendingProjection: () => projecting ? queue : null,
+    phoneProfileScope: () => memoryKey && workspaceScope !== TEMPORARY ? workspaceScope || 'local' : null,
     viewRevision: () => memoryKey && memoryState ? viewRevision : null,
     replaceFromBackup: (state, authorize) => restoreWorkspace(state, authorize, 'restore'),
     undoBackupRestore: authorize => restoreWorkspace(null, authorize, 'undo'),

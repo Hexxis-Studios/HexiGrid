@@ -155,4 +155,17 @@ test('owner profile edits invalidate another owner view and stay private', {time
   const receipts = (await request('/api/agent-action-records')).receipts.filter(item => item.agentId === agent.id && item.action === 'agent:profile-draft');
   assert.equal(receipts.length, 1);
   assert.equal(receipts[0].roomId, room.id);
+  if (process.platform !== 'win32') {
+    // Electron can exit with both a subscribed room and an idle Chromium preconnect.
+    const events = await fetch(origin + '/api/rooms/events', { headers, signal: t.signal });
+    assert.equal(events.status, 200);
+    const idle = net.createConnection({ host: '127.0.0.1', port });
+    try {
+      await new Promise((resolve, reject) => idle.once('connect', resolve).once('error', reject));
+      const exited = new Promise(resolve => child.once('exit', resolve));
+      child.kill('SIGTERM');
+      assert.equal(await exited, 0, 'shutdown should finish without forcing the engine to exit');
+      await events.text();
+    } finally { idle.destroy(); }
+  }
 });

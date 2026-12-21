@@ -128,31 +128,36 @@
     }
     return options;
   }
-  function setupHelp(kind, { blocked, accountError, pooled, androidMedia, grok } = {}) {
+  function setupHelp(kind, { blocked, accountError, pooled, standalone, grok } = {}) {
     if (blocked) return { view: 'models', label: 'Review allowed models',
       text: 'Your model settings exclude the available ' + kind + ' connections.' };
-    if ((androidMedia || grok) && kind !== 'music') return { view: 'connect-grok', label: 'Open Grok / xAI setup',
+    if (grok && kind !== 'music') return { view: 'connect-grok', connectionKind: 'api', label: 'Open Grok / xAI API setup',
       text: 'Connect an xAI API key and refresh models. Look for grok-imagine-' + kind + ' in the account’s models. Grok chat sign-in alone does not enable generation. API charges may apply.' };
-    if (kind === 'video') return { view: 'connect-gemini', label: 'Open Gemini setup',
+    if (kind === 'video') return { view: 'connect-gemini', connectionKind: 'api', label: 'Open Gemini setup',
       text: 'Video requires API access to Gemini Omni or Grok Imagine Video. Connect a Google or xAI key and refresh models. Separate API charges may apply.' };
     if (kind !== 'image') {
       const name = kind === 'music' ? 'Lyria' : 'Gemini Omni';
-      return { view: 'connect-gemini', label: 'Open Gemini setup',
+      return { view: 'connect-gemini', connectionKind: 'api', label: 'Open Gemini setup',
         text: 'For ' + kind + ', connect a Google API key with access to ' + name + ' and refresh models. Separate API charges may apply.' };
     }
-    if (pooled) return { view: 'connect-openai', label: 'Open OpenAI setup',
+    if (standalone) return { view: 'connect-openai', connectionKind: 'api', label: 'Open OpenAI API setup',
+      text: 'Connect an OpenAI, Gemini or Grok API key with image access and refresh models. ChatGPT sign-in alone covers chat. API charges may apply.' };
+    if (pooled) return { view: 'connect-openai', connectionKind: 'api', label: 'Open OpenAI API setup',
       text: 'This agent uses a Codex pool. Use a connected image API for this chat. API charges may apply.' };
-    return { view: 'connect-openai', label: 'Open ChatGPT / OpenAI setup',
+    return { view: 'connect-openai', connectionKind: 'harness', label: 'Open Direct Codex CLI',
       text: (accountError ? accountError + ' ' : '') +
         'ChatGPT sign-in and Claude Code alone don’t enable images. Choose Direct Codex CLI and sign in with ChatGPT to use your plan, or connect a separately billed image API.' };
   }
   function choose(room, description, kind, automatic) {
     const generation = workspaceGeneration;
-    if (pending && el('creationDialog')) {
-      if (!el('creationDialog').open) el('creationDialog').showModal();
+    const existing = el('creationDialog');
+    if (pending && existing) {
+      if (!existing.open) existing.showModal();
       return;
     }
-    if (pending || el('creationDialog')) return notify('Finish the current creation first.',true);
+    if (pending || existing?.open) return notify('Finish the current creation first.',true);
+    // A close event can arrive after the user returns from account setup.
+    existing?.remove();
     const roomId = room?.id;
     const projectId = room?.memoryProjectId || null;
     const dimension = room && window.HexiGridDimensions?.currentRoomProject?.(roomId);
@@ -186,11 +191,11 @@
       const mode = room && window.HexiGridChatWorkMode?.chatWorkMode(room);
       const person = participants.find(a=>a.id===creator.value);
       const waiting = checking && type.value === 'image';
-      const help = setupHelp(type.value, { blocked, accountError, grok: state.data.providers?.some(p=>p.baseUrl === 'https://api.x.ai/v1'), pooled: person?.codexPoolAccountId || person?.codexPoolWorkspaceRef });
+      const help = setupHelp(type.value, { blocked, accountError, standalone: isStandaloneBrowser() || !isHostBrowser(), grok: state.data.providers?.some(p=>p.baseUrl === 'https://api.x.ai/v1'), pooled: person?.codexPoolAccountId || person?.codexPoolWorkspaceRef });
       const setup = el('creationSetup');
       setup.hidden = pending || (options.length ? !blocked : waiting);
       setup.textContent = help.label;
-      setup.onclick = () => { dialog.close(); showView(help.view); };
+      setup.onclick = () => { dialog.close(); showView(help.view, help); };
       status.textContent = room && !creator.value ? 'Choose which agent this creation belongs to.' :
         room && !['sketch','build'].includes(mode) ? 'Choose Sketch or Build in Chat actions (+) to generate media.' :
         waiting && !option ? 'Checking the signed-in Codex CLI account…' :

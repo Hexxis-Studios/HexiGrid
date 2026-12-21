@@ -13,7 +13,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith('hexigrid-shell-') && key !== CACHE_NAME).map((key) => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });
@@ -38,9 +38,9 @@ self.addEventListener('fetch', (event) => {
         return response;
       })
       .catch(async () => {
-        const cached = await caches.match(cacheRequest);
+        const cached = await caches.match(cacheRequest, { cacheName: CACHE_NAME });
         if (cached) return cached;
-        if (request.mode === 'navigate') return caches.match('/');
+        if (request.mode === 'navigate') return caches.match('/', { cacheName: CACHE_NAME });
         return Response.error();
       })
   );

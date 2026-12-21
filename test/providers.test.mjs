@@ -7,11 +7,31 @@ import { validateProvider, completeWithProvider, normalizeVisionInput, testProvi
 
 test('Gemini picks chat-capable catalog entries and explains retired model failures', async () => {
   const provider = { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiStyle: 'google-gemini' };
-  const catalog = await testProviderConnection(provider, 'fixture', { fetcher: async () => Response.json({ models: [
-    { name: 'models/embedding', supportedGenerationMethods: ['embedContent'] },
-    { name: 'models/chat', supportedGenerationMethods: ['generateContent', 'countTokens'] },
-  ] }) });
-  assert.deepEqual(catalog.models, ['chat']);
+  const pages = [];
+  const catalog = await testProviderConnection(provider, 'fixture', { fetcher: async (address, options) => {
+    const url = new URL(address);
+    assert.equal(url.origin, 'https://generativelanguage.googleapis.com');
+    assert.equal(url.pathname, '/v1beta/models');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers['x-goog-api-key'], 'fixture');
+    const token = url.searchParams.get('pageToken');
+    pages.push(token);
+    return token === null ? Response.json({ models: [
+      { name: 'models/embedding', supportedGenerationMethods: ['embedContent'] },
+      { name: 'models/chat', supportedGenerationMethods: ['generateContent', 'countTokens'] },
+    ], nextPageToken: 'a+b/?x&key=2' }) : Response.json({ models: [
+      { name: 'models/chat' }, { name: 'models/next', supportedGenerationMethods: ['generateContent'] },
+    ] });
+  } });
+  assert.deepEqual(pages, [null, 'a+b/?x&key=2']);
+  assert.deepEqual(catalog.models, ['chat', 'next']);
+  for (const next of [{ nextPageToken: 'loop', models: [] }, {}, { models: [null] }]) {
+    let page = 0;
+    await assert.rejects(testProviderConnection(provider, '', { fetcher: async () =>
+      Response.json(++page === 1 ? { models: [{ name: 'models/first' }], nextPageToken: 'loop' } : next)
+    }), /incomplete model list/);
+    assert.equal(page, 2);
+  }
   await assert.rejects(completeWithProvider(provider, 'fixture', 'retired', 'ping', {
     fetcher: async () => new Response(null, { status: 404 }),
   }), /Refresh models in the Gemini connection/);

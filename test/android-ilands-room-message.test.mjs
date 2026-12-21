@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 import { isLinkedRoomAgent, queueLinkedRoomTurnAsync, selectLinkedRoomConnection } from '../lib/linked-room-chat-core.mjs';
 
-import '../mobile-android/android-content-policy.js';
+import { AndroidAgentLinkHost, retireRoomEvents } from '../mobile-android/android-link-core.js';
 
 test('Android wake mail identifies one signed event and never includes conversation text or invites', async () => {
   const src = await readFile(new URL('../mobile-android/android-agent-link-runtime.mjs', import.meta.url),'utf8');
@@ -28,12 +28,12 @@ test('Android paired replies use the selected chat mode while keeping other memb
   const end = source.indexOf('\n  if (roomStopRoute && method', start);
   const first = { id: 'first', transport: 'agent-link', name: 'QA first' };
   const second = { id: 'second', transport: 'agent-link', name: 'QA second' };
-  const link = { id: 'link', agentId: first.id, status: 'connected', capabilities: ['messages'] };
-  const host = { state: { agentLinks: [link] }, queueRoomMessage: (_id, event) => ({ ...event, id: 'event' }) };
+  const link = { id: 'link', agentId: first.id, status: 'connected', capabilities: ['messages'], events: [], nextSequence: 1 };
+  const host = new AndroidAgentLinkHost({ state: { agentLinks: [link] } });
   const room = { id: 'room', name: 'QA group chat', agentIds: [first.id, second.id], workMode: 'research',
     messages: Array.from({ length: 501 }, (_, id) => ({ id, role: 'user', content: 'Earlier note' })) };
-  const request = vm.runInNewContext(`(${source.slice(start, end)}\n})`, {
-    ready: async () => ({ host }), crypto, HexiGridAndroidContent:globalThis.HexiGridAndroidContent, isLinkedRoomAgent, selectLinkedRoomConnection, queueLinkedRoomTurnAsync
+  const request = vm.runInNewContext(`${source.slice(source.indexOf('const profileBinding ='),source.indexOf('const profiles ='))}\n(${source.slice(start, end)}\n})`, {
+    window: {}, ready: async () => ({ host }), retireRoomEvents, crypto, HexiGridAndroidContent:globalThis.HexiGridAndroidContent, isLinkedRoomAgent, selectLinkedRoomConnection, queueLinkedRoomTurnAsync
   });
   const result = await request('/api/rooms/room/turns', 'POST', {
     body: JSON.stringify({ agentIds: [first.id], content: 'Review this idea', requestId: 'qa-turn' })

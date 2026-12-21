@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -31,18 +31,26 @@ const localPort = port => new Promise((resolve, reject) => {
   });
 });
 
-// Explicit opt-in. The fixture uses a Windows DPAPI vault under a new temporary
-// directory, a real local Ollama installation and the unmodified server.
+// Explicit opt-in. Isolate all data, including Windows DPAPI files, in a disposable
+// directory. The signed heartbeat check needs no model. Chat tests use real Ollama.
+const heartbeatOnly = chatPath === 'heartbeat';
+const filesOnly = chatPath === 'profile-files';
 test(chatPath === '1' ? 'composer original file, explicit memory save and new chat recall after restart' :
+  filesOnly ? 'signed profile documents, media and dated memories survive restart and retry' :
+  heartbeatOnly ? 'signed Link orientation and owner report the same heartbeat before and after restart' :
+  chatPath === 'messages-off' ? 'an owner can pause linked replies and keep syncing the same profile across restart' :
   chatPath === 'natural' ? 'plain language memory request preserves its exact value without a mode change' :
   chatPath === 'temporary' ? 'next-chat-only request stays out of lasting facts after restart and expires in a third room' :
   chatPath === 'edges' ? 'owner memory save obeys mode, opt-out, duplicate request and approval' :
   `signed incoming Link to independent local replies across restart (${disconnect || 'connected'})`, {
-  skip: process.env.HEXIGRID_CONTINUATION_LIVE !== '1' || process.platform !== 'win32'
+  skip: process.env.HEXIGRID_CONTINUATION_LIVE !== '1' ||
+    (process.platform !== 'win32' && !(process.platform === 'linux' && (heartbeatOnly || filesOnly || chatPath === 'messages-off') && !packaged))
 }, async t => {
   assert.ok(['', 'revoke', 'purge'].includes(disconnect), 'Choose revoke or purge, or omit HEXIGRID_CONTINUATION_DISCONNECT');
-  const tags = await (await fetch(ollama + '/api/tags', { signal: AbortSignal.timeout(5000) })).json();
-  assert.ok(tags.models.some(model => model.name === modelName), 'Install the local Gemma model first');
+  if (!heartbeatOnly && !filesOnly) {
+    const tags = await (await fetch(ollama + '/api/tags', { signal: AbortSignal.timeout(5000) })).json();
+    assert.ok(tags.models.some(model => model.name === modelName), 'Install the local Gemma model first');
+  }
   const port = await localPort(0);
   const origin = 'http://' + host + ':' + port;
   const base = await mkdtemp(path.join(tmpdir(), 'hexigrid-continue-live-'));
@@ -50,7 +58,7 @@ test(chatPath === '1' ? 'composer original file, explicit memory save and new ch
   const home = path.join(base, 'home');
   const workspace = path.join(base, 'workspace');
   let app, cookie = '';
-  console.log('Disposable HexiGrid fixture', base, 'port', port, 'model', modelName);
+  console.log('Disposable HexiGrid fixture', base, 'port', port, 'model', heartbeatOnly ? 'none' : modelName);
   async function stop() {
     if (!app) return;
     const child = app;
@@ -73,8 +81,14 @@ test(chatPath === '1' ? 'composer original file, explicit memory save and new ch
   const env = { USERPROFILE: home, HOME: home, LOCALAPPDATA: home, APPDATA: home, TEMP: base, TMP: base,
     HEXIGRID_PORT: String(port), HEXIGRID_HOST: host, HEXIGRID_DATA_DIR: data,
     HEXIGRID_AGENT_LINK_WORKSPACE_ROOT: workspace,
-    PATH: [path.join(process.env.SystemRoot, 'System32'), path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0')].join(path.delimiter) };
-  for (const key of ['SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT']) env[key] = process.env[key];
+    PATH: process.platform === 'win32' ? [path.join(process.env.SystemRoot, 'System32'), path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0')].join(path.delimiter) : process.env.PATH };
+  if (process.platform === 'win32') {
+    for (const key of ['SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT']) env[key] = process.env[key];
+  } else {
+    // The normal Linux keyring is per user, not per disposable data directory.
+    env.HEXIGRID_DISABLE_OS_VAULT = '1';
+    env.TMPDIR = base;
+  }
   async function request(url, body, { status = 200, method = body === undefined ? 'GET' : 'POST', token, publicCall } = {}) {
     const headers = {};
     if (body !== undefined) headers['content-type'] = 'application/json';
@@ -119,9 +133,139 @@ test(chatPath === '1' ? 'composer original file, explicit memory save and new ch
   }
   await start('setup');
   await request('/api/settings', { approvalPolicy: 'full' }, { method: 'PATCH' });
+  if (filesOnly) {
+    // The two desktop adapters and the phone share this exact record format.
+    // No provider or external network needed for a signed file transfer.
+    await stop();
+    const store = new EncryptedStateStore(path.join(data, 'control-room.json'), new CredentialVault(path.join(data, 'vault')));
+    const snapshot = await store.read();
+    const capabilities = ['messages', 'own-profile-sync', 'status'];
+    const invitation = createAgentLinkInvite(snapshot, { baseUrl: origin, framework: 'ilands', requestedCapabilities: capabilities });
+    await store.write(snapshot);
+    await start();
+    const { agent, connection, token } = await request('/agent-link/v1/pair', {
+      inviteId: invitation.invite.id, secret: new URLSearchParams(new URL(invitation.invitationUrl).hash.slice(1)).get('secret'),
+      identity: { framework: 'ilands', externalId: randomUUID(), name }, capabilities
+    }, { status: 201, publicCall: true });
+    const send = async (body, status = 200) => (await request('/agent-link/v1/profile-sync', body, { token, status })).record;
+    const fileData = Buffer.alloc(299999, 97);
+    const sourceId = 'garden-plan';
+    const file = { name:'garden.txt', size:fileData.length, sha256:createHash('sha256').update(fileData).digest('hex') };
+    const chunk = offset => ({ kind:'attachment-chunk', sourceId, file, offset, data:fileData.subarray(offset, offset + 262144).toString('base64') });
+    const project = { kind:'project', title:'Garden plan', text:'Water the flowers', sourceId, file };
+    const memory = { kind:'memory', title:'Garden label', sourceId:'garden-label', text:'The oak is called Marigold.', createdAt:'2025-12-11T11:30:00Z' };
+    const receipt = await send(memory, 201);
+    assert.equal(receipt.date, '2025-12-11');
+    assert.equal((await send(chunk(0))).offset, 262144);
+    assert.equal((await send(chunk(0))).offset, 262144);
+    assert.equal((await send(chunk(262144))).offset, fileData.length);
+    const original = await send(project, 201);
+    assert.ok(original.file.endsWith('/garden.txt'));
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const media = await send({ kind:'media', sourceId:'garden-photo', title:'Garden icon', text:'Green garden',
+      file:{ name:'garden.png', data:png } }, 201);
+    await stop();
+    await start();
+    for (const [recordKind, id, revision] of [['memory', memory.sourceId, receipt.revision], ['project', sourceId, original.revision],
+      ['media', media.sourceId, media.revision]]) {
+      const stored = await send({ kind:'revision', recordKind, sourceId:id });
+      assert.equal(stored.found, true);
+      assert.equal(stored.revision, revision);
+    }
+    assert.equal((await send(memory)).changed, false);
+    assert.equal((await send(project)).changed, false);
+    assert.deepEqual(await readFile(path.join(data, 'workspace', original.file)), fileData);
+    assert.deepEqual(await readFile(path.join(data, 'workspace', media.file)), Buffer.from(png, 'base64'));
+    const link = (await request('/api/agent-links?messages=0')).connections.find(l => l.id === connection.id);
+    assert.equal(link.agentId, agent.id);
+    assert.ok(link.capabilities.includes('own-profile-sync'));
+    assert.deepEqual([...link.syncedKinds].sort(), ['media', 'memory', 'project']);
+    console.log('Recovered original date, revisions, profile grant and exact project and media bytes',agent.id);
+    return;
+  }
+  if (heartbeatOnly) {
+    await stop();
+    const store = new EncryptedStateStore(path.join(data, 'control-room.json'), new CredentialVault(path.join(data, 'vault')));
+    const saved = await store.read();
+    const capabilities = ['messages', 'status'];
+    const invitation = createAgentLinkInvite(saved, { baseUrl: origin, framework: 'ilands', requestedCapabilities: capabilities });
+    await store.write(saved);
+    await start();
+    const { connection, token } = await request('/agent-link/v1/pair', {
+      inviteId: invitation.invite.id, secret: new URLSearchParams(new URL(invitation.invitationUrl).hash.slice(1)).get('secret'),
+      identity: { framework: 'ilands', externalId: randomUUID(), name }, capabilities
+    }, { status: 201, publicCall: true });
+    const check = async (state, lastAt) => {
+      const { orientation } = await request('/agent-link/v1/orientation', undefined, { token });
+      const owner = (await request('/api/agent-links?messages=0')).connections.find(item => item.id === connection.id);
+      for (const health of [orientation.connection.health, owner.heartbeat]) {
+        assert.equal(health.state, state);
+        assert.equal(health.lastAt, lastAt);
+      }
+    };
+    await check('offline', null);
+    const { heartbeat } = await request('/agent-link/v1/heartbeat', {}, { token });
+    await check('online', heartbeat.at);
+    await stop();
+    await start();
+    await check('online', heartbeat.at);
+    return;
+  }
   const { provider } = await request('/api/providers', { name, baseUrl: ollama + '/v1',
     apiStyle: 'openai-chat', models: modelName, maxOutputTokens: 192 }, { status: 201 });
   const model = 'provider:' + provider.id + ':' + modelName;
+  if (chatPath === 'messages-off') {
+    const { agent } = await request('/api/agents', { name, transport:'local-opencode', model, useMemories:true }, { status:201 });
+    const grants = ['own-profile-sync', 'memory-read', 'status'];
+    const permissions = enabled => request('/api/agents/' + agent.id + '/permissions', {
+      capabilities: enabled ? [...grants, 'messages'] : grants, selfManagementEnabled:false, approved:true
+    }, { method:'PATCH' });
+    await permissions(true);
+    await stop();
+    const store = new EncryptedStateStore(path.join(data, 'control-room.json'), new CredentialVault(path.join(data, 'vault')));
+    const saved = await store.read();
+    const invitation = createAgentLinkInvite(saved, { agentId: agent.id, baseUrl: origin, framework:'ilands',
+      requireUnpairedProfile:true, requestedCapabilities:[...grants, 'messages'] });
+    await store.write(saved);
+    await start();
+    const { connection, token } = await request('/agent-link/v1/pair', {
+      inviteId:invitation.invite.id, secret:new URLSearchParams(new URL(invitation.invitationUrl).hash.slice(1)).get('secret'),
+      identity:{ framework:'ilands', externalId:randomUUID(), name }, capabilities:[...grants, 'messages']
+    }, { status:201, publicCall:true });
+    console.log('Existing profile and signed Link', agent.id, connection.id);
+    const check = async enabled => {
+      const profile = (await request('/api/agents')).agents.find(item => item.id === agent.id);
+      assert.equal(profile.transport, enabled ? 'agent-link' : 'local-opencode');
+      assert.equal(profile.model, model);
+      const link = (await request('/api/agent-links?messages=0')).connections.find(item => item.id === connection.id);
+      assert.equal(link.agentId, agent.id);
+      assert.equal(link.capabilities.includes('messages'), enabled);
+      assert.ok(link.capabilities.includes('own-profile-sync'));
+    };
+    await check(true);
+    await permissions(false);
+    await check(false);
+    await stop();
+    await start();
+    await check(false);
+    const label = 'Marigold ' + randomInt(10000,99999);
+    const fact = { kind:'memory', sourceId:'trail', title:'Notebook label', text:'My trail notebook is called ' + label + '.' };
+    const received = await request('/agent-link/v1/profile-sync', fact, { token, status:201 });
+    const retry = await request('/agent-link/v1/profile-sync', fact, { token });
+    assert.equal(retry.record.id, received.record.id);
+    assert.equal(retry.record.changed, false);
+    const agentIds = [agent.id];
+    const { room } = await request('/api/rooms', { name, agentIds }, { status:201 });
+    const response = await request('/api/rooms/' + room.id + '/messages', {
+      content:'What is my trail notebook called? Include the number.', agentIds
+    });
+    assert.equal(response.replies[0].agentId, agent.id);
+    assert.ok(!response.replies[0].linkedTurn && response.replies[0].content.includes(label));
+    await permissions(true);
+    await check(true);
+    console.log('Signed memory saved once, recalled by the saved model, linked replies restored', room.id);
+    return;
+  }
   if (['1', 'edges', 'temporary', 'natural'].includes(chatPath)) {
     const { agent } = await request('/api/agents', { name, transport:'local-opencode', model, useMemories:true }, { status:201 });
     await request('/api/agents/' + agent.id + '/permissions', { capabilities:['memory-read','memory-write'],

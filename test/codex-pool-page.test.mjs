@@ -402,6 +402,7 @@ test('plan allowance rows and automatic ranking use actual quota and credits', a
   assert.match(page.codexAccountCard(multi, false, business), /data-codex-workspace="b{64}">Assign agent to Team</);
   assert.match(page.codexAccountCard(multi), /Pool default/);
   assert.match(page.codexAccountCard(multi), /Selectable for agents/);
+  assert.match(page.codexAccountCard(multi, false, business), /<header>.*<span>Business<\/span><\/header>/);
   personal.usage.secondary.remaining = 0;
   personal.usage.credits = { balance: 100 };
   assert.equal(page.codexAccountCapacity(multi, business).quota, 100);
@@ -440,6 +441,17 @@ test('plan allowance rows and automatic ranking use actual quota and credits', a
   assert.equal(page.codexPlanGroup(expired), 'other', 'an unreported selected workspace must not use the old saved plan');
   assert.match(page.codexAccountCard(expired), /Plan unreported/);
   const [changed] = publicPoolAccounts({ accounts: [{ accountId: 'changed', status: 'active', planType: 'go', usage: { monthlyRemainingPercent: 12 }, windowMinutesMonthly: 43200 }] });
+  changed.workspaceInfo = { status: 'unavailable', workspaces: [] };
+  assert.match(page.codexAccountRow(changed), /Last reported.*Monthly.*12%[\s\S]*Refresh needed/);
+  assert.match(page.codexAccountCard(changed), /Last reported pool allowance[\s\S]*12% left/);
+  assert.equal(page.codexAccountCapacity(changed).ready, false);
+  changed.resets.monthly = new Date(Date.now() - 1000).toISOString();
+  assert.doesNotMatch(page.codexAccountRow(changed), /12%|Ready/);
+  changed.workspaceInfo = { status: 'sign_in_needed', workspaces: [] };
+  assert.match(page.codexAccountRow(changed), /Sign-in needed/);
+  assert.match(page.codexAccountRow(changed), /Sign in to see quota/);
+  assert.doesNotMatch(page.codexAccountRow(changed), /Unreported|12%/);
+  assert.match(page.codexAccountCard(changed), /data-codex-signin="changed">Reauthorize/);
   const expiredWindow = page.codexWorkspaceQuotaEntries({ primary: { remaining: 14, minutes: 300, resetAt: new Date(Date.now() - 1000).toISOString() } });
   assert.equal(expiredWindow[0].remaining, null, 'a cached window that has reset must not display its previous allowance');
   assert.equal(expiredWindow[0].resetAt, null);
@@ -448,6 +460,9 @@ test('plan allowance rows and automatic ranking use actual quota and credits', a
   assert.equal(page.codexPlanGroup(changed), 'plus', 'a provider-reported plan change replaces the old pool label');
   assert.match(page.codexAccountRow(changed), /Weekly.*80%/);
   assert.doesNotMatch(page.codexAccountRow(changed), /Monthly|12%/);
+  changed.workspaceInfo.status = 'unavailable';
+  assert.match(page.codexAccountRow(changed), /Last reported.*Weekly.*80%/);
+  assert.doesNotMatch(page.codexAccountCard(changed), /Ready|12%/);
   assert.equal(page.codexPlanName('business_basic'), 'Business Basic');
   assert.equal(page.codexPlanName('chatgpt_business_premium'), 'Business Premium');
   const inputs = [

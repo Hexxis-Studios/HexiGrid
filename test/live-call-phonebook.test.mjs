@@ -168,6 +168,14 @@ test('Calls starts online paired agents and keeps heartbeat and access restricti
   assert.match(list.innerHTML, /data-direct-call="agent-other"/, 'a profile return Link leaves a configured local call available');
   assert.match(list.innerHTML, /data-call-hide="agent-other"/, 'the unpaired profile can still be removed from the phonebook');
   delete otherLink.purpose;
+  otherLink.capabilities = ['own-profile-sync', 'status'];
+  window.HexiGridLiveCall.renderCallDirectory();
+  assert.match(list.innerHTML, /data-direct-call="agent-other"/, 'turning off messages preserves the chosen local call route');
+  otherLink.grantedCapabilities = ['microphone-listen', 'speaker-output'];
+  window.HexiGridLiveCall.renderCallDirectory();
+  assert.match(list.innerHTML, /data-call-start="link-replacement"/, 'explicit Link media permissions retain paired calling');
+  delete otherLink.grantedCapabilities;
+  otherLink.capabilities = ['messages'];
   otherLink.id = 'link-other';
   window.HexiGridLiveCall.renderCallDirectory();
   ignoreContactSave = true;

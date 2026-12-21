@@ -1,6 +1,7 @@
 package app.hexigrid.mobile;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.util.LinkedHashMap;
@@ -8,6 +9,14 @@ import java.util.Map;
 import org.junit.Test;
 
 public class TailnetTunnelTest {
+    @Test public void onlyRunTheNativeTunnelOnItsOwnArchitecture() {
+        assertTrue(TailnetTunnel.nativeAbiMatches("arm64-v8a", "arm64"));
+        assertTrue(TailnetTunnel.nativeAbiMatches("x86_64", "x86_64"));
+        assertFalse(TailnetTunnel.nativeAbiMatches("x86_64", "arm64"));
+        assertFalse(TailnetTunnel.nativeAbiMatches("arm64-v8a", "x86_64"));
+        assertFalse(TailnetTunnel.nativeAbiMatches("x86", "x86"));
+    }
+
     @Test public void emptyServeConfigIsTreatedAsUnconfigured() throws Exception {
         assertEquals("{}", TailnetTunnel.normalizeServeConfigJson(null));
         assertEquals("{}", TailnetTunnel.normalizeServeConfigJson(""));

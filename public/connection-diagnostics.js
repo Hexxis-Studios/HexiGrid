@@ -19,6 +19,9 @@
     if (item.requiresLocalApproval) return issue('auth', 'Confirm on device', 'Refresh models to activate this connection on this device.', 'refresh');
     if (item.enabled === false) return issue('restricted', 'Disabled', 'This connection is turned off.');
     if (item.lastError) {
+      if (account && item.apiStyle === 'chatgpt-plan' && /^ChatGPT sign-in succeeded\./.test(item.lastError)) {
+        return issue('restricted', models.length ? 'Saved models' : 'Signed in', '', 'refresh');
+      }
       if (account && /authorization expired|revoked|sign in again|reconnect (?:this|the) account/i.test(item.lastError)) {
         return issue('auth', 'Sign-in needed', 'Reconnect this account to renew access.', 'signin');
       }
@@ -32,8 +35,9 @@
   function tool(item, catalog, allowed) {
     if (!item?.connected) return issue('restricted', 'Not connected', 'Connect the tool on this computer.');
     if (!item.installed) return issue('error', 'Tool not found', 'Install the tool on this computer, then scan again.');
-    if (item.id !== 'opencode' && !item.authenticated) return issue('auth', 'Sign-in needed',
-      item.id === 'codex' ? 'Sign in to Codex CLI with ChatGPT, then scan again.' : 'Sign in to the tool again.');
+    if (item.id !== 'opencode' && (!item.authenticated || item.signInRejected)) return issue('auth', 'Sign-in needed',
+      item.id === 'codex' ? 'Sign in to Codex CLI with ChatGPT, then scan again.' :
+        item.signInRejected ? 'The provider rejected the saved sign-in. Sign in again, then resend your message.' : 'Sign in to the tool again.');
     const models = catalog.filter(model => model.harnessId === item.id);
     if (!models.length) return issue('restricted', 'No models', 'Refresh the model list to check availability.', 'refresh');
     return restriction(models, allowed) || ready;

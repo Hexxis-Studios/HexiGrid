@@ -1,11 +1,13 @@
 import { initializeApp } from '@firebase/app';
-import { createDriveAgentProfileStore, downloadDriveWorkspaceFile } from '../lib/drive-agent-profiles.mjs';
+import { createDriveAgentProfileStore, driveResponseError, downloadDriveWorkspaceFile } from '../lib/drive-agent-profiles.mjs';
 import { createAndroidGoogleAccount } from './android-google-account.mjs';
 import {
   GoogleAuthProvider,
   browserLocalPersistence,
   inMemoryPersistence,
   getAuth,
+  initializeAuth,
+  browserPopupRedirectResolver,
   onAuthStateChanged,
   setPersistence,
   signInWithPopup,
@@ -21,8 +23,23 @@ const app = initializeApp({
   messagingSenderId: '1007956777224',
 });
 
-const auth = getAuth(app);
-const authPersistence = window.hexigridGuest ? inMemoryPersistence : browserLocalPersistence;
+const personalAuth = getAuth(app);
+let auth = personalAuth;
+let guestAuth;
+let authPersistence = window.hexigridGuest ? inMemoryPersistence : browserLocalPersistence;
+function selectBrowserSession(temporary) {
+  if (window.hexigridGuest) return;
+  if (temporary) {
+    guestAuth ||= initializeAuth(initializeApp(app.options, 'shared-session'), {
+      persistence: inMemoryPersistence, popupRedirectResolver: browserPopupRedirectResolver
+    });
+  }
+  const next = temporary ? guestAuth : personalAuth;
+  if (next === auth) return;
+  driveToken = mailToken = driveAccountUid = '';
+  auth = next;
+  authPersistence = temporary ? inMemoryPersistence : browserLocalPersistence;
+}
 const provider = new GoogleAuthProvider();
 provider.setCustomParameters({ prompt: 'select_account' });
 const driveProvider = new GoogleAuthProvider();
@@ -54,9 +71,11 @@ async function prepare() {
   return account(null);
 }
 
-async function connect({ force = false, openWorkspace = false } = {}) {
+async function connect({ force = false, openWorkspace = false, temporary } = {}) {
   if (connectionPromise) return connectionPromise;
   connectionPromise = (async () => {
+    // A separate in-memory identity leaves other browser tabs' saved login untouched.
+    if (temporary !== undefined) selectBrowserSession(temporary);
     await setPersistence(auth, authPersistence);
     if (auth.currentUser && !force && !openWorkspace) return account(null);
     const result = await signInWithPopup(auth, openWorkspace ? driveProvider : provider);
@@ -98,7 +117,7 @@ async function requireDriveToken() {
 
 async function driveRequest(url, options = {}, expectedUid = '', allowedStatuses = []) {
   if (expectedUid && (auth.currentUser?.uid !== expectedUid || driveAccountUid !== expectedUid || !driveToken)) {
-    throw new Error('Google Drive access is unavailable for this sign-in. You can open the local workspace and try again in Backup settings.');
+    throw new Error('Google Drive access is unavailable for this sign-in. Check the account in Connections → Google Drive.');
   }
   const token = expectedUid ? driveToken : await requireDriveToken();
   const response = await fetch(url, {
@@ -109,24 +128,19 @@ async function driveRequest(url, options = {}, expectedUid = '', allowedStatuses
     referrerPolicy: 'no-referrer',
   });
   if (!response.ok && !allowedStatuses.includes(response.status)) {
-    const denied = response.status === 403 ? await response.json().catch(() => null) : null;
-    const missingScope = denied?.error?.details?.some(item => item.reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT') ||
-      denied?.error?.errors?.some(item => item.reason === 'insufficientPermissions');
-    if (response.status === 401 || missingScope) {
-      if (driveToken === token) driveToken = '';
-      throw new Error('Google Drive access is required. Retry and approve Drive access for the linked account.');
-    }
-    throw new Error('Google Drive could not complete that backup action. Reconnect Google and try again.');
+    const failure = await driveResponseError(response);
+    if (failure?.code === 'GOOGLE_DRIVE_CONSENT' && driveToken === token) driveToken = '';
+    throw failure || new Error('Google Drive could not complete the request. Try again.');
   }
   if (expectedUid && auth.currentUser?.uid !== expectedUid) throw new Error('The Google account changed. Sign in again to open its workspace.');
   return response;
 }
 
 async function openAgentProfileDrive({ uid, interactive = false, managed = false } = {}) {
-  if (!uid || auth.currentUser?.uid !== uid) throw new Error('Sign in with the Google account linked to agent sync.');
+  if (!uid || auth.currentUser?.uid !== uid) throw new Error('Sign in with the Google account linked to this workspace.');
   if (interactive) await requireDriveToken();
   if (auth.currentUser?.uid !== uid || driveAccountUid !== uid || !driveToken) {
-    throw new Error('Google Drive authorization is required for agent sync.');
+    throw new Error('Google Drive authorization is required. Choose Retry workspace sync in Connections → Google Drive.');
   }
   return createDriveAgentProfileStore((url, options, allowedStatuses) => driveRequest(url, options, uid, allowedStatuses), { managed });
 }

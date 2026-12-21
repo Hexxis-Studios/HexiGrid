@@ -15,6 +15,23 @@ function section(text, first, next) {
   return text.slice(start, end);
 }
 
+test('a local URL identifies a computer host only when a server owns this workspace', () => {
+  const window = new EventTarget();
+  const context = createContext({ window, location: { hostname: 'localhost' } });
+  runInContext(source('public/standalone-runtime.js'), context);
+  runInContext(section(app, 'const isHostBrowser =', 'function protectHostOnlyControls'), context);
+  const host = () => runInContext('isHostBrowser()', context);
+  assert.equal(host(), true);
+  context.location.hostname = 'workspace.example';
+  assert.equal(host(), false);
+  context.location.hostname = '127.0.0.1';
+  assert.equal(host(), true);
+  window.HexiGridStandalone.activate();
+  assert.equal(host(), false);
+  context.location.hostname = 'localhost';
+  assert.equal(host(), false);
+});
+
 test('standalone phone skips desktop polling on workspace refresh, return and synchronized pool profiles', async () => {
   const requests = [];
   const window = new EventTarget();

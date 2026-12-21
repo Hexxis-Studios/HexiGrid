@@ -388,7 +388,7 @@ button.home-live-work-item:is(:hover,:focus-visible) { border-color:var(--mint);
 
 .modal-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: rgba(3,5,8,.82); backdrop-filter: blur(6px); padding: 20px; }
 body.onboarding-connect-open #connectModal { z-index: 90; }
-.hidden { display: none !important; }
+.hidden, [hidden]:not([hidden="until-found"]) { display: none !important; }
 #view-image-generator [hidden] { display: none !important; }
 .modal { width: min(790px, 100%); max-height: calc(100vh - 40px); overflow: auto; border: 1px solid var(--line-bright); border-radius: 14px; background: #121720; padding: 23px; box-shadow: var(--shadow); }
 .modal-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 19px; }
@@ -1235,7 +1235,7 @@ button [data-icon],a [data-icon]{align-self:center}
 .agent-profile-source{font-size:12px;color:var(--dim)}
 .agent-profile-heading .text-button{min-height:36px}
 .agent-profile-primary>label,.agent-profile-section-body>label{display:block;margin-top:12px}
-.agent-profile-section-body>#agentLearningModelField[hidden]{display:none}
+
 .agent-profile-primary .microcopy{margin:6px 0;color:var(--dim);font-size:11px}
 .agent-profile-primary textarea,.agent-profile-section textarea{width:100%;resize:vertical}
 .agent-profile-communication{display:flex!important;align-items:center;gap:8px;font-size:11px;line-height:1.5}

@@ -7,6 +7,8 @@ import { expressiveVoiceAssets, readExpressiveVoiceAsset } from '../lib/expressi
 import { CHATGPT_CLIENT_CONFIG, registeredChatGPTClientId } from '../public/chatgpt-plan.mjs';
 import { HF_CLIENT_CONFIG, registeredHuggingFaceClientId } from '../public/huggingface-oauth.mjs';
 import '../public/pwa-policy.js';
+// Direct Android builds must package the same Link instructions as cap sync.
+import './relay-worker/prepare-assets.mjs';
 
 const mobile = import.meta.dirname;
 const root = path.resolve(mobile, '..');
@@ -25,6 +27,7 @@ if (!files.includes('public/index.html')) throw new Error('HexiGrid browser asse
 await fs.rm(output, { recursive: true, force: true });
 const voiceVendor = path.join(output, 'vendor', 'expressive-voice');
 await fs.mkdir(voiceVendor, { recursive: true });
+for (const file of ['LICENSE.md', 'AI-POLICY.md']) await fs.copyFile(path.join(root, file), path.join(output, file));
 await Promise.all([...expressiveVoiceAssets.keys()].map(async file => fs.writeFile(path.join(voiceVendor, file), await readExpressiveVoiceAsset(file))));
 for (const file of files) {
   const source = path.join(root, file);
@@ -59,7 +62,7 @@ const html = await fs.readFile(index, 'utf8');
 const runtime = '<script src="/standalone-runtime.js" defer></script>';
 if (!html.includes(runtime)) throw new Error('Standalone runtime script was not found.');
 await fs.copyFile(path.join(mobile, 'android-content-policy.js'), path.join(output, 'android-content-policy.js'));
-await fs.writeFile(index, html.replace(runtime, '<script src="/android-content-policy.js" defer></script>\n    <script src="/android-owner-memory.js" defer></script>\n    ' + `${runtime}\n    <script src="/android-start.js" defer></script>`));
+await fs.writeFile(index, html.replace(runtime, '<script src="/android-content-policy.js" defer></script>\n    <script src="/standalone-memory.js" defer></script>\n    ' + `${runtime}\n    <script src="/android-start.js" defer></script>`));
 await fs.writeFile(path.join(output, 'android-start.js'), `
 window.HexiGridAppVersion = ${JSON.stringify(appVersion)};
 window.HexiGridStandalone.activate();
@@ -81,12 +84,16 @@ if (!withVmPcShortcut.includes(vmScript)) throw new Error('VM script was not fou
 await fs.copyFile(path.join(mobile, 'android-computers.js'), path.join(output, 'android-computers.js'));
 await fs.copyFile(path.join(root, 'public', 'vm-ui.js'), path.join(output, 'vm-ui.js'));
 await fs.writeFile(index, withVmPcShortcut.replace(vmScript, `<script src="/android-computers.js" defer></script>\n    ${vmScript}`));
-await fs.copyFile(path.join(mobile, 'android-owner-memory.js'), path.join(output, 'android-owner-memory.js'));
-await fs.copyFile(path.join(mobile, 'android-link-core.js'), path.join(output, 'android-link-core.js'));
+const hashLicense = await fs.readFile(new URL('../LICENSE', import.meta.resolve('@noble/hashes/sha256')), 'utf8');
+await build({
+  entryPoints: [path.join(mobile, 'android-link-core.js')],
+  banner: { js: `/*! @noble/hashes 1.8.0\n${hashLicense}*/` },
+  outfile: path.join(output, 'android-link-core.js'),
+  bundle: true, format: 'esm', platform: 'browser', external: ['./android-content-policy.js'],
+});
 await fs.copyFile(path.join(mobile, 'android-companion-endpoint.mjs'), path.join(output, 'android-companion-endpoint.mjs'));
 await fs.copyFile(path.join(mobile, 'android-link-vault.js'), path.join(output, 'android-link-vault.js'));
 await fs.copyFile(path.join(mobile, 'android-agent-link-runtime.mjs'), path.join(output, 'android-agent-link-runtime.mjs'));
-const hashLicense = await fs.readFile(new URL('../LICENSE', import.meta.resolve('@noble/hashes/sha256')), 'utf8');
 await build({
   entryPoints: [path.join(root, 'lib', 'linked-room-chat-core.mjs')],
   outfile: path.join(output, 'linked-room-chat-core.mjs'),

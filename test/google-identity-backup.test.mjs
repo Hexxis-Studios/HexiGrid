@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
+import { driveResponseError } from '../lib/drive-agent-profiles.mjs';
 import { portableAgentProfiles, encryptAgentProfileSnapshot, synchronizeAgentProfiles } from '../public/agent-profile-sync.mjs';
 
 const readSource = (relativePath) => readFileSync(new URL(relativePath, import.meta.url), 'utf8');
@@ -517,11 +518,13 @@ test('sign-in reconciles a tracked workspace with edits on both devices before c
 });
 
 test('the mobile header signals an initial background transfer only in the signed-in workspace', () => {
-  const summary = between(readSource('../public/google-backup.js'), 'function renderGoogleSummary() {', 'async function connectGoogle(');
+  const source = readSource('../public/google-backup.js');
+  const summary = between(source, 'function googleReady()', 'function renderSync()') +
+    between(source, 'function renderGoogleSummary() {', 'async function connectGoogle(');
   const progress = { hidden:true };
   const context = { googleAccount:{ uid:'owner' }, workspaceRecoveryIssue:'', workspaceSyncIssue:'',
     state:{ data:{ settings:{ sync:{ googleWorkspaceRestoreAvailable:true } } } },
-    window:{ HexiGridGoogle:{ native:true } }, workspaceSyncInFlight:false, agentProfileSyncInFlight:true,
+    window:{ HexiGridGoogle:{ native:true, available:() => true } }, workspaceSyncInFlight:false, agentProfileSyncInFlight:true,
     lastWorkspaceSyncAt:undefined, navigator:{ onLine:true }, workspaceRecordsConflict:false, agentProfileSyncNeedsReview:false,
     document:{ querySelector:id => id === '#mobileWorkspaceProgress' ? progress : null } };
   const update = runInNewContext(summary + '\nrenderGoogleSummary', context);
@@ -582,9 +585,13 @@ test('a signed-in Google account exposes workspace sync when it supports it', ()
   verifyAction('Sync now');
   assert.match(elements['#googleWorkspaceStatus'].textContent, /syncs automatically.*Last successful sync/);
   context.pendingWorkspaceRecords = 1;
+  context.partialSyncDetail = 'Still in Drive — skills (1). Other records synced at 11:40. ';
+  context.agentProfileSyncInFlight = true;
   runInNewContext('renderGoogleSummary();', context);
+  assert.match(elements['#googleWorkspaceStatus'].textContent, /skills \(1\).*11:40.*Last complete sync/);
   assert.match(elements['#googleWorkspaceStatus'].textContent, /retry automatically/);
   assert.match(elements['#neuralMapSyncNotice'].textContent, /Waiting for matching/);
+  context.agentProfileSyncInFlight = false;
   context.pendingWorkspaceRecords = 0;
   context.navigator.onLine = false;
   runInNewContext('renderGoogleSummary();', context);
@@ -621,12 +628,21 @@ test('Android routes a local workspace through lock before selecting the synced 
   assert.deepEqual(summary.dataset, { authAction: 'lock' });
   assert.match(element('#syncTools').innerHTML, /data-auth-action="lock"/);
   assert.doesNotMatch(element('#syncTools').innerHTML, /data-google-action/);
+  context.window.HexiGridGoogle.available = () => false;
+  context.googleAccount = null;
+  render();
+  assert.equal(summary.hidden, true);
+  assert.deepEqual(summary.dataset, {});
+  assert.match(element('#googleSummaryCopy').textContent, /unavailable.*local workspace/);
+  assert.equal(element('#googleSummaryCopy').textContent, element('#googleWorkspaceStatus').textContent);
+  context.window.HexiGridGoogle.available = () => true;
+  context.googleAccount = { uid: 'existing' };
   sync.googleWorkspaceRestoreAvailable = true;
   sync.workspaceAgentProfilesEnabled = true;
   render();
   assert.equal(summary.dataset.authAction, undefined);
   assert.equal(summary.dataset.googleAction, 'workspace-sync');
-  assert.match(element('#googleWorkspaceStatus').textContent, /syncs automatically/);
+  assert.match(element('#googleWorkspaceStatus').textContent, /syncs automatically.*Waiting for the first successful sync on this device/);
   assert.doesNotMatch(element('#syncTools').innerHTML, /data-google-action="connect"/);
 });
 
@@ -1512,6 +1528,37 @@ function routeHarness(sync) {
   return { invoke, state, receipts, context, get saves() { return saves; } };
 }
 
+test('Drive account mismatch restores the owner controls only in an unlocked host workspace', async () => {
+  const source = between(readSource('../public/google-backup.js'), 'async function connectGoogle(', 'window.connectHexiGridGoogle =');
+  for (const mode of ['host', 'locked', 'paired', 'sign-in']) {
+    const harness = routeHarness({});
+    harness.state.settings.auth = { configured: true, googleSubject: 'existing-owner' };
+    const account = { uid: 'other' };
+    const settings = { auth: { googleLinked: false } };
+    const requests = [];
+    let rendered;
+    const connect = runInNewContext(source + '\nconnectGoogle', {
+      googleReady: () => true, isStandaloneBrowser: () => false, isHostBrowser: () => true,
+      state: { data: { settings } }, window: { HexiGridGoogle: {
+        connect: async () => account, current: () => account, idToken: async () => 'fixture-firebase-id-token'
+      } },
+      setGoogleAccount: value => assert.equal(value, null),
+      renderSync: () => { rendered = settings.auth.googleLinked; },
+      api: async path => {
+        requests.push(path);
+        if (path === '/api/auth/status') return { googleLinked: true, localPasscode: true, authenticated: mode !== 'locked', paired: mode === 'paired' };
+        const response = await harness.invoke();
+        throw Object.assign(new Error(response.payload.error), { status: response.status });
+      }
+    });
+    await assert.rejects(connect({ unlock: mode === 'sign-in' }), mode === 'host' ? /Choose Change Google account/ : /unlock the original workspace/);
+    assert.equal(rendered, mode === 'host');
+    assert.deepEqual(requests, ['/api/auth/google/firebase', ...(mode === 'sign-in' ? [] : ['/api/auth/status'])]);
+    assert.equal(harness.state.settings.auth.googleSubject, 'existing-owner');
+    assert.equal(harness.saves, 0);
+  }
+});
+
 test('a cryptographically verified linked Google owner can sign in after other failed attempts', async () => {
   const harness = routeHarness({ enabled: false });
   harness.state.settings.auth = { configured: true, googleSubject: 'fixture-google-subject' };
@@ -1687,7 +1734,7 @@ function driveHarness(request = () => new Response('{}')) {
   let driveRequests = 0;
   const context = { auth, provider: {}, driveProvider: {}, authPersistence: {}, AbortSignal,
     setPersistence: async () => {}, GoogleAuthProvider: { credentialFromResult: value => value.credential },
-    createDriveAgentProfileStore: request => ({ request }),
+    driveResponseError, createDriveAgentProfileStore: request => ({ request }),
     fetch: async (...args) => { driveRequests++; return request(...args); },
     signInWithPopup: async () => { popups++; auth.currentUser = result.user; return result; } };
   const client = runInNewContext(`${declarations}\n${between(source, 'function publicAccount(', 'async function listBackups(')}\n({account, requireDriveToken, openAgentProfileDrive})`, context);
@@ -1718,6 +1765,10 @@ test('a denied Drive scope can be renewed without prompting again for quota erro
   const store = await h.client.openAgentProfileDrive(options);
   await assert.rejects(store.request('https://www.googleapis.com/drive/v3/files'), /could not complete/);
   await h.client.openAgentProfileDrive(options);
+  assert.equal(h.popups, 1);
+  reason = 'storageQuotaExceeded';
+  await assert.rejects(store.request('https://www.googleapis.com/drive/v3/files'), { code: 'GOOGLE_DRIVE_FULL' });
+  await h.client.openAgentProfileDrive({ ...options, interactive: false });
   assert.equal(h.popups, 1);
   reason = 'insufficientPermissions';
   await assert.rejects(store.request('https://www.googleapis.com/drive/v3/files'), /approve Drive access/);
@@ -1870,7 +1921,7 @@ test('a saved Google workspace enables managed agent edits without another passw
         assert.equal(review, undefined);
         await local.read();
         calls.push('sync workspace records');
-        if (conflict === 'waiting') return { status: 'synced', awaitingProfile: 1, keptDeviceModels: ['local'] };
+        if (conflict === 'waiting') return { status: 'synced', awaitingProfile: 1, waitingByType: { skills: 1 }, keptDeviceModels: ['local'] };
         return { status: conflict === 'records' ? 'conflict' : 'in-sync' };
       },
     },
@@ -1922,11 +1973,36 @@ test('a saved Google workspace enables managed agent edits without another passw
   assert.equal(context.workspaceRecordsConflict, false);
   assert.equal(context.lastWorkspaceSyncAt, 1);
   assert.equal(context.pendingWorkspaceRecords, 1);
+  assert.match(context.partialSyncDetail, /skills \(1\).*Other records synced at/);
+  // A slow check with orphaned history must not start the next transfer immediately.
+  Object.assign(context, { profileSyncAttempt: undefined, queuedInteractiveProfileSync: undefined,
+    nextAgentProfileSync: Date.now() - 100, agentProfileSyncTimer: undefined, clearTimeout, setTimeout });
+  const beforeRetry = Date.now();
+  const start = runInNewContext('startGoogleAgentProfileSync', context);
+  try {
+    await start(false);
+    assert.ok(context.nextAgentProfileSync >= beforeRetry + 30_000);
+  } finally { clearTimeout(context.agentProfileSyncTimer); }
+  const previous = context.partialSyncDetail;
+  conflict = 'records';
+  await sync(false);
+  assert.equal(context.partialSyncDetail, previous);
+  assert.equal(context.pendingWorkspaceRecords, 1);
   conflict = undefined;
   assert.equal((await sync(false)).workspaceRecordsStatus, 'in-sync');
   assert.equal(context.pendingWorkspaceRecords, 0);
+  assert.equal(context.partialSyncDetail, '');
   assert.ok(context.lastWorkspaceSyncAt > 1);
   assert.equal(context.workspaceRecordsConflict, false);
+  const lastComplete = context.lastWorkspaceSyncAt;
+  const open = context.window.HexiGridGoogle.openAgentProfileDrive;
+  for (const [code, expected] of [['GOOGLE_DRIVE_FULL', /Drive is full/], ['GOOGLE_DRIVE_CONSENT_REQUIRED', /Retry workspace sync/]]) {
+    context.window.HexiGridGoogle.openAgentProfileDrive = async () => { throw Object.assign(new Error('Drive'), { code }); };
+    await sync(false);
+    assert.match(context.workspaceSyncIssue, expected);
+    assert.equal(context.lastWorkspaceSyncAt, lastComplete);
+  }
+  context.window.HexiGridGoogle.openAgentProfileDrive = open;
   disabled = true;
   calls.length = 0;
   await sync(false);

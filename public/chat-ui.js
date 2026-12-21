@@ -129,7 +129,9 @@ if (typeof document !== 'undefined') {
 }
 function isLinkedRoomAgent(agentOrId) {
   const participant = typeof agentOrId === 'string' ? agent(agentOrId) : agentOrId;
-  return Boolean(participant && (['agent-link', 'ilands-link'].includes(participant.transport)
+  const transport = state.data?.bridge?.standaloneBrowser && participant?.transport === 'agent-link'
+    ? profileReplyTransport(participant, state.data) : participant?.transport;
+  return Boolean(participant && (['agent-link', 'ilands-link'].includes(transport)
     || (state.data?.agentLinks || []).some(link => link.agentId === participant.id && link.purpose !== 'profile-return' && (link.authorizationStatus || link.status) === 'connected' && (link.capabilities || []).includes('messages'))));
 }
 function deviceReplyHint(participants) {
@@ -602,6 +604,7 @@ async function refreshAgentProfiles() {
       if (!Array.isArray(roster.agents) || !Array.isArray(roster.agentLinks)) { agentProfilesPending = true; return; }
       snapshot.agents = roster.agents;
       snapshot.agentLinks = roster.agentLinks;
+      if (Array.isArray(roster.harnesses)) snapshot.harnesses = roster.harnesses;
       const mediaChanged = includeMedia && Array.isArray(roster.media) &&
         JSON.stringify(roster.media) !== JSON.stringify(snapshot.media);
       if (mediaChanged) snapshot.media = roster.media;
@@ -1809,9 +1812,6 @@ async function sendChat(event, reactionInvite, textOnly = false) {
     const attachments = files ? await encodeChatFiles(files) : undefined;
     if (files) {
       for (const participant of hostParticipants) {
-        if (window.HexiGridAndroidProviderHttp && isLinkedRoomAgent(participant)) {
-          throw new Error('Phone Link supports text only. Remove the files or choose another responder.');
-        }
         const model = modelInfo(participant.model);
         if (model?.browser && !isLinkedRoomAgent(participant)) {
           if (!window.HexiGridBrowserChat?.checkLocalAttachments) throw new Error('This on-device model cannot receive attachments yet. Your files are still in the draft.');

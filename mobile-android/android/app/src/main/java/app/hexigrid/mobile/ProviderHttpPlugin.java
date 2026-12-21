@@ -81,6 +81,9 @@ public class ProviderHttpPlugin extends Plugin {
             && "application/json".equalsIgnoreCase(headers.optString("content-type", ""))
             && (url.getPath().endsWith("/messages") || url.getPath().endsWith("/responses")
                 || url.getPath().endsWith("/chat/completions") || url.getPath().endsWith(":generateContent"));
+        boolean mediaJson = method.equals("POST") && (
+            ("api.openai.com".equals(url.getHost()) && "/v1/images/generations".equals(url.getPath())) ||
+            ("generativelanguage.googleapis.com".equals(url.getHost()) && "/v1beta/interactions".equals(url.getPath())));
         int maxRequestBytes = chatRequest ? MAX_CHAT_REQUEST : 2_000_000;
         int maxBodyLength = multipart ? ((MAX_VOICE_UPLOAD + 2) / 3) * 4 : maxRequestBytes;
         if (body.length() > maxBodyLength) { call.reject("Invalid provider request."); return; }
@@ -101,7 +104,7 @@ public class ProviderHttpPlugin extends Plugin {
                 HttpURLConnection connection = (HttpURLConnection) url.openConnection();
                 request.connection = connection;
                 connection.setInstanceFollowRedirects(false);
-                connection.setConnectTimeout(30000); connection.setReadTimeout(audio || voiceUpload ? 180000 : method.equals("POST") ? 120000 : 30000);
+                connection.setConnectTimeout(30000); connection.setReadTimeout(mediaJson ? 600000 : audio || voiceUpload ? 180000 : method.equals("POST") ? 120000 : 30000);
                 connection.setRequestMethod(method); connection.setUseCaches(false);
                 Iterator<String> keys = headers.keys();
                 while (keys.hasNext()) {
@@ -135,12 +138,17 @@ public class ProviderHttpPlugin extends Plugin {
                     byte[] chunk = new byte[8192]; int count;
                     while ((count = input.read(chunk)) != -1) {
                         if (request.cancelled.get()) throw new InterruptedException();
-                        if (bytes.size() + count > (audio ? MAX_AUDIO_RESPONSE : MAX_RESPONSE)) throw new IllegalStateException("Provider response is too large.");
+                        if (bytes.size() + count > (audio || mediaJson ? MAX_AUDIO_RESPONSE : MAX_RESPONSE)) {
+                            call.reject("The provider response is too large for this device. Check the provider before retrying.");
+                            return;
+                        }
                         bytes.write(chunk, 0, count);
                     }
                 }
                 if (request.cancelled.get()) throw new InterruptedException();
                 JSObject result = new JSObject(); result.put("status", status);
+                String retryAfter = connection.getHeaderField("Retry-After");
+                if (status >= 500 && retryAfter != null && retryAfter.matches("[ -~]{1,80}")) result.put("retryAfter", retryAfter);
                 if ("api.openai.com".equals(url.getHost()) && "/v1/responses".equals(url.getPath())) {
                     String requestId = connection.getHeaderField("x-request-id");
                     if (requestId != null && requestId.matches("[A-Za-z0-9_-]{1,120}")) result.put("requestId", requestId);

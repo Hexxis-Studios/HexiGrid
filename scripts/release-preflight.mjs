@@ -52,7 +52,8 @@ function committedFiles(revision) {
   const contents = new Map();
   if (!objects.length) return contents;
   const data = git(['cat-file', '--batch'], {
-    encoding: null, input: objects.map(({ oid }) => oid + '\n').join('')
+    // The reviewed Android libraries for ARM and x86 bring the tree above 128 MiB.
+    maxBuffer: 256 * 1024 * 1024, encoding: null, input: objects.map(({ oid }) => oid + '\n').join('')
   });
   let offset = 0;
   for (const { file, oid } of objects) {
@@ -99,8 +100,11 @@ function privateDevelopmentPath(file) {
     || /^docs\/(?:BROWSER-ACCESS-DIAGNOSTIC|PROJECT-COMPLETION-BOARD|PROJECT-STATUS|RELEASE-TASKLIST|VISUAL-INTERACTION-LEDGER|DESKTOP-QA-SHIFT(?:-\d{4}-\d{2}-\d{2})?)\.md$/i.test(file);
 }
 
-// Exact, previously shipped Gradle wrapper and public Three.js texture fixtures.
+// Pin the reviewed native inputs, Gradle wrapper and public texture fixtures.
 const reviewedBinaryHashes = new Map([
+  ['mobile-android/android/app/src/main/jniLibs/x86_64/libgojni.so', '2494858f2a2b9170f7d406d11c6f2284627954213396d8556879f488a87a5aee'],
+  ['mobile-android/android/app/src/main/jniLibs/x86_64/libtailscale.so', '2b37ce6586baf29dbae2a70fda98b9119515ede36c39f6aaa7691d688035713f'],
+  ['mobile-android/android/app/libs/tailsocks-appctr.aar', 'fc24d4114f927aee31c4fd8925d725ce72c4c90a71dc45f73c9352226aa64e83'],
   ['mobile-android/android/app/src/main/jniLibs/arm64-v8a/libtailscale.so', 'eeac8f343cd28558c2d41df03a50a05434c59bf043a5ba28e768226e38fc9a6a'],
   ['mobile-android/android/gradle/wrapper/gradle-wrapper.jar', '7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172'],
   ['test/fixtures/ktx2/2d_etc1s.ktx2', 'e56ddcc757fc73ff06bb0dac2a3533ce79c1e196ad895a3ff7dcc4d9de6b9d5d'],
@@ -135,6 +139,15 @@ if (snapshot && (!value || extra.length)) throw new Error('Usage: node scripts/r
 const localSha = snapshot ? undefined : option;
 const remoteSha = snapshot ? undefined : value;
 const root = snapshot ? path.resolve(value) : ROOT;
+// A manual snapshot or outgoing-range scan may skip npm's release command.
+// Never package the private QA log or turn unverified checks into a privacy failure.
+if (snapshot || localSha) {
+  const { existsSync } = await import('node:fs');
+  if (existsSync(path.join(ROOT, 'scripts/check-release-coverage.mjs'))) {
+    const { reportCoverage } = await import('./check-release-coverage.mjs');
+    reportCoverage();
+  }
+}
 const findings = [];
 const committed = localSha ? committedFiles(localSha) : null;
 const files = snapshot ? await snapshotFiles(root) : committed ? [...committed.keys()] : candidateFiles();

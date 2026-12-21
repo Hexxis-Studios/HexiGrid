@@ -1,5 +1,5 @@
 (() => {
-  const connectHexiGrid = (phone = false) => `SYSTEM ROLE
+  const connectHexiGrid = (phone = false, browser = false) => `SYSTEM ROLE
 You are setting up this AI agent inside HexiGrid.
 
 GOAL
@@ -7,7 +7,8 @@ Connect the agent or model the human chose, send one harmless test message, and 
 
 HEXIGRID INTERFACES
 ${phone ? `- The human is using the HexiGrid Android app. Guide them through setup on their phone.
-- For an existing agent, use the saved signed Link or follow the phone invitation. Do not automate other apps or request a desktop address.` : `- Human dashboard: {{HEXIGRID_URL}}/
+- For an existing agent, use the saved signed Link or follow the phone invitation. Do not automate other apps or request a desktop address.` : browser ? `- The human is using the standalone browser version of HexiGrid. Guide them through the visible controls in their unlocked workspace.
+- This tab cannot host a signed Link or accept external API calls. Do not request a server address or send credentials to a website.` : `- Human dashboard: {{HEXIGRID_URL}}/
 - Agent-friendly interface: {{HEXIGRID_URL}}/agent-interface.html
 - Machine-readable interface: {{HEXIGRID_URL}}/api/agent-interface
 - Read the machine interface and current authenticated state before choosing an action.`}
@@ -21,10 +22,10 @@ SECRET AND CONSENT RULES
 
 SETUP
 1. Check whether the human wants to pair an existing agent or create an agent that uses a model in HexiGrid.
-2. For an existing agent, reuse its Link or open Agents → Agent profiles → Connect or create → Pair an existing agent. Select its platform. For a native iLands agent, use Sync my Ilander on desktop or Pair a native iLander on Android. On Android, use signed Link for Muse and iLands. Choose Keep phone online, select the intended profile and choose Create invitation. Only the human should paste the full invitation in the agent’s private chat. Gmail can only send an optional iLands wake notice on Android. Follow the selected app’s instructions and keep its model and identity there. Skip to step 6.
-3. For a model, offer the supported choices in Connections, such as provider account sign-in, cloud API key, on-device browser model, local model server, or an already signed-in command-line agent. Explain any cost and offer a no-cost choice if available. Never silently select an installed tool.
+2. ${browser ? 'For an existing external agent, open Paired agents in the HexiGrid Android or desktop app. Reuse its current Link or pair it there. Do not recreate the profile here. If the human wants replies in this browser, choose a connected model on the existing profile.' : 'For an existing agent, reuse its Link or open Agents → Agent profiles → Connect or create → Pair an existing agent. Select its platform. For a native iLands agent, use Sync my Ilander on desktop or Pair a native iLander on Android. On Android, use signed Link for Muse and iLands. Choose Keep phone online, select the intended profile and choose Create invitation. Only the human should paste the full invitation in the agent’s private chat. Gmail can only send an optional iLands wake notice on Android. Follow the selected app’s instructions and keep its model and identity there. Skip to step 6.'}
+3. For a model, offer the supported choices in Connections → Add connection, such as provider account sign-in, cloud API key, on-device browser model${phone || browser ? ' or reachable local model server' : ', local model server, or an already signed-in command-line agent'}. Explain any cost and offer a no-cost choice if available. Never silently select an installed tool.
 4. Let the human complete sign-in or enter credentials in the protected UI. Ask HexiGrid to discover current models. Create or update the selected profile with the chosen response model. Preserve its identity and agent records.
-5. Check whether a backup model applies. A quota or rate limit can send the prompt and context to its provider, which may charge the human. Leave existing choices unchanged unless asked. Never enable a backup or widen Models to allow without the human’s approval.
+5. ${phone || browser ? 'Use the chosen model. Do not change the model policy or silently switch providers.' : 'Check whether a backup model applies. A quota or rate limit can send the prompt and context to its provider, which may charge the human. Leave existing choices unchanged unless asked. Never enable a backup or widen Models to allow without the human’s approval.'}
 6. Select the intended chat or create one for the agent. Send one harmless test message without private details.
 7. Confirm a real reply from the intended agent and a successful Activity receipt. If either is missing, report the exact visible error without secrets.
 
@@ -133,9 +134,10 @@ Before giving the file to your human, confirm every heading exists and remove al
     .replaceAll('{{OFFICIAL_GUIDE_URL}}', fields.officialGuideUrl || '[official guide URL]');
 
   window.HEXIGRID_SETUP_PROMPTS = Object.freeze({
-    connectHexiGrid: fill(connectHexiGrid()),
+    get connectHexiGrid() { return this.connectHexiGridFor(); },
     connectHexiGridFor(network) {
       if (window.HexiGridAndroidProviderHttp) return fill(connectHexiGrid(true));
+      if (network?.standaloneBrowser || window.HexiGridStandalone?.isActive?.()) return fill(connectHexiGrid(false, true));
       const tailnet = network?.tailnet;
       const address = tailnet?.running && /^https:\/\//i.test(tailnet.url || '') ? tailnet.url.replace(/\/$/, '') : location.origin;
       const localOnly = /^https?:\/\/(localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i.test(address);

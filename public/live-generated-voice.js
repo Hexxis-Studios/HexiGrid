@@ -159,7 +159,7 @@
     const provider = selectedProvider();
     const model = document.querySelector('#generatedVoiceModel'); if (!model) return;
     const preferred = voiceAgent()?.voiceProfile?.model;
-    model.innerHTML = (provider?.modelIds || []).map((id) => `<option value="${escapeHtml(id)}" ${id === preferred ? 'selected' : ''}>${escapeHtml(id)}</option>`).join('') || '<option value="">No models reported</option>';
+    model.innerHTML = (window.HexiGridCreationRoutes?.mediaModels(provider, 'speech') || provider?.modelIds || []).map((id) => `<option value="${escapeHtml(id)}" ${id === preferred ? 'selected' : ''}>${escapeHtml(id)}</option>`).join('') || '<option value="">No models reported</option>';
   }
 
   function render() {

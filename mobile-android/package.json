@@ -1,11 +1,11 @@
 {
   "name": "hexigrid-android",
   "version": "0.2.7",
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "SEE LICENSE IN LICENSE.md",
   "private": true,
   "type": "module",
   "scripts": {
-    "sync": "node relay-worker/prepare-assets.mjs && node prepare-web.mjs && cap sync android"
+    "sync": "node prepare-web.mjs && cap sync android"
   },
   "dependencies": {
     "@capacitor/android": "8.6.0",

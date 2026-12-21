@@ -382,9 +382,27 @@ test('iLands reconnect defaults to records only and requires an explicit choice 
     await assert.rejects(context.reconnect(link.id), /Permissions/);
     assert.equal(calls.length, 1);
     context.window.HexiGridAndroidAgentLink = {};
-    context.modalRequest = async dialog => { assert.equal(dialog.fields.length, 0); return null; };
-    await context.reconnect(link.id);
+    for (const enabled of [true, false]) {
+      link.capabilities = enabled ? ['messages'] : ['status'];
+      context.modalRequest = async dialog => {
+        assert.equal(dialog.fields.length, 0);
+        assert.match(dialog.message, /To receive records after pairing/);
+        assert.match(dialog.message, enabled ? /switches replies/ : /will not switch replies/);
+        return null;
+      };
+      await context.reconnect(link.id);
+    }
     assert.equal(calls.length, 1);
+    profile.transport = 'browser';
+    link.capabilities = ['messages', 'status', 'own-profile-sync'];
+    context.modalRequest = async dialog => {
+      if (dialog.fields[0].readonly) return [];
+      assert.equal(dialog.fields[0].value, 'profile-return');
+      return ['profile-return'];
+    };
+    await context.reconnect(link.id);
+    assert.equal(calls[1].purpose, 'profile-return');
+    profile.transport = 'local-opencode';
   }
 });
 

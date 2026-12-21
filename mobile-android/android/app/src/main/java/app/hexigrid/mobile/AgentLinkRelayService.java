@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -63,7 +64,7 @@ public final class AgentLinkRelayService extends Service {
     private JSONObject config;
     private boolean stopping;
     private int retrySeconds = 2;
-    private int generation;
+    private volatile int generation;
     private CompanionLocalServer localServer;
 
     static Intent command(Context context, String action) { return new Intent(context, AgentLinkRelayService.class).setAction(action); }
@@ -102,20 +103,30 @@ public final class AgentLinkRelayService extends Service {
         String action = intent == null ? ACTION_START : intent.getAction();
         if (ACTION_STOP.equals(action)) { stopLink(); return START_NOT_STICKY; }
         if (ACTION_LOCAL.equals(action)) {
+            if (!TailnetTunnel.isAvailable(this)) {
+                setStatus("error", "This Android installation cannot start Phone Link on this processor.");
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+            if (localMode && !"error".equals(status)) return START_STICKY;
             stopping = false;
             localMode = true;
             deviceId = intent.getStringExtra(EXTRA_DEVICE_ID);
             relayUrl = "";
-            getSharedPreferences("hexigrid-link-local", MODE_PRIVATE).edit().putBoolean("enabled", true).putString("deviceId", deviceId).apply();
+            loginUrl = "";
+            int attempt = ++generation;
             startInForeground();
             try {
                 if (localServer == null) localServer = new CompanionLocalServer(this, 48321, this::broadcastLocalRequest);
             } catch (IOException error) {
+                localMode = false;
                 setStatus("error", "HexiGrid could not start the phone Link listener.");
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf(startId);
                 return START_NOT_STICKY;
             }
             setStatus("connecting", "Starting HexiGrid's built-in secure phone connection.");
-            requests.execute(this::startLocalTunnel);
+            requests.execute(() -> checkLocalTunnel(attempt, true));
             return START_STICKY;
         }
         if (ACTION_SEND.equals(action)) { sendRelay(intent == null ? null : intent.getStringExtra(EXTRA_MESSAGE)); return START_STICKY; }
@@ -162,7 +173,9 @@ public final class AgentLinkRelayService extends Service {
                             JSONObject message = new JSONObject(text);
                             if ("device-ready".equals(message.optString("type"))) {
                                 setStatus("connected", "Phone Link relay is connected.");
-                            } else if ("relay".equals(message.optString("type")) && message.has("payload") && message.has("peerId")) {
+                            } else if (message.has("peerId") && text.length() <= 96 * 1024 &&
+                                    (("relay".equals(message.optString("type")) && message.has("payload")) ||
+                                     ("chunk".equals(message.optString("type")) && message.has("data")))) {
                                 broadcast("relay", text);
                             }
                         } catch (Exception ignored) { /* Ignore malformed relay frames. */ }
@@ -213,19 +226,34 @@ public final class AgentLinkRelayService extends Service {
         main.post(this::updateNotification);
     }
 
-    private void startLocalTunnel() {
-        try { publishLocalTunnel(TailnetTunnel.start(this, deviceId)); }
-        catch (Exception error) { loginUrl = ""; setStatus("error", clean(error.getMessage(), "The built-in phone tunnel could not start.")); }
-        main.postDelayed(this::refreshLocalTunnel, 4000);
+    private void checkLocalTunnel(int attempt, boolean start) {
+        if (attempt != generation || !localMode) return;
+        try {
+            JSONObject state = start ? TailnetTunnel.start(this, deviceId) : TailnetTunnel.status();
+            main.post(() -> {
+                if (attempt != generation || !localMode) return;
+                // Persist an explicit start only once JNI has actually returned.
+                if (start) getSharedPreferences("hexigrid-link-local", MODE_PRIVATE).edit()
+                    .putBoolean("enabled", true).putString("deviceId", deviceId).apply();
+                publishLocalTunnel(state);
+                scheduleLocalRefresh(attempt);
+            });
+        } catch (Exception | LinkageError error) {
+            main.post(() -> {
+                if (attempt != generation || !localMode) return;
+                loginUrl = "";
+                relayUrl = "";
+                setStatus("error", start ? "Phone Link could not start. Check your network and try again."
+                    : "Phone Link lost its connection. Reconnecting.");
+                if (!start && !(error instanceof LinkageError)) scheduleLocalRefresh(attempt);
+            });
+        }
     }
 
-    private void refreshLocalTunnel() {
-        if (!localMode || stopping) return;
-        requests.execute(() -> {
-            try { publishLocalTunnel(TailnetTunnel.status()); }
-            catch (Exception error) { setStatus("error", clean(error.getMessage(), "The built-in phone tunnel is reconnecting.")); }
-            if (localMode && !stopping) main.postDelayed(this::refreshLocalTunnel, 4000);
-        });
+    private void scheduleLocalRefresh(int attempt) {
+        main.postDelayed(() -> {
+            if (attempt == generation && localMode) requests.execute(() -> checkLocalTunnel(attempt, false));
+        }, 4000);
     }
 
     private void publishLocalTunnel(JSONObject tunnel) {
@@ -248,7 +276,15 @@ public final class AgentLinkRelayService extends Service {
         Intent event = new Intent(ACTION_EVENT).setPackage(getPackageName()).putExtra("kind", "localRequest")
             .putExtra("id", id).putExtra("method", method).putExtra("path", path)
             .putExtra("authorization", authorization).putExtra("body", body).putExtra("deviceId", deviceId);
-        sendBroadcast(event);
+        // After an update the service can restart before the WebView. Only wait
+        // for a long poll when a live page actually accepted this request.
+        sendOrderedBroadcast(event, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent request) {
+                if (getResultCode() != android.app.Activity.RESULT_OK) {
+                    respondLocal(id, "{\"status\":503,\"body\":{\"error\":\"Open HexiGrid on the phone to resume Link.\"}}");
+                }
+            }
+        }, main, android.app.Activity.RESULT_CANCELED, null, null);
     }
 
     private void startInForeground() {
@@ -283,7 +319,7 @@ public final class AgentLinkRelayService extends Service {
         loginUrl = "";
         getSharedPreferences("hexigrid-link-local", MODE_PRIVATE).edit().putBoolean("enabled", false).apply();
         try { AgentLinkRelayStore.setEnabled(this, false); } catch (RuntimeException ignored) { }
-        if (stopLocalTunnel) requests.execute(() -> { try { TailnetTunnel.stop(); } catch (Exception ignored) { } });
+        if (stopLocalTunnel) requests.execute(() -> { try { TailnetTunnel.stop(); } catch (Exception | LinkageError ignored) { } });
         if (localServer != null) { localServer.close(); localServer = null; }
         WebSocket current = socket; socket = null;
         activeSocket = null;
@@ -306,7 +342,13 @@ public final class AgentLinkRelayService extends Service {
         if (activeSocket == current) activeSocket = null;
         if (current != null) current.cancel();
         if (localServer != null) { localServer.close(); localServer = null; }
-        if (instance == this) instance = null;
+        if (instance == this) {
+            instance = null;
+            localMode = false;
+            loginUrl = "";
+            relayUrl = "";
+            if (!"error".equals(status)) { status = "stopped"; statusDetail = ""; }
+        }
         super.onDestroy();
     }
 

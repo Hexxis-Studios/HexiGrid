@@ -42,6 +42,22 @@ test('Android setup directs agents to signed Link without copying local or deskt
   assert.doesNotMatch(prompt, /localhost|host\.example|agent-interface|same tailnet/);
 });
 
+test('standalone setup uses the browser workspace instead of promising a server or a pairing host', async () => {
+  const window = {};
+  const prompts = await loadPrompts('https://workspace.example.org', window);
+  const text = prompts.connectHexiGridFor({ standaloneBrowser: true, tailnet: { running: true, url: 'https://host.example.ts.net' } });
+  assert.match(text, /standalone browser/);
+  assert.match(text, /Add connection/);
+  assert.match(text, /Paired agents.*Android or desktop/);
+  assert.doesNotMatch(text, /host\.example|workspace\.example|\/api\/|Keep phone online|command-line agent|same tailnet/);
+  window.HexiGridStandalone = { isActive: () => true };
+  assert.equal(prompts.connectHexiGrid, text);
+  assert.equal(prompts.connectHexiGridFor(null), text);
+  window.HexiGridAndroidProviderHttp = {};
+  assert.match(prompts.connectHexiGrid, /Android app/);
+  assert.doesNotMatch(prompts.connectHexiGrid, /command-line agent|agent-interface|https:\/\/workspace/);
+});
+
 test('setup respects existing agents, model consent and chat-specific approval choices', async () => {
   const { connectHexiGrid } = await loadPrompts();
   assert.match(connectHexiGrid, /reuse its Link.*Pair an existing agent.*Sync my Ilander.*keep its model and identity/i);

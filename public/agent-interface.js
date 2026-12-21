@@ -24,6 +24,7 @@
   }
   const interfaceRoot = document.querySelector('#agentInterface');
   const phoneDialog = window.frameElement?.closest?.('dialog#phoneWorkbench');
+  const nativePhone = Boolean(phoneDialog?.ownerDocument.defaultView.HexiGridAndroidProviderHttp);
   if (phoneDialog) {
     document.querySelector('header a[href="/"]').hidden = true;
     const manifestLink = document.querySelector('header a[href="/api/agent-interface"]');
@@ -454,7 +455,8 @@
     latestManifest = manifest;
     latestState = state;
     workspaceContent.hidden = false;
-    codexDeliveryReview.render(state.codexDeliveries || []);
+    const standalone = manifest.platform?.standaloneBrowser === true;
+    if (!standalone) codexDeliveryReview.render(state.codexDeliveries || []);
     document.querySelector('#agentUnlock').hidden = true;
     const links = connectedLinks(state);
     const bridge = state.settings.desktopBridge || state.desktopBridge || {};
@@ -462,18 +464,20 @@
     const online = links.filter((link) => (link.heartbeat?.state || link.status) === 'online').length;
     document.querySelector('#agentStatus').classList.remove('error');
     const presence = window.HexiGridViewRenderers.linkPresence(activeLink || {});
-    const sessionLabel = phoneDialog ? 'Manage on your computer' : !bridge.enabled ? 'Off' : !activeLink ? 'No authorized Link' : presence.state !== 'online' ? `Enabled · ${presence.label.toLowerCase()}` : bridge.agentControlActive ? 'Agent control active' : 'Session active · owner control';
+    const sessionLabel = standalone ? 'Manage on your computer' : !bridge.enabled ? 'Off' : !activeLink ? 'No authorized Link' : presence.state !== 'online' ? `Enabled · ${presence.label.toLowerCase()}` : bridge.agentControlActive ? 'Agent control active' : 'Session active · owner control';
     const checkedAt = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(new Date());
-    const linkSummary = state.phoneLinkUnavailable
+    const linkSummary = standalone && !nativePhone ? 'Pair in the Android or desktop app' : state.phoneLinkUnavailable
       ? phoneDialog?.ownerDocument.defaultView.HexiGridStandalone?.isTemporarySession?.()
         ? 'Phone Link is off for shared sessions. On your own device, choose Personal when signing in.'
         : 'Phone Link unavailable. Check Paired agents on this device.'
       : `${links.length} paired · ${online} online`;
-    document.querySelector('#agentStatus').innerHTML = `<h2>Workspace connected</h2><dl class="workspace-snapshot"><div><dt>Session</dt><dd>${phoneDialog ? 'Phone workspace' : state.security?.standaloneBrowser ? 'Browser vault' : 'Signed-in owner'}</dd></div><div><dt>Agent Links</dt><dd>${escape(linkSummary)}</dd></div><div><dt>Computer session</dt><dd>${escape(sessionLabel)}</dd></div></dl><small>Updated ${escape(checkedAt)}</small>${activeLink ? `<p class="connection-contact">${escape(presence.detail)}</p>` : ''}`;
+    document.querySelector('#agentStatus').innerHTML = `<h2>Workspace connected</h2><dl class="workspace-snapshot"><div><dt>Session</dt><dd>${nativePhone ? 'Phone workspace' : standalone ? 'Browser vault' : 'Signed-in owner'}</dd></div><div><dt>Agent Links</dt><dd>${escape(linkSummary)}</dd></div><div><dt>Computer session</dt><dd>${escape(sessionLabel)}</dd></div></dl><small>Updated ${escape(checkedAt)}</small>${activeLink ? `<p class="connection-contact">${escape(presence.detail)}</p>` : ''}`;
     document.querySelector('#agentRules').innerHTML = manifest.operatingRules.map((rule) => `<li>${escape(rule)}</li>`).join('');
     document.querySelector('#agentPolicy').innerHTML = `<div><dt>Approval profile</dt><dd><code>${escape(state.settings.approvalPolicy)}</code></dd></div><div><dt>Default model</dt><dd><code>${escape(state.settings.model || 'not-configured')}</code></dd></div><div><dt>Secret values exposed</dt><dd>No</dd></div>`;
-    renderCodexRelaySettings(state);
-    renderDesktopBridge(state);
+    if (!standalone) {
+      renderCodexRelaySettings(state);
+      renderDesktopBridge(state);
+    }
     document.querySelector('#agentProviders').innerHTML = records(state.providers || [], (provider) => `<article class="record" data-provider-id="${escape(provider.id)}"><strong>${escape(provider.name)}</strong><small>${escape(provider.kind || (provider.local ? 'local' : 'cloud'))} · ${provider.modelIds?.length || 0} models · ${provider.hasKey ? 'key configured' : providerNeedsKey(provider) ? 'key required before chat' : 'no key required'}</small></article>`);
     document.querySelector('#agentRoster').innerHTML = records(window.HexiGridViewRenderers.orderAgents(state.agents || [], state.agentLinks || []), (agent) => `<article class="record" data-agent-id="${escape(agent.id)}"><strong>${escape(agentLabel(agent, state.agents || []))}</strong><small>model <code>${escape(rosterModel(agent, state))}</code> · ${escape(rosterStanding(agent, state))}</small></article>`);
     const workRecords=window.HexiGridViewRenderers.agentWorkRecords(state);
@@ -483,7 +487,7 @@
     document.querySelector('#agentReceipts').innerHTML = records((state.receipts || []).slice(0, 20), (receipt) => `<article class="record" data-receipt-id="${escape(receipt.id)}"><strong>${escape(receipt.status || 'unknown')} · ${escape(receipt.action)}</strong><small>${escape(receipt.detail)}</small><code>${escape(receipt.id || 'ID not recorded')}</code><small>Permission: ${escape(receipt.capability || 'not recorded')} · Agent: ${escape(receipt.agentId || 'not recorded')}</small></article>`);
     if (catalogChanged) renderActionCatalog();
     if (firstSnapshot && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
-    window.HexiGridWakeWordUI?.sync?.({ request, state });
+    if (!standalone) window.HexiGridWakeWordUI?.sync?.({ request, state });
   }
 
   let rosterStream;
@@ -625,7 +629,22 @@
         return;
       }
       const [manifest, state] = await Promise.all([request('/api/agent-interface'), request('/api/bootstrap')]);
-      if (phoneDialog) {
+      if (phoneDialog && (!phoneDialog.open || !phoneDialog.isConnected)) return;
+      if (manifest.platform?.standaloneBrowser) {
+        for (const id of ['codex-routing', 'computer-access', 'voice-activation', 'memory-sharing', 'agent-tasks', 'hexikeys-addon']) {
+          document.getElementById(id).hidden = true;
+          const sectionLink = document.querySelector('a[href="#' + id + '"]');
+          if (sectionLink) sectionLink.hidden = true;
+        }
+        document.querySelector('#workbenchHostHelp').hidden = false;
+        document.querySelector('#agent-usage > p').textContent = 'Requests recorded by HexiGrid on this device. Refresh workspace to update the totals.';
+        const link = document.querySelector('header a[href="/api/agent-interface"]');
+        if (link) {
+          link.href = '#api-actions';
+          link.textContent = 'API actions';
+        }
+      }
+      if (nativePhone) {
         // Bootstrap deliberately omits native phone connections. Don't turn
         // an unavailable phone Link service into a false zero-pairings report.
         const links = await request('/api/agent-links?messages=0').catch(() => null);
@@ -634,9 +653,13 @@
         state.phoneLinkUnavailable = !Array.isArray(links?.connections);
       }
       render(manifest, state);
-      monitorRoster();
-      void refreshWorkbenchPool();
-      await Promise.allSettled([refreshMemoryReview(), memorySharing.refresh(), memoryRecall.refresh()]);
+      const refreshes = [refreshMemoryReview(), memoryRecall.refresh()];
+      if (!manifest.platform?.standaloneBrowser) {
+        monitorRoster();
+        void refreshWorkbenchPool();
+        refreshes.push(memorySharing.refresh());
+      }
+      await Promise.allSettled(refreshes);
     } catch (error) {
       const locked = error.status === 401;
       if (locked) hideWorkspaceSnapshot();
@@ -668,6 +691,7 @@
 
   memoryReview = window.HexiGridViewRenderers.createMemoryReview({ root: document.querySelector('#memory-review'), request, agents: () => latestState?.agents || [] });
   memoryRecall = window.HexiGridViewRenderers.createMemoryRecall({ root: document.querySelector('#memory-recall'), request,
+    hasComputerHost: () => !latestManifest?.platform?.standaloneBrowser,
     onEditSettled() { refreshChangedSkills(true); refreshChangedMemories(true); },
     typeLabel: id => latestState?.settings?.neuralMapTypes?.types?.find(type => type.id === id)?.label || '',
     mapTypes: () => latestState?.settings?.neuralMapTypes?.types || [],

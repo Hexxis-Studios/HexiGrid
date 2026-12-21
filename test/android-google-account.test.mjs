@@ -50,6 +50,25 @@ test('Android Drive stays with the verified account and sends its access token o
   assert.deepEqual(fetches, ['www.googleapis.com']);
 });
 
+test('Android distinguishes Drive storage from renewed consent and accepts permitted statuses', async () => {
+  const uid = 'fixture';
+  let response;
+  const google = createAndroidGoogleAccount({
+    status: async () => ({ available: true, account: { uid } }),
+    authorizeDrive: async () => ({ uid, accessToken: 'fixture' }),
+  }, async () => response);
+  const request = await google.openDriveRequest({ uid });
+  const url = 'https://www.googleapis.com/drive/v3/files';
+  response = Response.json({ error: { errors: [{ reason: 'storageQuotaExceeded' }] } }, { status: 403 });
+  await assert.rejects(request(url), { code: 'GOOGLE_DRIVE_FULL' });
+  response = Response.json({ error: { details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }] } }, { status: 403 });
+  await assert.rejects(request(url), { code: 'GOOGLE_DRIVE_CONSENT' });
+  response = new Response('', { status: 401 });
+  await assert.rejects(request(url), { code: 'GOOGLE_DRIVE_CONSENT' });
+  response = new Response('', { status: 404 });
+  assert.equal(await request(url, {}, [404]), response);
+});
+
 test('Android routes only authorized Drive ranges through the native downloader', async () => {
   const uid = 'fixture-native-owner';
   const calls = [];

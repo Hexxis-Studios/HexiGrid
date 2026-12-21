@@ -1,3 +1,4 @@
+import './creation-routes.js';
 import { scanContinuitySecrets, stableContinuityJson } from './continuity-security.mjs';
 import { normalizeContextScope } from './dated-memory-schema.mjs';
 import { mediaRecordKey, projectWorkspaceMedia } from './workspace-media.mjs';
@@ -304,6 +305,7 @@ function portableProvider(provider) {
     .filter(capability => ['chat', 'image', 'speech', 'realtime'].includes(capability)))];
   const workspaceKey = provider.apiStyle === 'chatgpt-plan' && chatGPTWorkspaceKey(provider);
   return { ...pick(provider, PROVIDER_FIELDS), baseUrl: url.href.replace(/\/$/, ''), capabilities,
+    ...globalThis.HexiGridCreationRoutes.savedKinds(provider, provider.modelIds),
     ...(workspaceKey ? { chatGPTWorkspaceKey: workspaceKey } : {}) };
 }
 
@@ -1229,6 +1231,9 @@ export function applyGoogleWorkspaceRecordChanges(workspace, changes, { busyChat
         revokedAt: link.status === 'connected' ? null : link.revokedAt,
       }, profile);
       delete next.restoreLinkSyncPending;
+      // The saved reply route belongs to this device's original chat pairing.
+      if (existing?.tokenHash !== link.tokenHash || existing?.agentId !== link.agentId ||
+          link.status !== 'connected' || link.purpose === 'profile-return') delete next.resumeProfileModel;
       // Preflight and commit run separately. Never edit a live array through a shallow preflight copy.
       if (existingIndex >= 0) workspace.agentLinks = workspace.agentLinks.map((item, i) => i === existingIndex ? next : item);
       else workspace.agentLinks = [...(workspace.agentLinks || []), next];

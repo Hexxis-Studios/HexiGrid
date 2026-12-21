@@ -19,7 +19,7 @@ import * as chatModes from '../public/chat-work-mode.mjs';
 const read = (file) => readFile(new URL(`../public/${file}`, import.meta.url), 'utf8');
 const readAndroid = (file) => readFile(new URL(`../mobile-android/${file}`, import.meta.url), 'utf8');
 const baseContext = (extra = {}) => vm.createContext({
-  window: {}, crypto: webcrypto, TextEncoder, TextDecoder, Uint8Array, structuredClone,
+  window: {}, setTimeout, clearTimeout, crypto: webcrypto, TextEncoder, TextDecoder, Uint8Array, structuredClone,
   btoa: (value) => Buffer.from(value, 'binary').toString('base64'),
   atob: (value) => Buffer.from(value, 'base64').toString('binary'),
   URL, AbortSignal, AbortController, location: { origin: 'https://hexigrid.example', protocol: 'https:' },
@@ -199,7 +199,13 @@ test('Android restores its Google workspace with agents, chat history, and setti
   assert.equal(saved.rooms[0].messages[1].attachmentRef, 'device-only');
   assert.equal(records.records[key], undefined);
   await assert.rejects(request('/api/workspace-sync/records', 'PUT', edits), { status: 409 });
+  // The same encrypted documents must remain accessible without a native phone file picker.
+  delete context.HexiGridAndroidWorkspace;
   assert.equal((await request('/api/workspace/tree', 'GET')).entries[0].path, '/Notes');
+  const search = await request('/api/workspace/search', 'POST', { query: 'desktop FILE' });
+  assert.equal(search.matches[0].citation, '/Notes/Fixture.md:1-1');
+  assert.equal(search.matches[0].excerpt, '1: Desktop file');
+  await assert.rejects(request('/api/workspace/search', 'POST', { query: 'x' }), { status: 400 });
   assert.equal((await request('/api/workspace/tree?path=/Notes', 'GET')).entries[0].path, '/Notes/Fixture.md');
   const document = await request('/api/workspace/file?path=/Notes/Fixture.md', 'GET');
   assert.equal(document.content, 'Desktop file');
@@ -372,6 +378,11 @@ test('standalone chat mode changes apply to the whole conversation', async () =>
   await request('/api/auth/setup', 'POST', { password: 'public-disposable-QA-fixture-only' });
   await request('/api/settings', 'PATCH', { workMode: 'build' });
   const { agent: first } = await request('/api/agents', 'POST', { name: 'QA first agent by Codex' });
+  const desktopOnly = error => error.status === 409 && error.body.platformUnavailable === true && /desktop app/.test(error.message);
+  await assert.rejects(request('/api/settings', 'PATCH', { subagents: { enabled: true } }), desktopOnly);
+  await assert.rejects(request('/api/agents', 'POST', { name: 'Unavailable', autonomyEnabled: true }), desktopOnly);
+  await assert.rejects(request('/api/agents/' + first.id, 'PATCH', { name: 'Uncommitted', autonomyEnabled: true }), desktopOnly);
+  assert.equal((await request('/api/bootstrap', 'GET')).agents.find(item => item.id === first.id).name, first.name);
   const { agent: second } = await request('/api/agents', 'POST', { name: 'QA second agent by Codex' });
   const { room } = await request('/api/rooms', 'POST', { name: 'QA mode isolation by Codex', agentIds: [first.id, second.id] });
   const { room: otherRoom } = await request('/api/rooms', 'POST', { name: 'QA other chat by Codex', agentIds: [first.id] });
@@ -478,6 +489,12 @@ test('Android standalone workspace opens without waiting for the optional Compan
   assert.equal(Array.isArray(snapshot.agentLinks), true);
   assert.equal(snapshot.agentLinks.length, 0);
   assert.equal(companionReads, 0);
+  saved.agents.push({id:'saved',name:'Saved',transport:'browser'});
+  context.HexiGridAndroidAgentLink.connectionSummaries = async state => [{id:'link', agentId:state.agents.at(-1).id}];
+  assert.equal((await context.HexiGridStandalone.request('/api/bootstrap')).agentLinks[0].agentId, 'saved');
+  assert.equal(companionReads, 0);
+  context.HexiGridAndroidAgentLink.connectionSummaries = async () => { throw new Error('Storage unavailable'); };
+  assert.equal((await context.HexiGridStandalone.request('/api/bootstrap')).agentLinks.length, 0);
 });
 
 test('Android PIN unlock uses the protected device key and Lock preserves the signed-in account', async () => {
@@ -813,6 +830,7 @@ test('direct browser provider adapter discovers models and sends generation with
     return new Response(JSON.stringify({ output_text: 'connected', usage: { input_tokens: 2, output_tokens: 1 } }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
   const context = baseContext({ fetch, Response }); context.window = context;
+  vm.runInContext(await read('creation-routes.js'), context);
   vm.runInContext(await read('browser-providers.js'), context);
   const provider = { baseUrl: 'https://provider.example/v1', apiStyle: 'openai-responses' };
   const discovery = await context.HexiGridBrowserProviders.discover(provider, 'browser-key');
@@ -972,7 +990,7 @@ test('standalone evaluator runs and stores current and candidate instructions in
   assert.doesNotMatch(completions.at(-1).messages[0].content, /shared group room/);
 
   context.document = new EventTarget();
-  vm.runInContext((await readAndroid('android-owner-memory.js')).replace(
+  vm.runInContext((await read('standalone-memory.js')).replace(
     "await import('/evaluation-fingerprints.mjs')", 'window.__qaEvaluationFingerprints'), context);
   await context.HexiGridStandalone.request('/api/settings', { method: 'PATCH', body: JSON.stringify({ approvalPolicy: 'full' }) });
   const draftText = 'Check both delivery timestamps before answering.';
@@ -1298,7 +1316,7 @@ test('Android standalone runtime persists owner notes through its encrypted work
   };
   const context = baseContext({ document: { addEventListener() {}, querySelector: () => null } }); context.window = context;
   context.HexiGridBrowserVault = vault;
-  vm.runInContext(await readAndroid('android-owner-memory.js'), context);
+  vm.runInContext(await read('standalone-memory.js'), context);
   vm.runInContext(await read('standalone-runtime.js'), context);
   await context.HexiGridStandalone.request('/api/auth/setup', { method: 'POST', body: JSON.stringify({ password: 'long Android passcode' }) });
   const { agent } = await context.HexiGridStandalone.request('/api/agents', { method: 'POST', body: JSON.stringify({ name: 'Phone agent' }) });
@@ -1316,12 +1334,13 @@ test('Android standalone runtime persists owner notes through its encrypted work
   assert.equal(saved.receipts.some(receipt => receipt.action === 'memory:owner-note-create' && !receipt.detail.includes('Phone notes remain encrypted')), true);
 });
 
-test('direct-browser failure is explicit and is the only point that offers fallback', async () => {
+test('direct browser network failure points to the provider address and browser support', async () => {
   const context = baseContext({ fetch: async () => { throw new TypeError('CORS'); } }); context.window = context;
+  vm.runInContext(await read('creation-routes.js'), context);
   vm.runInContext(await read('browser-providers.js'), context);
   await assert.rejects(
     () => context.HexiGridBrowserProviders.discover({ baseUrl: 'https://blocked.example/v1', apiStyle: 'openai-chat' }, 'key'),
-    (error) => error.code === 'DIRECT_BROWSER_UNAVAILABLE' && /user-owned relay|paired HexiGrid host/.test(error.message)
+    (error) => error.code === 'DIRECT_BROWSER_UNAVAILABLE' && /address.*accepts connections from this browser/.test(error.message)
   );
 });
 
@@ -1354,19 +1373,25 @@ test('standalone provider chat dispatch requires the provider chat capability', 
   const start = runtime.indexOf('function routeForModel(state, modelId) {');
   const end = runtime.indexOf('\n  function addReceipt(', start);
   assert.ok(start >= 0 && end > start);
-  const routeForModel = vm.runInNewContext(`${runtime.slice(start, end)}; routeForModel`);
-  const provider = { id: 'scope-test', capabilities: ['image'], modelIds: ['image-only'] };
+  const context = baseContext();
+  context.window = context;
+  vm.runInContext(await read('creation-routes.js'), context);
+  const routeForModel = vm.runInContext(`${runtime.slice(start, end)}; routeForModel`, context);
+  const provider = { id: 'scope-test', baseUrl: 'https://api.x.ai/v1', apiStyle: 'openai-chat', capabilities: ['image'], modelIds: ['image-only'] };
   const state = { providers: [provider] };
   assert.equal(routeForModel(state, 'provider:scope-test:image-only'), null);
   provider.capabilities.push('chat');
-  assert.equal(routeForModel(state, 'provider:scope-test:image-only').model, 'image-only');
+  provider.modelIds.push('chat-model', 'grok-imagine-image');
+  assert.equal(routeForModel(state, 'provider:scope-test:grok-imagine-image'), null);
+  assert.equal(routeForModel(state, 'provider:scope-test:chat-model').model, 'chat-model');
   delete provider.capabilities;
-  assert.equal(routeForModel(state, 'provider:scope-test:image-only').model, 'image-only', 'legacy provider records default to chat');
+  assert.equal(routeForModel(state, 'provider:scope-test:chat-model').model, 'chat-model', 'legacy provider records default to chat');
 });
 
 test('direct browser provider errors cannot reflect secrets or untrusted response text', async () => {
   const fetch = async () => new Response(JSON.stringify({ error: { message: 'reflected browser-key and hostile text' } }), { status: 500, headers: { 'content-type': 'application/json' } });
   const context = baseContext({ fetch, Response }); context.window = context;
+  vm.runInContext(await read('creation-routes.js'), context);
   vm.runInContext(await read('browser-providers.js'), context);
   await assert.rejects(
     () => context.HexiGridBrowserProviders.discover({ baseUrl: 'https://provider.example/v1', apiStyle: 'openai-chat' }, 'browser-key'),

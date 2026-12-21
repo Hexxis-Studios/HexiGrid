@@ -736,7 +736,7 @@
                       <button type="button" id="createInChat" title="Ask an agent to generate an image, video or music">Create media</button>
                       <button type="button" data-action="manage-room-members">Manage responders</button>
                       <div id="chatComputerSharing" hidden></div>
-                      <button type="button" data-view-target="workspace" title="Search project files on the workspace computer, then choose Use in chat to add a text excerpt to your draft">Use text from Workspace files</button>
+                      <button type="button" data-view-target="workspace" title="Search workspace files, then choose Use in chat to add a text excerpt to your draft">Use text from Workspace files</button>
                       <button type="button" data-task-from-chat>Draft a task</button>
                     </div>
                   </details>
@@ -851,7 +851,7 @@
                   <option value="free-only">Free only</option>
                   <option value="free-and-plans">Free + connected plans</option>
                   <option value="all-models">All models including paid APIs</option>
-                </select><small class="help">Free + connected plans allows ChatGPT and ChatGPT-backed Codex. Account limits and credits apply. Separately billed APIs stay blocked.</small></label>
+                </select><small class="help">Free + connected plans allows ChatGPT, Codex signed in with ChatGPT, and Claude Code signed in with a Claude subscription. Account limits and credits apply. Separately billed APIs stay blocked.</small></label>
               <label>Assistant model<select
                   id="defaultModelSelect"
                   class="large-select"
@@ -1337,10 +1337,10 @@ HexiGrid safe terminal. Type help to see available commands.</pre
               <div class="eyebrow">OWNER CONTROLS</div>
               <h3>Always available to you</h3>
               <div class="hard-stop-list">
-                <span>Pause or stop tasks</span
-                ><span>Stop an iLands Runner</span
-                ><span>Disable plugins and MCP tools</span
-                ><span>Revoke signed-in sessions</span
+                <span data-desktop-action>Pause or stop tasks</span
+                ><span data-desktop-action>Stop an iLands Runner</span
+                ><span data-desktop-action>Disable plugins and MCP tools</span
+                ><span data-desktop-action>Revoke signed-in sessions</span
                 ><span>Review action receipts</span>
               </div>
               <p class="panel-copy">
@@ -1738,7 +1738,8 @@ HexiGrid safe terminal. Type help to see available commands.</pre
                 <label for="agentApprovalPolicy">Agent access<select id="agentApprovalPolicy" aria-describedby="agentApprovalHelp"></select></label>
                 <p id="agentApprovalHelp" class="help" aria-live="polite"></p>
               </div>
-              <div><label class="checkbox-control"><input type="checkbox" id="agentAutonomy" aria-describedby="agentAutonomyHelp" /> Autonomous activity</label>
+              <p class="help" id="agentAutonomyDesktop" hidden>To let this agent work between chats, open its profile in the desktop app and turn on Autonomous activity. Keep that computer awake.</p>
+              <div id="agentAutonomyControls"><label class="checkbox-control"><input type="checkbox" id="agentAutonomy" aria-describedby="agentAutonomyHelp" /> Autonomous activity</label>
               <p class="help" id="agentAutonomyHelp">While HexiGrid is running, this agent can choose goals, work on projects and start conversations within its saved permissions and your approval settings. Check-ins can use plan or service credits even if the agent stays silent.</p>
               <label class="checkbox-control" id="agentAutonomyMeteredRow" hidden><input type="checkbox" id="agentAutonomyMetered" /> Allow pay-per-use models for independent work within my model policy and budget</label>
               <p class="help" id="agentAutonomyLinkHint" hidden>Enable Manage its tasks under Permissions → Chats &amp; team. The external agent needs a working connection and a way to receive check-ins.</p>
@@ -1747,7 +1748,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
                 <p class="help" id="agentAutonomyWakeHelp">Off by default. Requires autonomous activity and iLands chat delivery in Connection details. A wake can use credits even without a reply. Limit of one wake email every 6 hours across this iLander’s chats. Turning this off still allows Link check-ins and emails for your messages.</p>
               </div>
               <p class="help" id="agentAutonomyStatus" hidden></p></div>
-              <div id="agentLocalModelField"><label for="agentModel">Response model<select id="agentModel" aria-describedby="agentModelPolicyHint"></select></label><p id="agentModelPolicyHint" class="help" hidden>Manage model access in Connections → Available models. <button type="button" class="text-button" id="allowConnectedPlans" hidden>Allow free + connected plans for this workspace</button><span id="connectedPlansNotice" hidden> ChatGPT and Codex may use account credits after plan limits.</span></p><button type="button" class="text-button" id="agentModelConnection" hidden>Open account connection</button></div>
+              <div id="agentLocalModelField"><label for="agentModel">Response model<select id="agentModel" aria-describedby="agentModelPolicyHint"></select></label><p id="agentModelPolicyHint" class="help" hidden>Manage model access in Connections → Available models. <button type="button" class="text-button" id="allowConnectedPlans" hidden>Allow free + connected plans for this workspace</button><span id="connectedPlansNotice" hidden> Connected plans may use account credits after plan limits.</span></p><button type="button" class="text-button" id="agentModelConnection" hidden>Open account connection</button></div>
               <div id="agentFallbackModelField" hidden>
                 <label for="agentFallbackModel">Backup model<select id="agentFallbackModel" aria-describedby="agentFallbackModelHelp"></select></label>
                 <p id="agentFallbackModelHelp" class="microcopy">On a quota or rate limit, the backup provider receives the prompt and context. Charges may apply.</p>
@@ -1804,10 +1805,10 @@ HexiGrid safe terminal. Type help to see available commands.</pre
           </div>
 </div></details>
             <details id="agentConnectionDisclosure" class="agent-profile-section"><summary>Connection details</summary><div class="agent-profile-section-body">
-              <p class="microcopy">Existing paired Links keep their connection. Runner fields apply only to iLands Runner profiles.</p>
-              <label for="transport">Profile source<select id="transport"><option value="agent-link" disabled>Paired Agent Link</option><option value="local-opencode">Agent created in HexiGrid</option><option value="ilands-runner">iLands Runner</option></select></label>
-              <div class="form-grid two-col"><label for="harness">iLands Runner harness<select id="harness"><option value="codex">Codex</option><option value="claude-code">Claude Code</option></select></label><label for="ilandsAgentId">iLands agent ID<input id="ilandsAgentId" placeholder="Paste after iLands confirms the connection" /></label></div>
-              <label for="runnerHome">Runner home<input id="runnerHome" placeholder="C:&#92;private&#92;runner-agent-1" /></label>
+              <p class="microcopy" data-runner-setting>Existing paired Links keep their connection. Runner fields apply only to iLands Runner profiles.</p>
+              <label for="transport">Profile source<select id="transport"><option value="agent-link" disabled>Paired Agent Link</option><option value="local-opencode">Agent created in HexiGrid</option><option value="ilands-runner" data-runner-setting>iLands Runner</option></select></label>
+              <div class="form-grid two-col" data-runner-setting><label for="harness">iLands Runner harness<select id="harness"><option value="codex">Codex</option><option value="claude-code">Claude Code</option></select></label><label for="ilandsAgentId">iLands agent ID<input id="ilandsAgentId" placeholder="Paste after iLands confirms the connection" /></label></div>
+              <label for="runnerHome" data-runner-setting>Runner home<input id="runnerHome" placeholder="C:&#92;private&#92;runner-agent-1" /></label>
               <section id="ilandsChatEmailSetup" hidden>
                 <h4>iLands chat delivery</h4>
                 <ol>
@@ -1830,7 +1831,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
               </section>
               <label for="externalEmail"><span id="agentInboxLabel">Agent email</span><input id="externalEmail" type="email" maxlength="320" autocomplete="off" placeholder="Their working agent email address" /></label>
               <label id="ilandsChatEmailConfirmation" class="checkbox-control" hidden><input id="ilandsChatEmailEnabled" type="checkbox" disabled /> This sender is on my Ilander’s wake list. Send chat messages to their inbox.</label>
-              <label for="workspacePath">Workspace path<input id="workspacePath" placeholder="C:&#92;private&#92;HexiGrid&#92;agents&#92;atlas" /></label>
+              <label for="workspacePath" data-runner-setting>Workspace path<input id="workspacePath" placeholder="C:&#92;private&#92;HexiGrid&#92;agents&#92;atlas" /></label>
             </div></details>
             <details id="agentProjectContextDisclosure" class="agent-profile-section"><summary>Project access</summary><div class="agent-profile-section-body"><label id="savedAgentProjectFolder" for="agentProjectReadFolder" hidden>Project folder<input id="agentProjectReadFolder" placeholder="D:&#92;Projects&#92;My project" aria-describedby="agentWorkspaceFilesHelp" /></label><label for="agentWorkspaceFiles">Files for model context<textarea id="agentWorkspaceFiles" rows="4" aria-describedby="agentWorkspaceFilesHelp" placeholder="docs/architecture.md&#10;specs/chat-flow.md&#10;specs/product-brief.pdf&#10;specs/roadmap.xlsx"></textarea></label><label class="checkbox-control agent-profile-communication"><input id="agentShareWorkspaceWithModelProvider" type="checkbox" />Allow scoped excerpts to go to the selected cloud model</label><p class="help">Matching excerpts may be sent to the selected cloud model when enabled.</p><p id="agentWorkspaceFilesHelp" class="help">Set one local project root for this agent. File context stays on that scope; workspace read and write actions still use the agent’s grants and the active approval settings.</p></div></details>
             <details id="profileCreations" class="agent-profile-section" hidden><summary>Creations</summary><div class="creation-grid"></div></details>
@@ -2134,7 +2135,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
           <div class="auth-device-status"><span aria-hidden="true"></span>This device</div>
         </aside>
         <section class="auth-access-panel">
-          <div class="eyebrow">Private device sign-in</div>
+          <div class="eyebrow">Workspace sign-in</div>
           <h2 id="authTitle">Unlock your workspace</h2>
           <p id="authCopy">
             Your local data is protected by a passcode that never leaves this
@@ -2164,8 +2165,8 @@ HexiGrid safe terminal. Type help to see available commands.</pre
           </form>
           <fieldset id="authKeepLocalChoice" class="hidden">
             <legend>Is this a personal or shared device?</legend>
-            <label><input id="authKeepLocal" type="radio" name="deviceUse" value="personal"><span>Personal<small>Stay signed in and keep an encrypted copy here.</small></span></label>
-            <label><input id="authShared" type="radio" name="deviceUse" value="shared"><span>Shared<small>Temporary session. Sign out when done. No saved provider logins or phone Agent Link.</small></span></label>
+            <label><input id="authKeepLocal" type="radio" name="deviceUse" value="personal" autocomplete="off"><span>Personal<small>Keep your Google workspace on this device.</small></span></label>
+            <label><input id="authShared" type="radio" name="deviceUse" value="shared" autocomplete="off"><span>Shared<small>Use a temporary workspace. Sign out when done. Provider logins stay in this session.</small></span></label>
           </fieldset>
           <button
             class="secondary-button full-button hidden"

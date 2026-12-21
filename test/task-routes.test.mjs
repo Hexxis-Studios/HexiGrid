@@ -62,6 +62,15 @@ test('save a schedule once, wait for the due time and turn it off even during ap
     assert.equal(saved.nextRunAt, null);
     assert.ok(!saved.scheduleAwaitingApproval);
     assert.deepEqual(eligible(due + 3600000), []);
+    const resumedAt = Date.now();
+    const resumed = await qa.request({status:'running'}, 'PATCH', '/api/tasks/' + task.id);
+    assert.equal(resumed.status, 200);
+    assert.equal(qa.effects.runs.length, 0);
+    const next = Date.parse(resumed.body.task.nextRunAt);
+    assert.ok(next > resumedAt);
+    if (schedule.intervalSeconds === 3600) assert.ok(next >= resumedAt + 3600000);
+    assert.deepEqual(eligible(next - 1), []);
+    assert.deepEqual(eligible(next), [task.id]);
   }
 });
 
@@ -140,6 +149,18 @@ test('daily automation starts at the next chosen local time instead of running i
   const approved=await qa.request({status:'running',approved:true});
   assert.equal(approved.status,200);
   assert.equal(qa.effects.runs.length,1,'approving a due run executes that run');
+});
+
+test('a due interval approval runs once and initiative automation retains its immediate start', async () => {
+  for (const mode of ['due', 'initiative']) {
+    const qa = fixture('ask');
+    Object.assign(qa.task, { kind: 'automation', intervalSeconds: 3600,
+      ...(mode === 'due' ? { status:'waiting_approval', scheduleAwaitingApproval:true } : { initiativeMode:true }) });
+    const approved = await qa.request({ status:'running', approved:true });
+    assert.equal(approved.status, 200);
+    assert.equal(qa.effects.runs.length, 1);
+    assert.equal(qa.effects.runs[0].approved, true);
+  }
 });
 
 test('only a local owner can link an assignment to an active chat', async () => {

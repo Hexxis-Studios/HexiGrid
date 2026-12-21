@@ -247,7 +247,7 @@ public final class GoogleAccountPlugin extends Plugin {
         boolean interactive = Boolean.TRUE.equals(call.getBoolean("interactive", false));
         getActivity().runOnUiThread(() -> {
             FirebaseUser user = googleUser(auth());
-            if (user == null || !user.getUid().equals(uid)) { call.reject(GMAIL_SEND.equals(scope) ? "Sign in with the Google account used to send mail." : "Sign in with the Google account used for agent sync."); return; }
+            if (user == null || !user.getUid().equals(uid)) { call.reject(GMAIL_SEND.equals(scope) ? "Sign in with the Google account used to send mail." : "Sign in with the Google account linked to this workspace."); return; }
             if (pendingConsent != null) { call.reject("Finish the " + serviceName(pendingScope) + " request already open."); return; }
             String email = user.getEmail();
             var request = AuthorizationRequest.builder()
@@ -262,7 +262,7 @@ public final class GoogleAccountPlugin extends Plugin {
                         if (!result.hasResolution()) { finishAuthorization(call, uid, email, scope, result); return; }
                         if (!interactive) {
                             if (GMAIL_SEND.equals(scope)) call.reject("Gmail needs approval to send mail.", "GOOGLE_GMAIL_CONSENT_REQUIRED");
-                            else call.reject("Google Drive needs approval. Open agent sync to reconnect.", "GOOGLE_DRIVE_CONSENT_REQUIRED");
+                            else call.reject("Google Drive needs approval. Choose Retry workspace sync in Connections → Google Drive.", "GOOGLE_DRIVE_CONSENT_REQUIRED");
                             return;
                         }
                         PendingIntent resolution = result.getPendingIntent();

@@ -26,7 +26,7 @@ final class CompanionLocalServer implements Closeable {
     private final ServerSocket server;
     private final ExecutorService workers = Executors.newFixedThreadPool(8);
     private final ConcurrentHashMap<String, CompletableFuture<String>> pending = new ConcurrentHashMap<>();
-    private final AtomicLong sequence = new AtomicLong();
+    private static final AtomicLong sequence = new AtomicLong();
     private volatile boolean closed;
 
     CompanionLocalServer(Context context, int port, Handler handler) throws IOException {
@@ -99,6 +99,8 @@ final class CompanionLocalServer implements Closeable {
                 handler.request(id, request[0], path, authorization, new String(bytes, StandardCharsets.UTF_8));
                 JSONObject reply = new JSONObject(future.get(22, TimeUnit.SECONDS));
                 write(out, reply.optInt("status", 500), "application/json", reply.getJSONObject("body").toString().getBytes(StandardCharsets.UTF_8));
+            } catch (TimeoutException unavailable) {
+                write(out, 503, "application/json", "{\"error\":\"Open HexiGrid on the phone to resume Link.\"}".getBytes(StandardCharsets.UTF_8));
             } finally { pending.remove(id); }
         } catch (Exception ignored) { }
     }

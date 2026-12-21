@@ -73,6 +73,9 @@ test('phone owner accepts one encrypted pair, signed heartbeat and revokes that 
   const pairResponse = await decrypt(state.agentLinkInvites[0].secretHash, paired.message.payload.envelope);
   assert.equal(pairResponse.status, 201);
   assert.equal(pairResponse.body.orientation.appVersion, version);
+  assert.equal(pairResponse.body.orientation.connection.health.state, 'offline');
+  assert.deepEqual(pairResponse.body.orientation.available.map(item => item.capability), ['messages', 'status']);
+  assert.match(pairResponse.body.orientation.profileSyncHelp, /Profile sync is off/);
   assert.equal((await decrypt(state.agentLinkInvites[0].secretHash, duplicatePair.message.payload.envelope)).status, 401);
   assert.equal(state.agentLinks.length, 1, 'a simultaneous invitation reuse cannot create another Link');
   assert.deepEqual(pairResponse.body.connection.capabilities, ['messages', 'status']);
@@ -102,6 +105,8 @@ test('phone owner accepts one encrypted pair, signed heartbeat and revokes that 
   } })]);
   const heartbeatResponse = await decrypt(connection.tokenHash, heartbeat.message.payload.envelope);
   assert.equal(heartbeatResponse.status, 200);
+  assert.equal(heartbeatResponse.body.connection.heartbeat.state, 'online');
+  assert.equal(heartbeatResponse.body.connection.heartbeat.lastAt, timestamp);
   assert.equal(heartbeatResponse.body.ok, true);
   assert.equal(connection.transport, 'https');
   const queued = await host.queueMessage(connection.id, 'Hello from the owner');
@@ -128,12 +133,15 @@ test('phone owner accepts one encrypted pair, signed heartbeat and revokes that 
   const timeoutResponse = await host.processRelayMessage({ peerId, channel: 'companion', payload: { requestId: 'poll-3', phase: 'link', inviteId: invite.id, connectionId: connection.id, envelope: await encrypt(connection.tokenHash, timeoutRequest) } });
   assert.equal((await decrypt(connection.tokenHash, timeoutResponse.message.payload.envelope)).body.timedOut, true);
   const replyBody = { clientMessageId: 'qa-reply-123', text: 'Hello from the agent' };
-  const sendReply = async (body, nonce) => {
-    const pathname = '/agent-link/v1/messages';
+  const sendReply = async (body, nonce, pathname = '/agent-link/v1/messages') => {
     const request = { method: 'POST', pathname, body, headers: { authorization: `Bearer ${pairResponse.body.token}`, 'x-hexigrid-timestamp': timestamp, 'x-hexigrid-nonce': nonce, 'x-hexigrid-signature': await signature(pairResponse.body.token, 'POST', pathname, timestamp, nonce, body) } };
     const result = await host.processRelayMessage({ peerId, channel: 'companion', payload: { requestId: nonce, phase: 'link', inviteId: invite.id, connectionId: connection.id, envelope: await encrypt(connection.tokenHash, request) } });
     return decrypt(connection.tokenHash, result.message.payload.envelope);
   };
+  const unsupported = await sendReply({ kind: 'memory' }, 'qa-profile-sync', '/agent-link/v1/profile-sync');
+  assert.equal(unsupported.status, 403);
+  assert.equal(unsupported.body.error, pairResponse.body.orientation.profileSyncHelp);
+  assert.equal(connection.messages.length, 0);
   assert.equal((await sendReply(replyBody, 'qa-send-1')).status, 201);
   assert.equal((await sendReply(replyBody, 'qa-send-2')).body.duplicate, true);
   assert.equal((await sendReply({ ...replyBody, text: 'Different' }, 'qa-send-3')).status, 409);
@@ -171,7 +179,7 @@ test('phone owner accepts one encrypted pair, signed heartbeat and revokes that 
   const revoked = await reopened.revoke(connection.id);
   assert.equal(revoked.connection.status, 'revoked');
   assert.deepEqual(revoked.notifications, [{ peerId, message: { type: 'revoked', connectionId: connection.id } }]);
-  assert.equal(saves, 14);
+  assert.equal(saves, 15); // Includes the nonce of the signed unsupported profile request.
 });
 
 test('phone permission edits are scoped to the exact agent and roll back a failed protected save', async () => {

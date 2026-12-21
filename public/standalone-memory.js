@@ -29,9 +29,9 @@
     if (active.length !== 1 || active[0] !== agent) fail(409, 'More than one active profile uses this skill continuity identity.');
     return lineage.id;
   }
-  function requireSkillWrite(state, body) {
-    if (state.settings.workMode === 'plan') fail(403, 'Planning mode cannot change agent skills.');
-    if (!['setup', 'build', 'goal'].includes(state.settings.workMode)) fail(403, 'The active work mode does not permit skill changes.');
+  // These forms are direct owner edits. Only a chat action inherits the
+  // initiating room's mode, checked separately when capturing proposals.
+  function requireSkillWrite(body) {
     if (body.approved !== true) fail(409, 'Confirm this exact agent skill change.');
   }
   const bounded = (value, max, label, required = false) => {
@@ -210,7 +210,6 @@
   async function dispatch({ url, method, options, state, save, addActivity, addReceipt, writeMemory }) {
     async function persist(memory, previous, action) {
       const authorize = current => {
-        if (current.settings.workMode === 'plan') fail(403, 'Planning mode cannot change memories.');
         if (current.localRestoreVersion !== state.localRestoreVersion || !current.agents.some(agent => agent.id === memory.agentId)) {
           fail(409, 'The workspace or agent changed. Reopen the note before saving.');
         }
@@ -260,7 +259,7 @@
       if (method === 'POST') {
         const body = JSON.parse(options.body || '{}');
         if (Object.keys(body).some(key => !['name', 'whenToUse', 'procedure', 'successCheck', 'why', 'approved'].includes(key))) fail(400, 'Skill creation accepts only its procedure fields, a reason, and approval.');
-        requireSkillWrite(state, body);
+        requireSkillWrite(body);
         const previousLineage = agent.continuityLineage;
         const scopedLineage = skillLineage(agent, state, true);
         let record;
@@ -307,7 +306,7 @@
       if (method === 'POST' && skillItem[3] === 'revise') {
         const body = JSON.parse(options.body || '{}');
         if (Object.keys(body).some(key => !['changes', 'expectedRevision', 'why', 'approved'].includes(key))) fail(400, 'Skill revision accepts only changes, expectedRevision, a reason, and approval.');
-        requireSkillWrite(state, body);
+        requireSkillWrite(body);
         const revised = schema.reviseAgentSkill(record, body.changes, { expectedRevision: body.expectedRevision,
           agentId: agent.id, lineageId, by: 'owner:standalone-vault', why: body.why, at: new Date().toISOString() });
         const skill = schema.currentAgentSkill(revised);
@@ -353,7 +352,6 @@
         return { memories: memories.slice(0, 100).map(memory => atDepth(memory, depth)) };
       }
       if (method === 'POST') {
-        if (state.settings.workMode === 'plan') fail(403, 'Planning mode cannot change memories.');
         const memory = await create(JSON.parse(options.body || '{}'), agent.id, new Date().toISOString());
         return persist(memory, null, 'memory:owner-note-create');
       }
@@ -361,7 +359,6 @@
     }
     const confirmMatch = url.pathname.match(/^\/api\/memories\/([a-z0-9-]+)\/confirm$/);
     if (confirmMatch && method === 'POST') {
-      if (state.settings.workMode === 'plan') fail(403, 'Planning mode cannot confirm memories.');
       const body = JSON.parse(options.body || '{}');
       if (body.approved !== true) fail(400, 'Owner confirmation requires approved: true.');
       const current = state.memories.find(item => item.id === confirmMatch[1]);
@@ -386,7 +383,6 @@
     const current = state.memories.find(item => item.id === itemMatch[1]);
     if (!current) fail(404, 'Memory not found.');
     if (method === 'PATCH') {
-      if (state.settings.workMode === 'plan') fail(403, 'Planning mode cannot change memories.');
       const body = JSON.parse(options.body || '{}');
       const normalized = await normalize(current);
       if (!Number.isInteger(body.expectedRevision) || body.expectedRevision !== normalized.revisions.length) fail(409, 'Owner memory revision conflict; reload the current note.');
@@ -394,7 +390,6 @@
       return persist(updated, current, 'memory:owner-note-revise');
     }
     if (method === 'DELETE') {
-      if (state.settings.workMode === 'plan') fail(403, 'Planning mode cannot retire memories.');
       const body = JSON.parse(options.body || '{}');
       const normalized = await normalize(current);
       if (!Number.isInteger(body.expectedRevision) || body.expectedRevision !== normalized.revisions.length) fail(409, 'Owner memory revision conflict; reload the current note.');
@@ -410,13 +405,9 @@
         let desktopFacts, archiveWarning;
         if (options.url.pathname.startsWith('/api/agents/')) {
           try { desktopFacts = await window.HexiGridBrowserVault?.readDesktopFacts?.(options.state, decodeURIComponent(options.url.pathname.split('/')[3])); }
-          catch { archiveWarning = 'Windows backup facts could not be read. Local Android facts are still available.'; }
+          catch { archiveWarning = 'Saved desktop facts could not be read. Local facts are still available.'; }
         }
-        const writeMemory = (project, authorize, ...details) => options.writeMemory(project, current => {
-          if (current.settings.workMode === 'plan') fail(403, 'Planning mode cannot change memories.');
-          authorize(current);
-        }, ...details);
-        return await (await factMemory()).localFactRequest({ ...options, writeMemory, createLineage: newLineage, desktopFacts, archiveWarning });
+        return await (await factMemory()).localFactRequest({ ...options, createLineage: newLineage, desktopFacts, archiveWarning });
       }
       return await dispatch(options);
     }
@@ -429,30 +420,17 @@
   document.addEventListener('DOMContentLoaded', () => {
     const store = document.querySelector('#memoryRecallStore');
     if (store) {
-      store.value = 'notes';
-      store.dispatchEvent(new Event('change', { bubbles: true }));
       const section = store.closest('#humanMemoryRecall');
       const heading = section?.querySelector('.memory-review-heading h3');
       if (heading) heading.textContent = 'Saved context for each agent';
       const description = section?.querySelector('.memory-review-heading p');
-      if (description) description.textContent = 'Dated facts, private notes and versioned skills stay in this phone’s encrypted vault.';
+      if (description) description.textContent = 'Dated facts, private notes and versioned skills stay in this device’s encrypted vault.';
     }
     const help = document.querySelector('#memoryRecallStoreHelp');
     if (help) help.textContent = 'Relevant local facts, private notes and owner-confirmed skills can be included in direct model context while this vault is unlocked.';
     const pageDescription = document.querySelector('#view-memory .page-intro p');
-    if (pageDescription) pageDescription.textContent = 'Manage dated facts, private notes and reusable agent skills in this phone’s encrypted workspace.';
-    const quarantineReview = document.querySelector('#skillQuarantineReview');
-    if (quarantineReview) quarantineReview.hidden = true;
-    const healthCheck = document.querySelector('#memoryHealthCheck');
-    if (healthCheck) {
-      healthCheck.disabled = true;
-      const summary = healthCheck.closest('details')?.querySelector('summary');
-      if (summary) summary.textContent = 'Memory check · computer host required';
-      const status = document.querySelector('#memoryHealthStatus');
-      if (status) status.textContent = 'Memory checks are available from the HexiGrid computer host.';
-    }
-    const rollback = document.querySelector('#memoryRollbackPanel');
-    if (rollback) rollback.hidden = true;
+    if (pageDescription) pageDescription.textContent = 'Manage dated facts, private notes and reusable agent skills in this device’s encrypted workspace.';
+
   });
 
   window.HexiGridAndroidOwnerMemory = Object.freeze({ request,

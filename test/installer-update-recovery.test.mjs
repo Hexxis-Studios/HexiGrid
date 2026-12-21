@@ -172,9 +172,9 @@ async function runWorker({ cacheName, existing = [], failInstall = false }) {
     },
     async keys() { return [...entries.keys()]; },
     async delete(name) { return entries.delete(name); },
-    async match(request) {
+    async match(request, { cacheName } = {}) {
       const key = typeof request === 'string' ? request : new URL(request.url).pathname;
-      for (const store of entries.values()) if (store.has(key)) return store.get(key);
+      for (const [name, store] of entries) if ((!cacheName || name === cacheName) && store.has(key)) return store.get(key);
       return undefined;
     }
   };
@@ -196,11 +196,14 @@ test('service-worker version upgrade failure preserves the previous offline shel
 });
 
 test('successful worker activation retires old shell caches after the new version installs', async () => {
-  const { listeners, entries } = await runWorker({ cacheName: 'hexigrid-shell-v-new', existing: ['hexigrid-shell-v-old'] });
+  const { listeners, entries } = await runWorker({ cacheName: 'hexigrid-shell-v-new', existing: ['hexigrid-shell-v-old', 'other-app'] });
   let install; listeners.get('install')({ waitUntil(promise) { install = promise; } }); await install;
   assert.ok(entries.has('hexigrid-shell-v-old'));
+  let answer;
+  listeners.get('fetch')({ request: { method: 'GET', mode: 'navigate', url: 'https://hexigrid.local/' }, respondWith(response) { answer = response; } });
+  assert.equal(await (await answer).text(), 'new:/', 'only this worker’s shell can answer during activation');
   let activate; listeners.get('activate')({ waitUntil(promise) { activate = promise; } }); await activate;
-  assert.deepEqual([...entries.keys()], ['hexigrid-shell-v-new']);
+  assert.deepEqual([...entries.keys()], ['other-app', 'hexigrid-shell-v-new']);
   assert.ok(entries.get('hexigrid-shell-v-new').has('/app.js'));
 });
 

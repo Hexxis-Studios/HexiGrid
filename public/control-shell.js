@@ -112,7 +112,7 @@ document.querySelector('.main-content').append(hexikeysPage);
 document.querySelector('#pluginFiles').setAttribute('webkitdirectory', '');
 document.querySelector('#pluginFiles').setAttribute('directory', '');
 protectHostOnlyControls(document.querySelector('#pluginForm'), 'Install plugin bundles only on the computer running HexiGrid. Remote devices can review, enable, disable, and run already-installed capabilities within policy.');
-if (window.HexiGridAndroidProviderHttp && isStandaloneBrowser()) {
+if (isStandaloneBrowser()) {
   pluginRoot.querySelector('.plugin-workbench').classList.add('hidden');
   pluginRoot.insertAdjacentHTML('beforeend', `<section class="panel integration-module">
     <h3>Install plugins on your PC</h3>
@@ -123,6 +123,12 @@ if (window.HexiGridAndroidProviderHttp && isStandaloneBrowser()) {
 
 const subagentPanel = [...document.querySelectorAll('#view-access .panel')].find((panel) => panel.querySelector('.eyebrow')?.textContent === 'SUBAGENTS');
 if (subagentPanel && !subagentPanel.querySelector('#subagentsEnabled')) subagentPanel.insertAdjacentHTML('beforeend', '<label class="toggle-row"><span><strong>Allow subagents</strong><small>Agents may create focused helpers.</small></span><input id="subagentsEnabled" type="checkbox"></label><label class="range-row"><span>Maximum running at once</span><input id="subagentLimit" type="number" min="1" max="16" value="4"></label><button class="secondary-button full-button" data-action="save-subagents">Save subagent settings</button>');
+if (subagentPanel && isStandaloneBrowser()) {
+  for (const control of subagentPanel.querySelectorAll('label, button')) control.hidden = true;
+  subagentPanel.querySelector('.panel-copy').textContent = 'Set up parallel work and autonomous activity in the desktop app. Keep that computer awake for background work.';
+  for (const action of document.querySelectorAll('#view-access [data-desktop-action]')) action.hidden = true;
+  taskRoot.querySelector('#taskQuietHours').hidden = true;
+}
 
 const settingsGrid = document.querySelector('#view-settings .settings-grid');
 const securityPanel = document.createElement('div');

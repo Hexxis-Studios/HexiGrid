@@ -27,8 +27,8 @@ function workspaceDestinations(query) {
         kind:'setting', id:button.dataset.settingsSection, title, subtitle:'Open settings'
       });
     }
-    for (const { key, topic } of matchingGuides(guideTopics, query).slice(0, 3)) {
-      matches.push({ kind:'guide', id:key, title:topic.title, subtitle:topic.summary });
+    for (const { key, topic, answer } of matchingGuides(guideTopics, query).slice(0, 3)) {
+      matches.push({ kind:'guide', id:key, title:answer?.label || topic.title, subtitle:answer?.answer || topic.summary });
     }
   }
   // Defer directory walks and full-text file reads until the user chooses a scope.
@@ -138,7 +138,7 @@ async function openWorkspaceSearchResult(target) {
       item.dataset.view === id && !item.disabled && !item.closest('[hidden]'));
     button?.click();
   } else if (kind === 'guide') {
-    openGuideTopic(id);
+    openGuideTopic(id, query);
     const heading = $('#guideDrawerTitle');
     heading.tabIndex = -1;
     heading.focus({ preventScroll:true });

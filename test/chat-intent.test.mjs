@@ -115,6 +115,25 @@ for (const text of ['Build it', 'The second one', 'Actually, use option 2', 'Why
   });
 }
 
+test('the assistant, drafts and agent chat honor the same style without overriding opt-outs', () => {
+  const window = {};
+  runInNewContext(readFileSync(new URL('../public/on-device-chat.js', import.meta.url), 'utf8'), { window });
+  const { assistantPrompt, browserAgentMessages } = window.HexiGridBrowserChat;
+  const guide = { instructions: 'Use kitchen examples.', examples: [{ situation: 'When asked', prefer: 'A basil leaf' }] };
+  const settings = { communicationGuide: guide, approvalPolicy: 'ask' };
+  const chat = agent => browserAgentMessages({ room: { messages: [user('Hello')] }, settings, agent })[0].content;
+  for (const prompt of [assistantPrompt(settings), chat({})]) {
+    assert.match(prompt, /Use kitchen examples\.[\s\S]*A basil leaf/);
+  }
+  assert.match(assistantPrompt(settings), /Always ask/);
+  const preview = assistantPrompt(settings, { preview: true, guide: { instructions: 'Write in French.' } });
+  assert.match(preview, /Write in French/);
+  assert.doesNotMatch(preview, /kitchen|basil/);
+  assert.doesNotMatch(chat({ useGlobalCommunication: false }), /kitchen|basil/);
+  guide.enabled = false;
+  assert.doesNotMatch(assistantPrompt(settings) + chat({}), /kitchen|basil/);
+});
+
 test('a selection survives long discussions and repeated continuations on all chat paths', () => {
   const room = { messages: [user('Design a landing page'), agent('Here are the options'), agent('1. Amber 2. Jade'), user('The second one'),
     ...Array.from({length: 30}, () => agent('x'.repeat(6000))), user('Continue'), user('Do that')] };

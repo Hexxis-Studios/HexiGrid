@@ -44,6 +44,10 @@ for (const android of [true, false]) test(`${android ? 'Android model' : 'Deskto
   window.HexiGridLiveCall.renderCallDirectory();
   assert.match(node('#callDirectoryList').innerHTML, /data-direct-call="agent-a"/);
   assert.match(node('#callDirectoryList').innerHTML, /data-call-setup="agent-off"/);
+  assert.equal(window.HexiGridLiveCall.callingEnabled(state.data.agents[0]), true);
+  assert.equal(window.HexiGridLiveCall.callingEnabled(state.data.agents[1]), false);
+  assert.equal(window.HexiGridLiveCall.callingEnabled(null), false, 'new profiles keep the opt-in');
+  assert.equal(window.HexiGridLiveCall.callingEnabled({}), android, 'existing phone profiles keep their original availability');
   if (!android) {
     state.data.agents.push({ id: 'new-profile', name: 'New QA profile', transport: 'agent-link', avatarImage: 'qa-avatar' });
     state.data.agentLinks.push(
@@ -112,6 +116,8 @@ for (const android of [true, false]) test(`${android ? 'Android model' : 'Deskto
   click(end);
   assert.equal(roomCreates, 1);
   await window.HexiGridLiveCall.requestCallFromChat({ agentId: 'agent-a', roomId: 'room-1', transcriptDestination: 'new-chat' });
+  assert.doesNotMatch(node('#liveTranscript').innerHTML, /Hello/, 'a new call starts with a clean transcript');
+  assert.equal(node('#liveSaveTranscript').disabled, true);
   node('#liveMessageInput').value = 'Second call';
   listeners.submit({ target: { id: 'liveMessageForm' }, preventDefault() {} });
   await new Promise(resolve => setImmediate(resolve));
@@ -121,5 +127,7 @@ for (const android of [true, false]) test(`${android ? 'Android model' : 'Deskto
   assert.notEqual(state.data.rooms[0].name, state.data.rooms[1].name);
   assert.equal(state.data.rooms[0].messages[0].content, 'Hello');
   assert.equal(state.data.rooms[1].messages[0].content, 'Second call');
+  assert.match(node('#liveTranscript').innerHTML, /Second call/);
+  assert.doesNotMatch(node('#liveTranscript').innerHTML, />Hello</);
   click(end);
 });

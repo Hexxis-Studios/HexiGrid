@@ -51,6 +51,7 @@
       const responseHeaders = { 'content-type': (options.audio || options.driveRange) ? (result.contentType || 'application/octet-stream') : 'application/json' };
       if (options.driveRange && result.contentRange) responseHeaders['content-range'] = result.contentRange;
       if (result.requestId) responseHeaders['x-request-id'] = result.requestId;
+      if (result.retryAfter) responseHeaders['retry-after'] = result.retryAfter;
       return new Response([204, 205, 304].includes(result.status) ? null : responseBody, { status: result.status, headers: responseHeaders });
     } catch (error) {
       if (signal?.aborted) throw new DOMException('Request cancelled', 'AbortError');

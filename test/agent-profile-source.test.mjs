@@ -179,6 +179,51 @@ test('chat defaults reflect every responder and stay visible under a chat overri
   assert.equal(room.approvalPolicy, 'full', 'previewing defaults leaves the chat override intact');
 });
 
+test('standalone profile edits preserve the model while the phone Link controls chat routing', async () => {
+  const ui = await readFile(new URL('../public/agent-ui.js', import.meta.url), 'utf8');
+  const chat = await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8');
+  const link = { agentId: 'a', status: 'connected', capabilities: ['messages', 'status'] };
+  const data = { bridge: { standaloneBrowser: true }, agentLinks: [link] };
+  const context = vm.createContext({ state: { data } });
+  vm.runInContext(ui.slice(ui.indexOf('function usesPairedAgentModel('), ui.indexOf('function savedAgentProvider(')) +
+    chat.slice(chat.indexOf('function isLinkedRoomAgent('), chat.indexOf('function deviceReplyHint(')), context);
+  const local = { id: 'a', transport: 'browser', model: 'provider:local:chat', status: 'local_ready' };
+  const legacy = { ...local, transport: 'agent-link' };
+  for (const transport of ['browser', 'local-opencode']) {
+    const profile = { ...local, transport };
+    assert.equal(context.editedAgentTransport(profile, 'agent-link', data), transport);
+    assert.ok(context.isLinkedRoomAgent(profile));
+  }
+  link.capabilities = ['status'];
+  assert.equal(context.isLinkedRoomAgent(local), false);
+  assert.equal(context.isLinkedRoomAgent(legacy), false);
+  assert.equal(context.usesPairedAgentModel(legacy), false);
+  assert.equal(context.editedAgentTransport(legacy, 'local-opencode', data), 'browser');
+  assert.equal(context.editedAgentTransport(legacy, 'agent-link', data), 'browser');
+  assert.ok(context.isLinkedRoomAgent({ ...legacy, model: '' }));
+  assert.ok(context.isLinkedRoomAgent({ ...legacy, status: 'connected' }));
+  assert.ok(context.isLinkedRoomAgent({ ...legacy, bindings: { routes: [{ kind: 'agent-link' }] } }));
+  link.purpose = 'profile-return';
+  link.capabilities = ['own-profile-sync'];
+  assert.equal(context.isLinkedRoomAgent(legacy), false);
+  assert.equal(context.editedAgentTransport(legacy, 'agent-link', data), 'browser');
+  assert.ok(context.isLinkedRoomAgent({ ...legacy, status: 'connected' }));
+  delete link.purpose;
+  link.status = 'revoked';
+  assert.ok(context.isLinkedRoomAgent(legacy));
+  link.status = 'connected';
+  link.capabilities = ['messages'];
+  assert.ok(context.isLinkedRoomAgent(local));
+  data.bridge.standaloneBrowser = false;
+  link.capabilities = ['own-profile-sync'];
+  const desktop = { ...local, transport: 'local-opencode' };
+  assert.equal(context.isLinkedRoomAgent(desktop), false);
+  assert.equal(context.editedAgentTransport(desktop, 'agent-link', data), 'local-opencode');
+  assert.ok(context.isLinkedRoomAgent(legacy));
+  link.capabilities.push('messages');
+  assert.equal(context.editedAgentTransport(legacy, 'local-opencode', data), 'agent-link');
+});
+
 test('editing a paired profile preserves its Link source, including recovery from an old mislabeled save', async t => {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /option value="agent-link" disabled/);
@@ -284,6 +329,35 @@ test('editing a paired profile preserves its Link source, including recovery fro
   assert.equal($('#agentLocalModelField').hidden, false);
   assert.equal($('#agentProviderModelNote').hidden, true);
   assert.equal($('#agentMemoryDisclosure').open, false, 'ordinary edit resets previous disclosure state');
+  await t.test('phone grant changes refresh the open editor without replacing the saved model', () => {
+    const before = state.data.agentLinks;
+    const link = { agentId: item.id, authorizationStatus: 'connected', capabilities: ['messages', 'own-profile-sync'] };
+    state.data.agentLinks = [link];
+    state.data.bridge = { standaloneBrowser: true };
+    try {
+      context.refreshPhoneConnectionLabel(item.id);
+      assert.equal($('#transport').value, 'agent-link');
+      assert.equal($('#agentModel').disabled, true);
+      assert.doesNotMatch($('#agentCallingHelp').textContent, /microphone/);
+      link.capabilities = ['own-profile-sync'];
+      context.refreshPhoneConnectionLabel(item.id);
+      assert.match($('#agentConnectionSummary').textContent, /Chat off · Profile sync on/);
+      assert.equal($('#transport').value, 'local-opencode');
+      assert.equal($('#agentModel').disabled, false);
+      link.capabilities = [];
+      context.refreshPhoneConnectionLabel(item.id);
+      assert.match($('#agentConnectionSummary').textContent, /Profile sync off/);
+      link.capabilities = ['messages'];
+      context.refreshPhoneConnectionLabel(item.id);
+      assert.equal($('#agentConnectionSummary').textContent, 'Paired Agent Link');
+      assert.equal($('#agentModel').disabled, true);
+      assert.equal(item.transport, 'local-opencode');
+    } finally {
+      state.data.agentLinks = before;
+      delete state.data.bridge;
+      context.openAgentModal(item.id);
+    }
+  });
   await t.test('desktop Edit shows the iLands return path for this profile and keeps its model editable', () => {
     const originalModel = item.model;
     context.isHostBrowser = () => true;
@@ -297,6 +371,8 @@ test('editing a paired profile preserves its Link source, including recovery fro
     returning.agentId = item.id;
     context.openAgentModal(item.id);
     assert.match($('#agentConnectionSummary').textContent, /iLands connected for records only/);
+    assert.equal($('#agentAccessShortcut').hidden, false);
+    assert.equal($('#agentAccessShortcut').textContent, 'Permissions');
     assert.equal($('#transport').value, 'local-opencode');
     assert.equal($('#agentModel').disabled, false);
     assert.equal(item.model, 'provider:qa-account:gpt');

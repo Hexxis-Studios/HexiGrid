@@ -34,7 +34,9 @@ async function stopOwnedChild(child, timeoutMs = 5000) {
   let onExit;
   const exited = new Promise(resolve => { onExit = () => resolve(true); child.once('exit', onExit); });
   try {
-    child.kill();
+    // Windows terminates the process immediately on kill(), skipping workspace cleanup.
+    if (child.connected) child.disconnect();
+    else child.kill();
     const stopped = await Promise.race([exited, new Promise(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); })]);
     if (!stopped && child.exitCode === null && child.signalCode === null) throw new Error('The owned HexiGrid engine did not exit after shutdown was requested.');
   } finally { clearTimeout(timer); child.removeListener('exit', onExit); }
@@ -93,8 +95,8 @@ async function startEngine({ root, node, dataDir, browserElectron, googleDesktop
     PATH: `${path.dirname(node)}${path.delimiter}${process.env.PATH || ''}` };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH', 'HEXIGRID_AGENT_RELAY_PUBLIC_ORIGIN', 'HEXIGRID_RELEASE_MANAGER_ROOT']) delete env[key];
   env.HEXIGRID_MANAGED_DESKTOP = rememberPort ? '1' : '0';
-  // A managed Linux engine should also stop if its Electron parent crashes.
-  const parentIPC = rememberPort && process.platform === 'linux';
+  // The private parent channel also closes if the desktop shell crashes.
+  const parentIPC = rememberPort || process.platform === 'win32';
   env.HEXIGRID_DESKTOP_PARENT_IPC = parentIPC ? '1' : '0';
   if (browserElectron) env.HEXIGRID_BROWSER_ELECTRON = browserElectron;
   if (googleDesktopClientId) env.HEXIGRID_GOOGLE_DESKTOP_CLIENT_ID = googleDesktopClientId;

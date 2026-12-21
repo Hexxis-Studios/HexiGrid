@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import vm from 'node:vm';
 import { requiresProviderKey } from '../lib/providers.mjs';
+import { claudePlanLogin } from '../lib/harnesses.mjs';
 import { providerReasoningForModel } from '../public/provider-reasoning.mjs';
 import '../public/model-cost-policy.js';
 const source = await readFile(new URL('../server.mjs', import.meta.url), 'utf8');
@@ -62,6 +63,23 @@ test('provider chat capability is a real route scope while legacy providers defa
   assert.equal(fixture('all-models').allowedModel('provider:synthetic:known').remoteModel, 'known');
 });
 
+test('Zen API and desktop OpenCode have different chat access without a paid default', () => {
+  const ctx = fixture('all-models', { baseUrl: 'https://opencode.ai/zen/v1', modelIds: ['big-pickle', 'deepseek-v4.1-flash-free', 'deepseek-v4.1-flash', 'kokoro-82m', 'gpt-image-2.5-sunburst'],
+    capabilities: ['chat', 'image', 'speech'], modelKinds: { 'kokoro-82m': 'speech', 'gpt-image-2.5-sunburst': 'image' } });
+  ctx.modelCatalog = [];
+  const routes = globalThis.HexiGridCreationRoutes, [provider] = ctx.state.providers;
+  assert.equal(ctx.firstAllowedModelId(), '');
+  assert.equal(ctx.allowedModel('provider:synthetic:deepseek-v4.1-flash')?.remoteModel, 'deepseek-v4.1-flash');
+  for (const id of ['big-pickle', 'deepseek-v4.1-flash-free', 'kokoro-82m', 'gpt-image-2.5-sunburst']) {
+    assert.equal(ctx.allowedModel('provider:synthetic:' + id), null);
+  }
+  assert.deepEqual(routes.mediaModels(provider, 'speech'), ['kokoro-82m']);
+  assert.equal(routes.route(provider, 'gpt-image-2.5-sunburst', 'image'), 'images');
+  assert.equal(routes.route(provider, 'deepseek-v4.1-flash', 'image'), '');
+  assert.throws(() => routes.checkChatModel(provider, 'big-pickle'), /OpenCode CLI/);
+  assert.doesNotThrow(() => routes.checkChatModel({ baseUrl: 'http://127.0.0.1:11434/v1' }, 'big-pickle'));
+});
+
 test('policy fallback selects an available permitted provider and never falls back to a blocked paid model', () => {
   const context = fixture('free-only');
   context.modelCatalog = [{ id: 'native-paid', free: false }];
@@ -97,6 +115,24 @@ test('plan mode keeps enabled ChatGPT account models separate from keys and manu
   ctx.modelCatalog[0].planAccess = true;
   ctx.state.settings.modelPolicy = 'free-only';
   assert.equal(ctx.allowedModel('codex'), null);
+});
+
+test('Claude Code plan access requires a verified first-party subscription under the connected plans policy', () => {
+  const status = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'pro' };
+  const ctx = fixture('free-and-plans');
+  const route = 'harness:claude-code:default';
+  const assign = (stdout) => {
+    ctx.modelCatalog = [{ id: route, harnessId: 'claude-code', free: false, planAccess: claudePlanLogin(stdout) }];
+    return ctx.allowedModel(route);
+  };
+  assert.ok(assign(JSON.stringify(status)));
+  for (const change of [
+    { loggedIn: false }, { authMethod: 'api_key' }, { authMethod: 'api_key_helper' }, { authMethod: 'oauth_token' },
+    { apiProvider: 'thirdParty' }, { apiKeySource: 'external' }, { subscriptionType: null }, { subscriptionType: 'unknown' }
+  ]) assert.equal(assign(JSON.stringify({ ...status, ...change })), null);
+  assert.equal(assign(''), null);
+  ctx.state.settings.modelPolicy = 'free-only';
+  assert.equal(assign(JSON.stringify(status)), null);
 });
 
 test('actual owner APIs refuse cloud model selection and fall back to a configured local model under no-cost policy', { timeout: 30000 }, async () => {

@@ -373,7 +373,7 @@
     const last = Date.parse(link.lastProfileSyncAt);
     return [
       link.savedProfileOnly && 'Some profile text matches an earlier transfer. This Link has no transfer history. Check the rest of the profile and memories before disconnecting.',
-      Number.isFinite(last) && `Last received on this computer · ${linkDate.format(last)}`,
+      Number.isFinite(last) && `Last received on this device · ${linkDate.format(last)}`,
       Date.parse(link.lastProfileVerifiedAt) > last && `Record checked · ${linkDate.format(Date.parse(link.lastProfileVerifiedAt))} · Already saved, no change needed.`,
       kinds(true) && `Received · ${kinds(true)}`,
       kinds(false) && `No transfer confirmed · ${kinds(false)}`,
@@ -605,16 +605,23 @@
     replacingConnection = true;
     try {
       const ilands = link.identity.framework?.trim().toLowerCase() === 'ilands';
-      const independent = ilands && profile.transport === 'local-opencode' && !window.HexiGridAndroidAgentLink;
+      const phone = Boolean(globalThis.window?.HexiGridAndroidAgentLink);
+      const phoneChat = phone && link.capabilities?.includes('messages');
+      const phoneSync = phone && link.capabilities?.includes('own-profile-sync');
+      const independent = ilands && (phone ? phoneChat && phoneSync && ['browser', 'local-opencode'].includes(profile.transport)
+        : profile.transport === 'local-opencode');
       const label = agentListLabel(profile);
       const recordsLink = links => links?.find(item => item.agentId === profile.id && item.purpose === 'profile-return' &&
         (item.authorizationStatus || item.status) === 'connected' && item.identity?.framework?.trim().toLowerCase() === 'ilands');
       const existing = independent && recordsLink(state.data.agentLinks);
-      const allows = grant => profile.grantedCapabilities?.includes(grant) &&
+      const allows = grant => phone ? link.capabilities?.includes(grant) : profile.grantedCapabilities?.includes(grant) &&
         (profile.activeCapabilities || profile.grantedCapabilities).includes(grant);
       const canSync = allows('own-profile-sync');
       const accepted = await modalRequest({ title: `Reconnect ${label}?`,
-        message: existing
+        message: phone && !independent
+          ? (phoneChat ? 'Pairing switches replies to the agent’s original app.' : 'Messages are off for this Link. Pairing will not switch replies.') +
+            (phoneSync ? ' The agent can sync its own records into this profile.' : ' To receive records after pairing, open this agent’s Permissions and enable “Keep its own profile, knowledge and files current”.')
+          : existing
           ? 'iLands is connected for records only. Keep your current model to copy instructions for that connection, or switch replies back to iLands with a new invitation.'
           : independent
           ? 'Missing memories? Keep your current model and send the reconnect instructions to the original iLander. Mention any missing dates. Check Neural Map afterward. Choose “Switch replies to iLands” only if you want iLands answering again. Both use the same profile and chats.' +
@@ -624,7 +631,7 @@
           { value: 'profile-return', label: 'Keep current model · sync records only' },
           { value: 'chat', label: 'Switch replies to iLands' }
         ] }] : [],
-        accept: existing ? 'Continue' : 'Create reconnect link' });
+        accept: phoneChat && !independent ? 'Create chat invitation' : existing ? 'Continue' : 'Create reconnect link' });
       if (!accepted) return;
       const recordsOnly = independent && accepted[0] !== 'chat';
       if (recordsOnly && !canSync) throw new Error('Enable “Keep its own profile, knowledge and files current” in this agent’s Permissions first.');
@@ -793,9 +800,13 @@
       const disconnectButton = `<button type="button" class="ghost-button" data-link-disconnect="${escapeHtml(link.id)}" aria-label="${paired ? 'Disconnect Link' : 'Remove connection'} · ${escapeHtml(displayName)}">${paired ? 'Disconnect Link' : 'Remove connection'}</button>`;
       const alreadyPaired = profile && pairedAgents.has(profile.id);
       const reconnectButton = canIssueInvite && !paired && !alreadyPaired && profile && !link.pairingSyncPending && (link.authorizationStatus || link.status) === 'revoked' ? `<button class="secondary-button" data-link-reconnect="${escapeHtml(link.id)}">Reconnect profile</button>` : '';
-      const missingSync = paired && profile?.grantedCapabilities?.includes('own-profile-sync') &&
+      const phone = Boolean(globalThis.window?.HexiGridAndroidAgentLink);
+      const missingSync = !phone && paired && profile?.grantedCapabilities?.includes('own-profile-sync') &&
         !link.grantedCapabilities?.includes('own-profile-sync') && !link.capabilities?.includes('own-profile-sync');
-      const hint = reconnectButton ? 'Access was revoked. Reconnect this profile to keep its history.'
+      const hint = phone && (paired || reconnectButton)
+        ? [paired ? summary : 'Your saved profile and chats are still here.', paired && (link.capabilities?.includes('own-profile-sync')
+          ? syncReview(link) : 'Profile sync is off. To receive records, enable it in this agent’s Permissions.')].filter(Boolean).join(' ')
+        : reconnectButton ? 'Access was revoked. Reconnect this profile to keep its history.'
         : missingSync ? 'Profile sync is selected but missing from this Link. Choose Manage access, review the checked permissions and select Save permissions. Keep this pairing.'
         : paired && !profile ? '' : summary;
       const recovery = paired && !linkFailure && !live && profile && link.capabilities?.includes('status')
@@ -886,7 +897,7 @@
 
   document.addEventListener('click', event => {
     const button = event.target.closest('[data-link-manage]');
-    if (button) window.HexiGridManageAgentAccess?.(button.dataset.linkManage);
+    if (button) window.HexiGridManageAgentAccess?.(button.dataset.linkManage, { permissions: true });
   });
 
   function mountLive() {
@@ -932,7 +943,7 @@
     finally { linkWatchInFlight = false; }
   }
   function startWatch() {
-    if (watchTimer) return;
+    if (watchTimer || (state.data?.bridge?.standaloneBrowser && !window.HexiGridAndroidProviderHttp)) return;
     watchTimer = setInterval(checkLinks, 5000);
     window.addEventListener('online', () => { void checkLinks(true); });
     document.addEventListener('visibilitychange', () => { if (linkFailure) void checkLinks(true); });

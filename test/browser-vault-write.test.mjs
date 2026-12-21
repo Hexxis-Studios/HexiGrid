@@ -29,7 +29,7 @@ function fixture({ readDatedMemoryBackup, verifiedDatedMemoryEvents } = {}) {
             writes.push(apply);
             return callback;
           };
-          const transaction = { objectStore() { return {
+          const transaction = { abort() { transaction.onabort(); }, objectStore() { return {
             get(name) { reads.push(name); const result = {}; queueMicrotask(() => { result.result = structuredClone(records.get(name)); result.onsuccess(); }); return result; },
             put(value, name) { return enqueue(() => {
               records.set(name, structuredClone(value));
@@ -68,6 +68,28 @@ function fixture({ readDatedMemoryBackup, verifiedDatedMemoryEvents } = {}) {
   vm.runInNewContext(source.replace("import('/dated-memory-history.mjs')", 'Promise.resolve(memoryHistory)'), context);
   return { vault: context.window.HexiGridBrowserVault, commits, records, reads, app, appContext, fail: () => { failNext = true; } };
 }
+
+test('local passcode change keeps the restore point, rejects stale writers and survives a failed commit', async () => {
+  const { appContext, fail, records } = fixture();
+  const { HexiGridBrowserVault: vault } = await appContext();
+  const old = 'public-disposable-QA-fixture-only', next = 'e2e-changed-passphrase';
+  await vault.setup(old, { rooms: [{name:'before'}] });
+  await vault.replaceFromBackup({rooms:[{name:'after'}]}, () => {});
+  const { HexiGridBrowserVault: stale } = await appContext();
+  await stale.unlock(old);
+  const original = structuredClone([...records]);
+  await assert.rejects(vault.changePasscode('incorrect-current', next, () => {}), /passcode/);
+  fail();
+  await assert.rejects(vault.changePasscode(old, next, () => {}), /could not save/);
+  assert.deepEqual([...records], original);
+  await vault.changePasscode(old, next, () => {});
+  await assert.rejects(stale.write(stale.read()), /another tab/);
+  vault.lock();
+  await assert.rejects(vault.unlock(old), /passcode/);
+  assert.equal((await vault.unlock(next)).rooms[0].name, 'after');
+  await vault.undoBackupRestore(() => {});
+  assert.equal(vault.read().rooms[0].name, 'before');
+});
 
 test('phone polling is session-bound and profile reads omit media, conversations and provider details', async () => {
   const { vault } = fixture();
@@ -463,6 +485,57 @@ test('standalone Chat keeps the real reply checkpoint and sync edits in one queu
   assert.deepEqual(vault.read().rooms[0].messages.map(item => item.content), ['QA question', 'QA answer']);
 });
 
+test('Personal browser reopens only its own encrypted vault and Shared never replaces that choice', async () => {
+  const { app, records } = fixture();
+  const preferences = new Map();
+  const personal = { uid: 'fixture-registered-browser-owner' };
+  let identity = personal;
+  const options = {
+    HexiGridPreferences: { getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value) },
+    HexiGridGoogle: { current: () => identity },
+  };
+  let runtime = await app(options);
+  const send = (path, body) => runtime.request('/api/' + path, { method: 'POST', body: JSON.stringify(body) });
+  const status = () => runtime.request('/api/auth/status');
+  const resume = () => send('auth/workspace', { personal: true, resume: true });
+  const password = 'public-disposable-QA-fixture-only';
+  await send('auth/setup', { password });
+  await send('agents', { name: 'Local browser' });
+  await send('auth/lock', {});
+  await send('auth/workspace', { personal: true });
+  assert.equal(preferences.has('hexigrid-browser-workspace'), false);
+  await send('auth/setup', { password });
+  await send('agents', { name: 'Personal browser' });
+  const selector = preferences.get('hexigrid-browser-workspace');
+  assert.match(selector, /^[a-f0-9]{64}$/);
+  assert.ok(records.has('encrypted-state:' + selector));
+  runtime = await app(options);
+  assert.equal((await status()).googleWorkspace, true);
+  assert.equal((await resume()).authenticated, false);
+  await assert.rejects(runtime.request('/api/bootstrap'), { status: 401 });
+  identity = { uid: 'fixture-visitor' };
+  await assert.rejects(resume(), { status: 401 });
+  await assert.rejects(send('auth/login', { password }), { status: 401 });
+  await send('auth/workspace', { temporary: true });
+  await send('agents', { name: 'Shared browser' });
+  await send('auth/logout', {});
+  assert.equal(preferences.get('hexigrid-browser-workspace'), selector);
+  runtime = await app(options);
+  identity = personal;
+  preferences.set('hexigrid-signed-out', 'yes');
+  await assert.rejects(resume(), { status: 401 });
+  preferences.set('hexigrid-signed-out', 'no');
+  await resume();
+  await send('auth/login', { password });
+  assert.equal((await runtime.request('/api/bootstrap')).agents[0].name, 'Personal browser');
+  await send('auth/lock', {});
+  await send('auth/workspace', { local: true });
+  runtime = await app(options);
+  assert.equal((await status()).googleWorkspace, false);
+  await send('auth/login', { password });
+  assert.equal((await runtime.request('/api/bootstrap')).agents[0].name, 'Local browser');
+});
+
 test('Android opens the selected Google workspace without changing the existing local vault', async () => {
   const { app, records } = fixture();
   const preferences = new Map();
@@ -579,7 +652,7 @@ test('standalone memory checks follow this chat and agent during a pending read'
     HexiGridSkillSchema: await import('../public/agent-skills.mjs'),
     HexiGridAgentSkillContext: await import('../public/agent-skill-context.mjs')
   });
-  vm.runInNewContext(await readFile(new URL('../mobile-android/android-owner-memory.js', import.meta.url), 'utf8'), context);
+  vm.runInNewContext(await readFile(new URL('../public/standalone-memory.js', import.meta.url), 'utf8'), context);
   const send = (route, body, method = 'POST') => context.HexiGridStandalone.request(route, { method, body: JSON.stringify(body) });
   await send('/api/auth/setup', { password: 'public-disposable-QA-fixture-only' });
   await assert.rejects(send('/api/agents', { name: 'QA invalid policy', approvalPolicy: 'unrecognized' }), { status: 400 });

@@ -16,7 +16,7 @@ async function standalone(t) {
   });
   context.window = context;
   for (const file of ['public/browser-crypto.js', 'public/browser-vault.js', 'public/browser-providers.js',
-    'public/on-device-chat.js', 'mobile-android/android-owner-memory.js', 'public/standalone-runtime.js']) {
+    'public/on-device-chat.js', 'public/standalone-memory.js', 'public/standalone-runtime.js']) {
     vm.runInContext(await readFile(new URL('../' + file, import.meta.url), 'utf8'), context, { filename: file });
   }
   const { HexiGridBrowserVault: vault, HexiGridStandalone: runtime, HexiGridBrowserChat: chat } = context;
@@ -45,6 +45,25 @@ async function standalone(t) {
   const pending = async () => (await request('/api/memory-proposals', 'GET')).proposals;
   return { vault, request, agent, peer, agentIds, path, edit, send, pending };
 }
+
+test('standalone create and edit keep conversation learning independent of saved memory use', async t => {
+  const { request, vault } = await standalone(t);
+  const create = learnFromConversations => request('/api/agents', 'POST', {
+    name: 'QA learning preference by Codex', useMemories: false, learnFromConversations
+  });
+  await assert.rejects(create('false'), { status: 400 });
+  const { agent } = await create(true);
+  const saved = () => vault.read().agents.find(row => row.id === agent.id);
+  const edit = patch => request('/api/agents/' + agent.id, 'PATCH', patch);
+  assert.equal(saved().learnFromConversations, true);
+  assert.equal(saved().useMemories, false);
+  await edit({ useMemories: true });
+  assert.equal(saved().learnFromConversations, true);
+  await assert.rejects(edit({ learnFromConversations: 'false' }), { status: 400 });
+  await edit({ learnFromConversations: false });
+  assert.equal(saved().learnFromConversations, false);
+  assert.equal(saved().useMemories, true);
+});
 
 test('standalone profile memory opt-out and Plan prevent proposals even for an explicit request', async t => {
   const { peer, path, request, send, pending } = await standalone(t);

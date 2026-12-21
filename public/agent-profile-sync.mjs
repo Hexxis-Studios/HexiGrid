@@ -8,6 +8,7 @@ const REVISION_ID = /^[a-z0-9_-]{8,200}$/i;
 const MEMORY_LINEAGE_ID = /^lineage-[0-9a-f-]{36}$/;
 const TEXT_FIELDS = ['name', 'role', 'personality', 'instructions', 'rules', 'appearanceDescription'];
 const PROFILE_FIELDS = [...TEXT_FIELDS, 'color', 'specialties'];
+const MEMORY_PREFERENCES = ['useMemories', 'learnFromConversations'];
 const MAX_CIPHERTEXT_LENGTH = 16 * 1024 * 1024;
 
 function profileFields(profile, managed) {
@@ -24,6 +25,11 @@ function profileFields(profile, managed) {
   if (!Array.isArray(specialties) || specialties.length > 8 ||
       specialties.some(item => typeof item !== 'string' || item.length > 80)) throw new Error('An agent profile has invalid specialties.');
   result.specialties = [...specialties];
+  if (managed) for (const key of MEMORY_PREFERENCES) {
+    if (profile[key] === undefined) continue;
+    if (typeof profile[key] !== 'boolean') throw new Error('An agent memory preference is invalid.');
+    result[key] = profile[key];
+  }
   if (managed && profile.memoryLineageId !== undefined) {
     if (profile.memoryLineageId !== null && (typeof profile.memoryLineageId !== 'string' || !MEMORY_LINEAGE_ID.test(profile.memoryLineageId))) {
       throw new Error('An agent profile has an invalid memory history ID.');
@@ -96,6 +102,18 @@ export function reconcileAgentProfiles({ base, local, remote, alternateBases = [
       }
     }
     if (managed) {
+      // An absent flag on an older device is not an opt-in. Accept a
+      // single change from the agreed value. An unresolved split stays off.
+      for (const key of MEMORY_PREFERENCES) {
+        const old = originals.map(profile => profile?.[key]).filter(value => value !== undefined);
+        if (here[key] === undefined || there[key] === undefined) {
+          const value = here[key] ?? there[key] ?? (old.length ? old.every(Boolean) : undefined);
+          if (value !== undefined) merged[key] = value;
+        } else if (here[key] === there[key]) merged[key] = here[key];
+        else if (old.length && old.every(value => value === here[key])) merged[key] = there[key];
+        else if (old.length && old.every(value => value === there[key])) merged[key] = here[key];
+        else merged[key] = false;
+      }
       const prior = new Set(originals.map(profile => profile?.memoryLineageId).filter(value => value !== undefined));
       const binding = prior.size === 1 ? prior.values().next().value : undefined;
       const known = new Set([here.memoryLineageId, there.memoryLineageId].filter(value => value !== undefined));
@@ -156,6 +174,9 @@ export function applyAgentProfileSync({ agents, expectedProfiles, profiles, crea
     const profile = incoming.get(agent.id);
     const previous = current.get(agent.id);
     const changed = PROFILE_FIELDS.filter(field => !sameValue(previous[field], profile[field]));
+    if (managed) for (const key of MEMORY_PREFERENCES) {
+      if (profile[key] !== undefined && profile[key] !== previous[key]) changed.push(key);
+    }
     const next = changed.length ? { ...agent, ...Object.fromEntries(changed.map(field => [field, profile[field]])) } : agent;
     return agent.continuityLineage?.id ? next : adopt(next, profile.memoryLineageId);
   });
@@ -338,8 +359,8 @@ async function reconcileCloudRevisions(revisions, review, deviceProfiles, manage
     }
   }
   if (roots.length !== revisions.size) throw new Error('Drive agent sync history has a circular revision.');
-  // Older clients can edit the same profiles without carrying the optional
-  // history ID. Keep the last agreed identity from authenticated ancestors.
+  // Older clients can omit the history ID and memory switches. Recover
+  // missing values only from authenticated parents of the same profile.
   let effective = revisions;
   if (managed) {
     effective = new Map();
@@ -347,14 +368,20 @@ async function reconcileCloudRevisions(revisions, review, deviceProfiles, manage
       const revision = revisions.get(id);
       const inherited = new Map();
       for (const parent of revision.parents) for (const profile of effective.get(parent).profiles) {
-        if (profile.memoryLineageId === undefined) continue;
-        if (!inherited.has(profile.id)) inherited.set(profile.id, new Set());
-        inherited.get(profile.id).add(profile.memoryLineageId);
+        if (!inherited.has(profile.id)) inherited.set(profile.id, []);
+        inherited.get(profile.id).push(profile);
       }
       effective.set(id, { ...revision, profiles: revision.profiles.map(profile => {
-        const anchors = inherited.get(profile.id);
-        if (profile.memoryLineageId !== undefined || !anchors?.size) return profile;
-        return { ...profile, memoryLineageId: anchors.size === 1 ? anchors.values().next().value : null };
+        const parents = inherited.get(profile.id);
+        if (!parents) return profile;
+        const next = { ...profile };
+        for (const key of ['memoryLineageId', ...MEMORY_PREFERENCES]) {
+          if (next[key] !== undefined) continue;
+          const values = new Set(parents.map(parent => parent[key]).filter(value => value !== undefined));
+          if (values.size === 1) next[key] = values.values().next().value;
+          if (values.size > 1) next[key] = key === 'memoryLineageId' ? null : false;
+        }
+        return next;
       }) });
     }
   }
@@ -415,7 +442,20 @@ export async function synchronizeAgentProfiles({ local, cloud, subject, passphra
     expectedVersion: current.version, expectedProfiles: current.profiles, enable, approved, profiles, checkpoint,
   });
   const open = (revision, envelope) => decryptAgentProfileSnapshot({ subject, revision, envelope, passphrase, managed }, sessionCrypto);
-  const sameDetails = (left, right) => sameValue(portableAgentProfiles(left), portableAgentProfiles(right));
+  const details = profiles => portableAgentProfiles(profiles, managed).map(({ memoryLineageId, ...fields }) => fields);
+  const sameDetails = (left, right) => sameValue(details(left), details(right));
+  // An older device can retain the exact encrypted revision while omitting
+  // its optional flags from the local checkpoint. Compare every field it kept.
+  const checkpointMatches = (saved, checkpoint) => {
+    if (sameValue(saved, checkpoint)) return true;
+    if (!managed || !saved || !Array.isArray(checkpoint)) return false;
+    const comparison = saved.map((profile, i) => {
+      const copy = { ...profile };
+      for (const key of MEMORY_PREFERENCES) if (checkpoint[i]?.[key] === undefined) delete copy[key];
+      return copy;
+    });
+    return sameValue(comparison, checkpoint);
+  };
   const finishUpload = async (snapshot) => {
     const { revision, profiles, pending } = snapshot.checkpoint;
     const verifyCurrent = async () => {
@@ -435,7 +475,7 @@ export async function synchronizeAgentProfiles({ local, cloud, subject, passphra
   const revisions = new Map();
   if (current.checkpoint?.pending) {
     const saved = await open(current.checkpoint.revision, current.checkpoint.pending);
-    if (!sameValue(saved.profiles, current.checkpoint.profiles)) throw new Error('The pending agent profile revision does not match local sync state.');
+    if (!checkpointMatches(saved.profiles, current.checkpoint.profiles)) throw new Error('The pending agent profile revision does not match local sync state.');
     current = await finishUpload(current);
     revisions.set(saved.revision, saved);
   }
@@ -471,7 +511,7 @@ export async function synchronizeAgentProfiles({ local, cloud, subject, passphra
     remote.profiles = workspaceProfiles(await readInitialProfiles(), true);
   }
   const base = current.checkpoint?.profiles ?? [];
-  if (current.checkpoint && !sameValue(revisions.get(current.checkpoint.revision)?.profiles, base)) {
+  if (current.checkpoint && !checkpointMatches(revisions.get(current.checkpoint.revision)?.profiles, base)) {
     throw new Error('The previous agent sync revision was not found in Drive. Your local profiles were kept.');
   }
   const plan = await reviewAgentProfileMerge(reconcileAgentProfiles({ base, local: current.profiles, remote: remote.profiles,

@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import vm from 'node:vm';
 import { createServer } from 'node:http';
+import { createConnection } from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
@@ -273,7 +274,34 @@ test('desktop engine keeps the same local port across restart and stops only its
   const auth = await (await fetch(`${engine.origin}/api/auth/status`)).json();
   assert.equal(typeof auth, 'object');
   assert.ok((await fs.stat(path.join(dataDir, 'control-room.json'))).isFile());
-  await engine.stop();
+  const setup = await fetch(engine.origin + '/api/auth/setup', { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'public-disposable-QA-fixture-only' }) });
+  assert.equal(setup.status, 200);
+  const cookie = setup.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
+  const stream = await fetch(engine.origin + '/api/rooms/events', { headers: { cookie }, signal: t.signal });
+  assert.equal(stream.status, 200);
+  const idle = createConnection({ host: '127.0.0.1', port });
+  const late = createConnection({ host: '127.0.0.1', port });
+  try {
+    const connected = socket => new Promise((resolve, reject) => socket.once('connect', resolve).once('error', reject));
+    await Promise.all([connected(idle), connected(late)]);
+    let response = '';
+    late.setEncoding('utf8');
+    late.on('data', data => { response += data; });
+    const closed = new Promise((resolve, reject) => late.once('end', resolve).once('error', reject));
+    // A Chromium request can finish arriving after quit on a busy socket.
+    late.write('GET /api/auth/status HTTP/1.1\r\nHost: 127.0.0.1:' + port + '\r\n');
+    await fetch(engine.origin + '/api/auth/status', { signal:t.signal }).then(result => result.json());
+    const stopped = engine.stop();
+    await stream.text();
+    late.write('Connection: keep-alive\r\n\r\n');
+    await Promise.all([stopped, closed]);
+    assert.match(response, /^HTTP\/1\.1 503 /);
+    assert.match(response, /connection: close/i);
+    for (const file of ['.instance.lock', '.runtime.json']) {
+      await assert.rejects(fs.stat(path.join(dataDir, file)), { code: 'ENOENT' }, file);
+    }
+  } finally { idle.destroy(); late.destroy(); }
   assert.equal(await identity(port), null);
   const started = Date.now();
   await engine.stop();

@@ -189,15 +189,16 @@ integrationPages.innerHTML = `
 const integrationSection = integrationPages.content.querySelector('#view-integrations');
 const sharingSection = integrationPages.content.querySelector('#view-device-sharing');
 const standaloneAndroidIntegrations = window.HexiGridAndroidProviderHttp && isStandaloneBrowser();
-const androidMedia = standaloneAndroidIntegrations && window.HexiGridStandalone?.supportsMediaCreation;
 if (standaloneAndroidIntegrations) {
   const ilander = document.querySelector('#connectModal [data-action="open-ilander-sync"]');
   ilander.querySelector('strong').textContent = 'Pair a native iLander';
-  ilander.querySelector('small').textContent = 'Use signed Link for messages and status on this phone. Keep your agent in iLands.';
+  ilander.querySelector('small').textContent = 'Use signed Link for chat, status and profile sync on this phone. Keep your agent in iLands.';
+}
+if (isStandaloneBrowser()) {
   const pages = integrationPages.content;
   pages.querySelector('#refreshHexiSpaceLinks').classList.add('hidden');
   pages.querySelector('#hexispaceLinks').innerHTML = '<p class="panel-copy" role="listitem">Open your PC workspace and sign in to review or revoke connected HexiSpace browsers.</p>';
-  for (const anchor of ['#hexispaceLinks', '#tailnetLinkStatus']) {
+  for (const anchor of standaloneAndroidIntegrations ? ['#hexispaceLinks', '#tailnetLinkStatus'] : []) {
     const computers = document.createElement('button');
     computers.type = 'button';
     computers.className = 'secondary-button';
@@ -216,36 +217,26 @@ if (standaloneAndroidIntegrations) {
   mcp.querySelector('h2').textContent = 'MCP servers';
   mcp.querySelector('.panel-copy').textContent = 'Add servers and credentials in HexiGrid on your PC. Review each tool before you enable it.';
   mcp.querySelector('#mcpForm').classList.add('hidden');
-  const page = integrationPages.content.querySelector('#view-image-generator');
-  if (androidMedia) {
-    page.querySelector('#imageKind option[value="music"]').remove();
-    page.querySelector('#imageStorageNote').textContent = 'Creations are saved on this device. xAI receives your description and may charge for generation.';
-  } else {
-    page.querySelector('#imageForm').classList.add('hidden');
-    page.querySelector('#imageStorageNote').textContent = 'To create and save images, sign in on your PC and open Tools & integrations → Image generator. Cloud providers receive your description.';
-    const guide = page.querySelector('#imageProviderStatus');
-    guide.innerHTML = '<button type="button" class="secondary-button" data-action="open-guide-topic" data-guide="images">How to generate images</button>';
-    guide.hidden = false;
-  }
 }
 const phoneAgentLinkPanel = document.createElement('section');
 phoneAgentLinkPanel.id = 'phoneAgentLinkHost';
 phoneAgentLinkPanel.className = 'hexispace-link-manager';
 phoneAgentLinkPanel.hidden = !standaloneAndroidIntegrations;
-phoneAgentLinkPanel.innerHTML = `<div class="hexispace-link-manager-head"><div><div class="eyebrow">THIS PHONE</div><h4>Keep agent connections on</h4><p class="panel-copy">This lets an agent with the HexiGrid Link client exchange messages with this phone while the app is in the background. It does not connect to another app’s private chat by itself.</p></div><span id="phoneAgentLinkBadge" class="status-badge warn">OFF</span></div><p class="microcopy">HexiGrid includes this phone's secure network connection and Companion Link. A one-time Tailnet sign-in may be needed to authorize the route.</p><a id="phoneAgentLinkLogin" class="secondary-button" target="_blank" rel="noopener" hidden>Authorize this phone</a><div class="module-actions"><button id="phoneAgentLinkStart" class="primary-button" type="button">Keep phone online</button><button id="phoneAgentLinkStop" class="secondary-button" type="button" disabled>Turn off</button></div><p id="phoneAgentLinkStatus" class="form-feedback" role="status" aria-live="polite">Agent connections are off.</p><label>Connect this agent profile<select id="phoneAgentLinkAgent"><option value="">Choose an agent profile</option></select></label><button id="phoneAgentLinkInvite" class="secondary-button" type="button" disabled>Create invitation</button><p class="microcopy">This phone currently grants conversation messages and connection status through Link. Other phone controls are not granted by pairing.</p>`;
+phoneAgentLinkPanel.innerHTML = `<div class="hexispace-link-manager-head"><div><div class="eyebrow">THIS PHONE</div><h4>Keep agent connections on</h4><p class="panel-copy">This lets an agent with the HexiGrid Link client exchange messages with this phone while the app is in the background. It does not connect to another app’s private chat by itself.</p></div><span id="phoneAgentLinkBadge" class="status-badge warn">OFF</span></div><p class="microcopy">HexiGrid includes this phone's secure network connection and Companion Link. A one-time Tailnet sign-in may be needed to authorize the route.</p><a id="phoneAgentLinkLogin" class="secondary-button" target="_blank" rel="noopener" hidden>Authorize this phone</a><div class="module-actions"><button id="phoneAgentLinkStart" class="primary-button" type="button">Keep phone online</button><button id="phoneAgentLinkStop" class="secondary-button" type="button" disabled>Turn off</button></div><p id="phoneAgentLinkStatus" class="form-feedback" role="status" aria-live="polite">Agent connections are off.</p><label>Connect this agent profile<select id="phoneAgentLinkAgent"><option value="">Choose an agent profile</option></select></label><button id="phoneAgentLinkInvite" class="secondary-button" type="button" disabled>Create invitation</button><p class="microcopy">The invitation lets this agent chat and send its own memories and files to this profile. Manage access under Agents → Edit → Permissions. It gives no control of your phone.</p>`;
 integrationSection.querySelector('#agentLinks').before(phoneAgentLinkPanel);
-if (standaloneAndroidIntegrations) {
+if (isStandaloneBrowser()) {
   const help = sharingSection.querySelector('.integration-help-links');
   const note = document.createElement('p');
   note.className = 'panel-copy';
-  note.textContent = 'For screen, mouse and keyboard sharing, open Device sharing on your computer. To exchange messages directly on this phone, use Paired agents. No computer is needed for that.';
+  note.textContent = standaloneAndroidIntegrations ? 'For screen, mouse and keyboard sharing, open Device sharing on your computer. To exchange messages directly on this phone, use Paired agents. No computer is needed for that.'
+    : 'Open HexiGrid on your computer and choose Device sharing to manage screen, mouse and keyboard access.';
   help.before(note);
   const manage = document.createElement('button');
   manage.type = 'button';
   manage.className = 'text-button';
   manage.dataset.viewTarget = 'integrations';
   manage.textContent = 'Manage paired agents';
-  help.prepend(manage);
+  if (standaloneAndroidIntegrations) help.prepend(manage);
   sharingSection.querySelector('#desktopBridgeBadge').hidden = true;
   sharingSection.querySelector('#desktopBridgeForm').hidden = true;
   sharingSection.querySelector('.bridge-call-settings').hidden = true;
@@ -254,10 +245,9 @@ if (standaloneAndroidIntegrations) {
 document.querySelector('.main-content').append(integrationPages.content);
 protectHostOnlyControls(document.querySelector('#mcpForm'), 'Add MCP servers and their secrets on the computer running HexiGrid. Remote devices can use already-reviewed tools within policy.');
 if (!isHostBrowser()) {
-  const installButton = document.querySelector('#runnerInstall');
-  installButton.disabled = true;
-  installButton.setAttribute('aria-disabled', 'true');
-  installButton.title = 'Install Runner on the host computer';
+  document.querySelector('#runnerInstall').closest('.inline-setup-form').hidden = true;
+  document.querySelector('#runnerInstallState').hidden = true;
+  document.querySelector('#runnerFeedback').textContent = 'To run a HexiGrid agent in iLands, open Connections → iLands Runner on the computer running HexiGrid. To bring an existing iLander here, use Paired agents in the Android or desktop app.';
 }
 
 const memoryPanel = document.createElement('section');
@@ -296,21 +286,43 @@ async function phoneAgentLinkApi() {
   return (await import('/android-agent-link-runtime.mjs')).default;
 }
 
+let phoneStatusRequest = 0;
 async function refreshPhoneAgentLinkStatus() {
   if (!phoneAgentLinkPanel || phoneAgentLinkPanel.hidden) return;
+  const request = ++phoneStatusRequest;
+  const shared = window.HexiGridStandalone?.isTemporarySession?.() === true;
+  document.querySelector('#phoneAgentLinkAgent').disabled = shared;
+  if (shared) {
+    phoneLinkConnected = false;
+    document.querySelector('#phoneAgentLinkBadge').textContent = 'SHARED';
+    document.querySelector('#phoneAgentLinkBadge').classList.add('warn');
+    document.querySelector('#phoneAgentLinkLogin').hidden = true;
+    document.querySelector('#phoneAgentLinkLogin').removeAttribute('href');
+    document.querySelector('#phoneAgentLinkStart').disabled = true;
+    document.querySelector('#phoneAgentLinkStop').disabled = true;
+    document.querySelector('#phoneAgentLinkInvite').disabled = true;
+    document.querySelector('#phoneAgentLinkStatus').textContent = 'Shared sessions are temporary. To keep a Link on your own phone, sign in there and choose Personal.';
+    return;
+  }
   try {
     const link = await phoneAgentLinkApi(); const status = await link.status();
+    if (request !== phoneStatusRequest) return;
+    const unavailable = status.localAvailable === false && !status.enabled && !status.connected;
     const badge = document.querySelector('#phoneAgentLinkBadge'); const line = document.querySelector('#phoneAgentLinkStatus');
-    if (badge) { badge.textContent = status.connected ? 'ONLINE' : status.status === 'error' ? 'RETRY' : status.enabled ? 'CONNECTING' : 'OFF'; badge.classList.toggle('warn', !status.connected); }
-    if (line) line.textContent = status.detail || (status.connected ? 'This phone is ready for Link messages.' : 'Agent connections are off.');
+    if (badge) { badge.textContent = status.connected ? 'ONLINE' : status.loginUrl ? 'SIGN IN' : status.status === 'error' ? 'RETRY' : status.enabled ? 'CONNECTING' : 'OFF'; badge.classList.toggle('warn', !status.connected); }
+    if (line) line.textContent = unavailable
+      ? 'Phone Link needs HexiGrid for ARM64 or x86-64 Android. You can still chat here with a connected model.'
+      : status.detail || (status.connected ? 'This phone is ready for Link messages.' : 'Agent connections are off.');
     const login = document.querySelector('#phoneAgentLinkLogin');
     if (login) { login.hidden = !status.loginUrl; login.href = status.loginUrl || '#'; }
-    document.querySelector('#phoneAgentLinkStart').disabled = status.enabled && status.status !== 'error';
-    document.querySelector('#phoneAgentLinkStart').textContent = status.enabled && status.status !== 'error' ? 'Phone connection on' : 'Keep phone online';
+    document.querySelector('#phoneAgentLinkStart').disabled = unavailable || (status.enabled && status.status !== 'error');
+    document.querySelector('#phoneAgentLinkStart').textContent = status.connected ? 'Phone connection on' : status.status === 'error' ? 'Try again' : 'Keep phone online';
     document.querySelector('#phoneAgentLinkStop').disabled = !status.enabled;
     phoneLinkConnected = Boolean(status.connected);
   } catch (error) {
+    if (request !== phoneStatusRequest) return;
     phoneLinkConnected = false;
+    document.querySelector('#phoneAgentLinkStart').disabled = false;
     const line = document.querySelector('#phoneAgentLinkStatus'); if (line) line.textContent = error.message;
   }
   renderPhoneAgentProfiles();
@@ -321,13 +333,21 @@ document.querySelector('#phoneAgentLinkStart')?.addEventListener('click', async 
   try {
     const link = await phoneAgentLinkApi(); await link.start();
     document.querySelector('#phoneAgentLinkStatus').textContent = 'Starting phone connection. Android will show a persistent notification while it stays on.';
-  } catch (error) { document.querySelector('#phoneAgentLinkStatus').textContent = error.message; }
-  finally { await refreshPhoneAgentLinkStatus(); }
+  } catch (error) {
+    await refreshPhoneAgentLinkStatus();
+    document.querySelector('#phoneAgentLinkStatus').textContent = error.message;
+    return;
+  }
+  await refreshPhoneAgentLinkStatus();
 });
 document.querySelector('#phoneAgentLinkStop')?.addEventListener('click', async () => {
   try { const link = await phoneAgentLinkApi(); await link.stop(); }
-  catch (error) { document.querySelector('#phoneAgentLinkStatus').textContent = error.message; }
-  finally { await refreshPhoneAgentLinkStatus(); }
+  catch (error) {
+    await refreshPhoneAgentLinkStatus();
+    document.querySelector('#phoneAgentLinkStatus').textContent = error.message;
+    return;
+  }
+  await refreshPhoneAgentLinkStatus();
 });
 document.querySelector('#phoneAgentLinkInvite')?.addEventListener('click', async () => {
   if (phoneInvitationPending) return;
@@ -341,12 +361,12 @@ document.querySelector('#phoneAgentLinkInvite')?.addEventListener('click', async
   if (!agentId) { document.querySelector('#phoneAgentLinkStatus').textContent = 'Choose the agent profile for this connection first.'; return; }
   const provider = platform.privatePairing;
   const via = ` through ${platform.label}`;
-  const accepted = await modalRequest({ title: 'Create an agent invitation?', message: `This single-use invitation connects ${profile.selectedOptions[0]?.textContent || 'this agent'}${via} to this phone for messages and status.`, accept: 'Create invitation', danger: false });
+  const accepted = await modalRequest({ title: 'Create an agent invitation?', message: `This single-use invitation connects ${profile.selectedOptions[0]?.textContent || 'this agent'}${via} to this phone for chat, heartbeat status and syncing its own profile, memories and files. Keep HexiGrid unlocked for the transfer.`, accept: 'Create invitation', danger: false });
   if (!accepted || phoneInvitationPending || pairingProviderControl.value !== platform.view || profile.value !== agentId) return;
   phoneInvitationPending = true;
   const button = document.querySelector('#phoneAgentLinkInvite'); button.disabled = true;
   try {
-    const result = await api('/api/agent-links/invites', { method: 'POST', body: JSON.stringify({ agentId, provider, capabilities: ['messages', 'status'], approved: true }) });
+    const result = await api('/api/agent-links/invites', { method: 'POST', body: JSON.stringify({ agentId, provider, capabilities: ['messages', 'status', 'own-profile-sync'], approved: true }) });
     if (!result.agentPrompt?.trim()) throw new Error('Connection instructions were not returned. Try again before sharing the invitation.');
     if (!/^https:\/\/[^/?#\s]+\/agent-link\/connect\?relay=1&transport=companion&device=device-[a-f0-9-]{36}&invite=link-invite-[a-f0-9-]{36}#secret=[\w-]{43}$/i.test(result.invitationUrl) ||
         !result.agentPrompt.startsWith(result.invitationUrl + '\n')) {
@@ -361,9 +381,10 @@ document.querySelector('#phoneAgentLinkInvite')?.addEventListener('click', async
     await modalRequest({ title: 'Give this to your agent', message: copied ? 'Paste the copied instructions in your agent’s private chat.' : 'Copy all the instructions below into your agent’s private chat.', accept: 'Done', fields: [{ label: 'Connection instructions', value: result.agentPrompt, multiline: true, readonly: true, rows: 8 }] });
     window.dispatchEvent(new CustomEvent('hexigrid:agent-link-updated'));
   } catch (error) { document.querySelector('#phoneAgentLinkStatus').textContent = error.message; }
-  finally { phoneInvitationPending = false; await refreshPhoneAgentLinkStatus(); }
+  finally { phoneInvitationPending = false; await updatePhoneInvitationButton(); }
 });
 window.addEventListener('hexigrid:agent-link-status', () => { void refreshPhoneAgentLinkStatus(); });
+window.addEventListener('hexigrid:workspace-unlocked', () => { void refreshPhoneAgentLinkStatus(); });
 window.addEventListener('hexigrid:agent-link-error', event => { const line = document.querySelector('#phoneAgentLinkStatus'); if (line) line.textContent = event.detail?.message || 'Phone Link message could not be processed.'; });
 window.addEventListener('hexigrid:rendered', renderPhoneAgentProfiles);
 if (window.HexiGridAndroidProviderHttp) setTimeout(() => { void refreshPhoneAgentLinkStatus(); }, 0);
@@ -552,7 +573,7 @@ let deviceRunnerCheck;
 
 function refreshDeviceRunner() {
   const root = document.querySelector('#ilandsDeviceRunner');
-  if (!state.data?.bridge.runnerInstalled) {
+  if (!isHostBrowser() || !state.data?.bridge.runnerInstalled) {
     root.hidden = true;
     return;
   }
@@ -599,7 +620,7 @@ function renderRunnerProfiles() {
 function renderMcpServers() {
   const root = document.querySelector('#mcpServers');
   const servers = state.data?.mcpServers || [];
-  if (standaloneAndroidIntegrations && !servers.length) { root.replaceChildren(); return; }
+  if (isStandaloneBrowser() && !servers.length) { root.replaceChildren(); return; }
   root.innerHTML = servers.map((server) => {
     const tasks = (state.data?.mcpTasks || []).filter((task) => task.serverId === server.id)
       .sort((left, right) => Date.parse(right.updatedAt || '') - Date.parse(left.updatedAt || '')).slice(0, 20);
@@ -612,12 +633,13 @@ const imageField = id => document.getElementById(id);
 
 function mediaOptionsForForm(includeBlocked = false) {
   return window.HexiGridCreations.creationOptions(imageField('imageKind').value, imageAccount)
-    .filter(item => (!standaloneAndroidIntegrations || (androidMedia && item.route === 'xai')) &&
+    .filter(item => (!isStandaloneBrowser() || (item.cost === 'api' && window.HexiGridCreationRoutes.standaloneRoute(item.provider, item.id, imageField('imageKind').value))) &&
       (includeBlocked || item.cost === 'plan' || window.HexiGridModelCostPolicy.providerAllowed(state.data.settings.modelPolicy,item.provider)));
 }
 
 function renderImageForm() {
-  if ((standaloneAndroidIntegrations && !androidMedia) || imageRequest) return;
+  if (imageRequest) return;
+  if (isStandaloneBrowser()) imageField('imageStorageNote').textContent = 'Creations are saved on this device. The selected provider receives your description and may charge for generation.';
   const kind = imageField('imageKind').value;
   const form = imageField('imageForm');
   const provider = imageField('imageProvider'), model = imageField('imageModel'), size = imageField('imageSize');
@@ -671,7 +693,7 @@ function renderImageForm() {
       return;
     }
     const help = window.HexiGridCreations.setupHelp(kind, {
-      blocked: mediaOptionsForForm(true).length > 0, androidMedia,
+      blocked: mediaOptionsForForm(true).length > 0, standalone: isStandaloneBrowser() || !isHostBrowser(),
       grok: state.data.providers?.some(p => p.baseUrl === 'https://api.x.ai/v1'),
       accountError: imageAccountError
     });
@@ -679,6 +701,7 @@ function renderImageForm() {
     link.type = 'button';
     link.className = 'text-button';
     link.dataset.view = help.view;
+    if (help.connectionKind) link.dataset.setupKind = help.connectionKind;
     link.textContent = help.label;
     status.replaceChildren(help.text + ' ', link);
   }
@@ -712,7 +735,7 @@ window.addEventListener('hexigrid:temporary-workspace-closed', resetImageForm);
 
 function renderMediaLab() {
   window.HexiGridCreations?.render();
-  if (!standaloneAndroidIntegrations || androidMedia) renderImageForm();
+  renderImageForm();
   const gallery = document.querySelector('#mediaGallery');
   const recent = (state.data?.media || []).filter(item => ['image','video','music'].includes(item.type) &&
     /^media-[a-z0-9-]+$/.test(item.id) && typeof item.prompt === 'string').slice(0,12);
@@ -809,6 +832,7 @@ function renderTailnetLink() {
   status.textContent = tailnetBusy ? 'Updating the private link…'
     : tailnetChecking ? 'Checking Tailscale…'
     : !tailnet && window.HexiGridAndroidProviderHttp && isStandaloneBrowser() ? 'To pair an agent directly with this phone, choose Manage paired agents. No PC needed. To open a PC workspace instead, connect both devices to the same Tailscale network and use the PC’s private HTTPS address.'
+    : !tailnet && isStandaloneBrowser() ? 'Open Tailscale on the device running HexiGrid to check its private connection. You can use this browser workspace without Tailscale.'
     : tailnet?.running ? `${tailnet.url} · Available on your Tailscale network`
     : tailnet?.available === false ? 'Tailscale isn’t installed on this computer. Install it, sign in, then choose Check Tailscale.'
     : tailnet?.error || (tailnet ? 'The private link is off.' : 'Choose Check Tailscale to read its status.');
@@ -961,7 +985,7 @@ async function refreshDesktopBridgeFrame() {
   finally { desktopBridgeFrameBusy = false; }
 }
 function renderDesktopBridge() {
-  if (standaloneAndroidIntegrations) return;
+  if (isStandaloneBrowser()) return;
   const bridgeRoot = state.data?.settings?.desktopBridge || {};
   let bridge = bridgeRoot;
   const select = document.querySelector('#desktopBridgeLink'); if (!select) return;
@@ -1036,7 +1060,7 @@ function renderDesktopBridge() {
   if (bridgeLive) { desktopVoiceTimer = setInterval(refreshDesktopVoiceCall, 2000); void refreshDesktopVoiceCall(); }
 }
 async function renderHexiSpaceLinks(force = false) {
-  if (standaloneAndroidIntegrations) return;
+  if (isStandaloneBrowser()) return;
   const root = document.querySelector('#hexispaceLinks'); if (!root) return;
   if (!force && hexispaceLinkCache && Date.now() - hexispaceLinkCacheAt < 30000) { paintHexiSpaceLinks(hexispaceLinkCache); return; }
   if (hexispaceLinkLoad) return hexispaceLinkLoad;
@@ -1061,7 +1085,7 @@ window.addEventListener('hexigrid:view-change', ({ detail }) => {
   if (detail.view === 'ilands-runner') refreshDeviceRunner();
   if (detail.view === 'connected-browsers') void renderHexiSpaceLinks();
   if (detail.previousView === 'device-sharing' && detail.view !== 'device-sharing') renderDesktopBridge();
-  if (detail.view === 'device-sharing' && !standaloneAndroidIntegrations) {
+  if (detail.view === 'device-sharing' && !isStandaloneBrowser()) {
     desktopAdminStatus = null;
     renderDesktopBridge();
     void api('/api/windows-admin/status').then(
@@ -1108,6 +1132,10 @@ function renderProfileLinkPermissions(agentId) {
     else renderPhoneLinkPermissions(root, agentId, []);
     return;
   }
+  if (state.data?.bridge?.standaloneBrowser) {
+    root.textContent = 'This browser can use a saved profile. Manage Agent Link permissions on the computer or phone where the agent is paired.';
+    return;
+  }
   const grants = profile?.grantedCapabilities || link?.grantedCapabilities || link?.capabilities || [];
   const selfManagementEnabled = profile?.selfManagementEnabled ?? link?.selfManagementEnabled ?? false;
   const missing = captureProfilePermissions(root, grants, selfManagementEnabled, links);
@@ -1150,11 +1178,12 @@ async function loadPhoneLinkPermissions(root, agentId, { stale = false } = {}) {
   root.dataset.phonePermissionsLoading = 'true';
   root.innerHTML = '<p role="status">Loading permissions saved on this phone…</p>';
   try {
-    const { connections } = await api('/api/agent-links', { reportConnectivity: false });
+    const { connections } = await api('/api/agent-links?messages=0', { reportConnectivity: false });
     if (!current()) return;
     if (!Array.isArray(connections)) throw new Error('The phone did not return its connections.');
     state.data.agentLinks = connections;
     renderPhoneLinkPermissions(root, agentId, connections);
+    if (typeof refreshPhoneConnectionLabel === 'function') refreshPhoneConnectionLabel(agentId);
     if (stale) root.querySelector('[data-phone-permissions-status]').textContent = 'Permissions changed. Review the current grants before saving again.';
   } catch (error) {
     if (!current()) return;
@@ -1178,7 +1207,8 @@ function renderPhoneLinkPermissions(root, agentId, connections) {
     const checkbox = (capability, label) => `<label class="checkbox-control"><input type="checkbox" value="${capability}" ${permissions.includes(capability) ? 'checked' : ''}><span>${label}</span></label>`;
     return `<fieldset class="profile-permission-group" data-phone-link-permissions="${escapeHtml(link.id)}" data-current="${escapeHtml(JSON.stringify(permissions))}">
       <legend>${escapeHtml(link.identity?.name || 'Paired agent')}</legend>
-      ${checkbox('messages', 'Chat messages')}${checkbox('status', 'Heartbeat status')}
+      ${link.purpose === 'profile-return' ? '' : checkbox('messages', 'Chat messages') + checkbox('status', 'Heartbeat status')}
+      ${checkbox('own-profile-sync', 'Keep its own profile, knowledge and files current')}
       <button type="button" class="secondary-button" data-save-phone-link-permissions>Save permissions</button>
       <p role="status">${link.permissionReceipt ? `Permissions last saved ${escapeHtml(new Date(link.permissionReceipt.at).toLocaleString())}.` : ''}</p>
     </fieldset>`;
@@ -1236,6 +1266,7 @@ document.querySelector('#agentProfilePermissions').addEventListener('click', asy
       }, `Apply these permissions to ${form.querySelector('legend').textContent}?`);
       form.dataset.current = JSON.stringify(result.connection.capabilities);
       state.data.agentLinks = state.data.agentLinks.map(item => item.id === result.connection.id ? result.connection : item);
+      if (typeof refreshPhoneConnectionLabel === 'function') refreshPhoneConnectionLabel(agentId);
       status.textContent = 'Permissions saved.';
       window.dispatchEvent(new CustomEvent('hexigrid:agent-link-updated'));
     } catch (error) {
@@ -1727,10 +1758,11 @@ document.querySelector('#moreMemoryMetrics').addEventListener('click', () => { v
 
 let runnerSetupBusy = false;
 function updateRunnerSetupButton() {
-  document.querySelector('#runnerInstall').disabled = runnerSetupBusy || !document.querySelector('#runnerAgent').value;
-  document.querySelector('#runnerAttachDevice').disabled = runnerSetupBusy || !document.querySelector('#runnerAgent').value;
-  document.querySelector('#runnerAgent').disabled = runnerSetupBusy;
-  document.querySelector('#runnerCreateAgent').disabled = runnerSetupBusy;
+  const unavailable = runnerSetupBusy || !isHostBrowser();
+  document.querySelector('#runnerInstall').disabled = unavailable || !document.querySelector('#runnerAgent').value;
+  document.querySelector('#runnerAttachDevice').disabled = unavailable || !document.querySelector('#runnerAgent').value;
+  document.querySelector('#runnerAgent').disabled = unavailable;
+  document.querySelector('#runnerCreateAgent').disabled = unavailable;
 }
 document.querySelector('#runnerAgent').addEventListener('change', () => {
   document.querySelector('#runnerFeedback').textContent = '';
@@ -1746,7 +1778,7 @@ document.querySelector('#runnerCreateAgent').addEventListener('click', () => {
 document.querySelector('#runnerAttachDevice').addEventListener('click', async () => {
   const agentId = document.querySelector('#runnerAgent').value;
   const profile = state.data?.agents.find(agent => agent.id === agentId);
-  if (runnerSetupBusy || !profile) return;
+  if (!isHostBrowser() || runnerSetupBusy || !profile) return;
   const feedback = document.querySelector('#runnerFeedback');
   runnerSetupBusy = true;
   updateRunnerSetupButton();
@@ -1850,7 +1882,7 @@ document.querySelector('#mcpForm').addEventListener('submit', async (event) => {
 
 document.querySelector('#imageForm').addEventListener('submit', async event => {
   event.preventDefault();
-  if ((standaloneAndroidIntegrations && !androidMedia) || imageRequest) return;
+  if (imageRequest) return;
   const form = event.currentTarget, feedback = imageField('imageFeedback'), stop = imageField('imageStop');
   const kind = imageField('imageKind').value, prompt = imageField('imagePrompt').value;
   const choice = mediaOptionsForForm().find(item => item.provider.id === imageField('imageProvider').value && item.id === imageField('imageModel').value);
@@ -1863,7 +1895,7 @@ document.querySelector('#imageForm').addEventListener('submit', async event => {
   for (const field of form.elements) field.disabled = true;
   stop.hidden = stop.disabled = false;
   try {
-    if (choice.route === 'images') {
+    if (choice.route === 'images' && !isStandaloneBrowser()) {
       await approvedRequest('/api/media/images', {method:'POST', body:JSON.stringify(body)}, 'Approve this image generation once?');
     } else {
       await api('/api/media/create', {method:'POST', body:JSON.stringify({...body,kind,cost:choice.cost,approved:true})});
@@ -2250,6 +2282,7 @@ document.addEventListener('click', async (event) => {
 });
 
 window.HexiGridOpenAgentInvitation = () => {
+  if (isStandaloneBrowser() && phoneAgentLinkPanel.hidden) return document.querySelector('#agentLinkFeedback').focus();
   if (!phoneAgentLinkPanel.hidden) {
     pairingProviderControl.value = '';
     pairingProviderControl.dispatchEvent(new Event('change'));
@@ -2265,7 +2298,7 @@ function focusPhoneLinkSetup() {
   target.focus({ preventScroll: true });
 }
 window.HexiGridOpenIlanderSync = (provider = 'ilands') => {
-  if (!phoneAgentLinkPanel.hidden) return window.HexiGridPairProvider(provider);
+  if (isStandaloneBrowser()) return window.HexiGridPairProvider(provider);
   pendingPairingProvider = provider;
   const setup = document.querySelector('#ilanderTailnetSetup');
   setup.hidden = false;
@@ -2284,6 +2317,14 @@ document.querySelector('#ilanderContinueSync').addEventListener('click', async (
 });
 const pairingProviderControl = document.querySelector('#agentPairingProvider');
 const pairingButton = document.querySelector('#startAgentPairing');
+const standaloneWithoutLink = isStandaloneBrowser() && !standaloneAndroidIntegrations;
+if (standaloneWithoutLink) {
+  pairingProviderControl.closest('.module-actions').hidden = true;
+  const note = document.querySelector('#agentLinkFeedback');
+  note.tabIndex = -1;
+  note.textContent = 'Open Paired agents in the HexiGrid Android or desktop app to create a Link. To use this browser on its own, connect a model and choose it in Agents.';
+  document.querySelector('#agentLinks').hidden = true;
+}
 const pairingOptions = import('/workspace-navigation.mjs').then(({ agentPairingOptions }) => {
   pairingProviderControl.replaceChildren(new Option('Choose an agent platform', ''), ...agentPairingOptions.map(item => new Option(item.label, item.view)));
   return agentPairingOptions;
@@ -2304,6 +2345,7 @@ window.HexiGridPairProvider = async provider => {
   pairingProviderControl.value = item.view;
   pairingProviderControl.dispatchEvent(new Event('change'));
   if (!phoneAgentLinkPanel.hidden) return focusPhoneLinkSetup();
+  if (standaloneWithoutLink) return window.HexiGridOpenAgentInvitation();
   pairingButton.focus();
 };
 document.addEventListener('click', event => {
@@ -2362,7 +2404,16 @@ document.querySelector('#startAgentPairing').addEventListener('click', event => 
   });
 });
 
-window.HexiGridManageAgentAccess = linkId => {
+window.HexiGridManageAgentAccess = (linkId, { permissions = false } = {}) => {
+  const link = state.data?.agentLinks?.find(item => item.id === linkId &&
+    (item.authorizationStatus || item.status) === 'connected');
+  if (!link?.agentId || !state.data.agents.some(agent => agent.id === link.agentId)) {
+    feedback('This connection is no longer available. Check the profile in Agents.', true);
+    return;
+  }
+  if (permissions || link.purpose === 'profile-return' || (window.HexiGridAndroidProviderHttp && isStandaloneBrowser())) {
+    return openAgentModal(link.agentId, { section: 'permissions' });
+  }
   showView('device-sharing');
   desktopBridgeSelection = linkId; desktopBridgeSelectionTouched = true;
   renderDesktopBridge();

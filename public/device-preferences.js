@@ -8,6 +8,7 @@
     'hexigrid-sidebar-collapsed',
     'hexigrid-signed-out',
     'hexigrid-android-workspace',
+    'hexigrid-browser-workspace',
     'hexigrid-android-temporary-session',
     'hexigrid-chat-list-collapsed',
     'hexigrid-button-sounds',

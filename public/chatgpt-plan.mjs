@@ -112,6 +112,30 @@ export async function restoreSavedChatGPTProviderStatus(providers, sessions) {
   return changed;
 }
 
+// A registration identifies a saved connection when the provider returned no
+// workspace ID. Never substitute another account with the same email here.
+export async function chatGPTRegistrationMatches(providers, session, readRegistration) {
+  const key = await chatGPTRegistrationKey(session);
+  const registrationId = key ? `provider-chatgpt-registration-${key}` : '';
+  const workspaceKey = chatGPTWorkspaceKey(session);
+  const matches = new Set();
+  for (const item of providers) {
+    if (item.apiStyle !== CHATGPT_PLAN_STYLE || chatGPTWorkspaceReference(item) || chatGPTWorkspaceKey(item)) continue;
+    if (registrationId && item.id === registrationId) {
+      matches.add(item);
+      continue;
+    }
+    const saved = await readRegistration(item).catch(() => null);
+    if (!saved) continue;
+    if (workspaceKey && chatGPTWorkspaceKey(saved)) {
+      if (workspaceKey === chatGPTWorkspaceKey(saved)) matches.add(item);
+    } else if (session.workspaceRef && saved.workspaceRef) {
+      if (session.workspaceRef === saved.workspaceRef) matches.add(item);
+    } else if (key && await chatGPTRegistrationKey(saved) === key) matches.add(item);
+  }
+  return { registrationId, matches };
+}
+
 export function chatGPTConnectionForAuthorization(providers, session, targetId, registrationMatches = new Set()) {
   const connections = providers.filter(provider => provider.apiStyle === CHATGPT_PLAN_STYLE);
   const verified = session.workspaceRef;
@@ -135,7 +159,7 @@ export function chatGPTConnectionForAuthorization(providers, session, targetId, 
   if (matching.length > 1) throw new Error('Several saved connections match this workspace. Reconnect from the account card you want to use.');
   if (!verified && !matching.length && connections.some(provider => !provider.hasKey && !provider.credentialRef &&
       !chatGPTWorkspaceReference(provider) && !chatGPTWorkspaceKey(provider) && matchesChatGPTEmail(provider, session))) {
-    throw new Error('This account already has a saved connection that needs sign-in. Open that account row and choose Reconnect to keep its agent assignments.');
+    throw new Error('This ChatGPT account is already saved. Open its account card and choose Sign in again or Reconnect to keep its agent assignments.');
   }
   return matching[0];
 }
@@ -162,10 +186,42 @@ export async function beginChatGPTAuthorization({ callback, hostId, previous, re
   return { pending, url: authorization.href };
 }
 
-async function request(fetcher, url, options = {}, timeout = 20_000) {
-  const timer = AbortSignal.timeout(timeout);
-  return fetcher(url, { ...options, redirect: 'error', credentials: 'omit', cache: 'no-store',
-    signal: options.signal ? AbortSignal.any([options.signal, timer]) : timer });
+async function request(fetcher, url, options, timeout = 20_000) {
+  const timer = timeout ? AbortSignal.timeout(timeout) : undefined;
+  const signal = options.signal && timer ? AbortSignal.any([options.signal, timer]) : options.signal || timer;
+  return fetcher(url, { ...options, redirect: 'error', credentials: 'omit', cache: 'no-store', signal });
+}
+
+// Only these read-only requests can safely retry, including an interrupted body.
+async function readAccountJSON(fetcher, url, headers) {
+  const signal = AbortSignal.timeout(20_000);
+  const keys = url.startsWith(issuer + '/');
+  const stage = keys ? 'verifying the ChatGPT account' : 'loading ChatGPT models';
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await request(fetcher, url, { headers, signal }, 0);
+      if (response.ok) return await response.json();
+      const transient = [502, 503, 504].includes(response.status);
+      await response.body?.cancel().catch(() => {});
+      if (attempt || !transient || response.headers.has('retry-after')) {
+        const error = new Error(keys ? 'Could not verify the ChatGPT account signature.'
+          : `Could not load this ChatGPT workspace’s models (HTTP ${response.status}).`);
+        if (transient && !keys) error.code = 'PROVIDER_CATALOG_UNAVAILABLE';
+        throw error;
+      }
+    } catch (error) {
+      const interrupted = error.code === 'PROVIDER_NETWORK_INTERRUPTED' ||
+        ['ECONNRESET', 'ETIMEDOUT', 'UND_ERR_SOCKET', 'EAI_AGAIN'].includes(error.cause?.code || error.code) ||
+        (error instanceof TypeError && /^(failed to fetch|networkerror|load failed)/i.test(error.message));
+      if (signal.aborted || (attempt && interrupted)) {
+        throw Object.assign(new Error(`Connection interrupted while ${stage}. Check your network and try again.`),
+          { code: 'PROVIDER_NETWORK_INTERRUPTED' });
+      }
+      if (!interrupted) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 500));
+    signal.throwIfAborted();
+  }
 }
 
 async function exchange(fetcher, fields) {
@@ -193,9 +249,8 @@ async function verifyIdentity(fetcher, token, clientId, nonce) {
       ((audience.length > 1 || claims.azp !== undefined) && claims.azp !== clientId) ||
       !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now() || (nonce !== undefined && claims.nonce !== nonce) ||
       typeof claims.sub !== 'string' || !claims.sub) throw new Error('ChatGPT did not verify the selected account.');
-  const response = await request(fetcher, `${issuer}/.well-known/jwks.json`);
-  if (!response.ok) throw new Error('Could not verify the ChatGPT account signature.');
-  const jwk = (await response.json()).keys?.find(key => key.kid === header.kid && key.kty === 'RSA' && (!key.use || key.use === 'sig') && (!key.alg || key.alg === 'RS256'));
+  const body = await readAccountJSON(fetcher, `${issuer}/.well-known/jwks.json`);
+  const jwk = body?.keys?.find(key => key.kid === header.kid && key.kty === 'RSA' && (!key.use || key.use === 'sig') && (!key.alg || key.alg === 'RS256'));
   if (!jwk) throw new Error('Could not verify the ChatGPT account signature.');
   const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
   if (!await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, unbase64url(parts[2]), encoder.encode(`${parts[0]}.${parts[1]}`))) {
@@ -277,6 +332,28 @@ export async function finishChatGPTAuthorization(pending, callbackUrl, fetcher =
   return renewableSession(tokens, { clientId, ...identity, useInstallationId: pending.useInstallationId });
 }
 
+// Called only after identity, workspace and plan scope have been verified.
+export async function authorizedChatGPTConnection(id, session, checkedAt, fetcher = fetch, previous) {
+  try {
+    const models = await readChatGPTPlanModels(session.accessToken, fetcher);
+    return chatGPTConnectionRecord(id, session, models, checkedAt);
+  } catch (error) {
+    if (error.code !== 'PROVIDER_NETWORK_INTERRUPTED' && error.code !== 'PROVIDER_CATALOG_UNAVAILABLE' &&
+        error.name !== 'TimeoutError') throw error;
+    // Keep the last catalog only when the verified workspace matches. An
+    // email alone cannot distinguish personal and business accounts.
+    const sameWorkspace = previous?.apiStyle === CHATGPT_PLAN_STYLE && previous.id === id &&
+      !previous.invalid && matchesChatGPTWorkspace(previous, session);
+    const saved = sameWorkspace && Array.isArray(previous.modelIds)
+      ? previous.modelIds.filter(value => typeof value === 'string' && /^\S{1,240}$/.test(value)).slice(0, 200) : [];
+    const models = saved.length ? chatGPTModelMetadata(Array.isArray(previous.modelMeta) ? previous.modelMeta : [], saved) : [];
+    return { ...chatGPTConnectionRecord(id, session, models, checkedAt),
+      lastError: saved.length
+        ? 'ChatGPT sign-in succeeded. Showing the last saved model list. Choose Refresh account to check for changes.'
+        : 'ChatGPT sign-in succeeded. Models are temporarily unavailable. Choose Refresh account to try again.' };
+  }
+}
+
 export function chatGPTConnectionRecord(id, session, models, checkedAt) {
   return { id, name: session.email || 'ChatGPT', apiStyle: CHATGPT_PLAN_STYLE, baseUrl: CHATGPT_PLAN_API,
     ...(session.workspaceRef ? { chatGPTWorkspaceRef: session.workspaceRef } : {}), chatGPTPlanAtSignIn: session.plan || '',
@@ -328,9 +405,7 @@ export function createChatGPTSessions({ read, write, remove, fetcher = fetch }) 
 }
 
 export async function readChatGPTPlanModels(accessToken, fetcher = fetch, { allowEmpty = false } = {}) {
-  const response = await request(fetcher, `${CHATGPT_PLAN_API}/models`, { headers: { authorization: `Bearer ${accessToken}` } });
-  if (!response.ok) throw new Error(`Could not load this ChatGPT workspace’s models (HTTP ${response.status}).`);
-  const body = await response.json();
+  const body = await readAccountJSON(fetcher, `${CHATGPT_PLAN_API}/models`, { authorization: `Bearer ${accessToken}` });
   if (!Array.isArray(body?.models)) throw new Error('ChatGPT did not return a model list for this account and workspace.');
   const models = body.models.filter(model => model?.visibility === 'list' && /^[^\s]{1,240}$/.test(model.slug || ''));
   if (!models.length && !allowEmpty) throw new Error('ChatGPT did not return models for this account and workspace.');

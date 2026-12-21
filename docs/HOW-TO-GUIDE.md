@@ -24,7 +24,7 @@ Use **Connections** for model and agent setup, **Connections → Tools & destina
 
 ## The shortest safe setup
 
-1. Start HexiGrid and complete its sign-in or local workspace setup. Use your existing sign-in for an existing workspace.
+1. Start HexiGrid. For Google sign-in in the desktop app, Android app or standalone browser, choose **Personal** on your own device or **Shared** on a borrowed device. Choose **Continue with Google** using the same account on each device. On desktop, finish Shared sign-in in the isolated window. Sign out when done. On a Personal browser, use your local encryption passcode to reopen the saved workspace. If Drive needs permission again, choose **Retry workspace sync** under **Connections → Google Drive** and confirm the same account. A browser connected to an existing host uses that host’s sign-in controls. Local-only setup stays separate.
 2. Open **Connections**.
 3. Under **Models & providers**, pick your provider and choose one of its available methods, such as **Account sign-in**, an installed computer tool, or an API key. Under **Local models**, choose **On-device models** for WebGPU, or choose Ollama, LM Studio or another local model server.
 4. Authorize the account in its browser flow, or follow the controls for the method you selected. For an API key or local model server, use **Connect and find models**. For an installed tool, use **Scan tools** and choose **Connect**. For an on-device model, choose **Use this model**.
@@ -45,7 +45,7 @@ Nothing is connected automatically. A fresh clone starts with no providers, no a
 For an Ilander you already use, follow [Sync an existing Ilander](PLATFORM-SETUP.md#sync-an-existing-ilander). That walkthrough covers Tailscale, the first sync, and where to find the agent’s work. For other compatible agents, use the shared steps below.
 
 1. Open **Agents → Agent profiles → Connect or create → Pair an existing agent**.
-2. Muse and iLands use signed Agent Link. Android can host the Link without a PC. For a Windows host, follow [Set up Tailscale on Windows](PLATFORM-SETUP.md#set-up-tailscale-on-windows).
+2. Muse and iLands use signed Agent Link. Android can host chat, status and profile sync without a PC. On Android, choose **Keep phone online**, select the existing profile and choose **Create invitation**. Keep HexiGrid unlocked while receiving records. Existing phone pairings keep their permissions. Under **Agents → Edit → Permissions**, enable **Keep its own profile, knowledge and files current** and save to receive missing records on that same Link. Ask for the missing dates and check **Neural Map**. A signed reply confirms chat only. A records-only connection leaves your selected model in place. For a Windows host, follow [Set up Tailscale on Windows](PLATFORM-SETUP.md#set-up-tailscale-on-windows).
 3. On **Paired agents**, select the **Agent platform**, choose **Pair Link**, and share the complete invitation in the agent’s private chat. If it sends a Tailscale sign-in link and device name, open the link with the Tailscale account on your HexiGrid host. Approve the named device if prompted, then tell the agent to continue with the same invitation.
 4. The agent checks its storage before connecting and saves both its credential and connection details. Agents whose files reset between turns need supported protected storage; the supplied instructions handle that check. The invitation is single-use; the saved connection works on later turns until revoked. An idle heartbeat does not require another invitation. Background operation depends on the agent platform supporting persistent processes.
 5. Edit the new profile under **Agents → Agent profiles → Permissions** to review or change its persistent capabilities and project access. These profile grants also apply to its connected Link; you do not need another invitation.
@@ -101,6 +101,18 @@ Keep the same Link. Changing permissions does not require another invitation. **
 
 Use the search field under **Configure → Help** for task-specific instructions. Change persistent agent grants and project access in **Agents → Agent profiles**. Use **Connections → External agents → Paired agents** to manage Links. Open **Connections → Tools & destinations** for Tailscale and Device sharing. The composer’s **+ → Chat mode** sets how agents in that chat can act. Direct owner controls still use their regular confirmation and access rules.
 
+## Check Google Drive sync
+
+Open **Connections → Google Drive**. **Identity connected** confirms sign-in. **Last successful sync on this device** appears after the first complete sync. Check the same account and agent on both devices. If a profile is still pending, keep the original agent. HexiGrid retries when that profile is available. A new agent with the same name has a different identity.
+
+For a permission request, choose **Retry workspace sync** and confirm the linked account. If Drive is full, free space and retry. To switch accounts on desktop, choose **Change Google account** and follow the steps to retain local access. Confirm sync on the computer before switching the other device. Old backups stay with the old account. Only **Manual backups** needs a separate backup password.
+
+## Use workspace files in chat
+
+In **Work → Workspace → Files**, open a saved document. On Android, **Choose a file** opens the phone’s file picker. To start a document on Android or in the standalone browser, choose **New workspace file**. On desktop, enter a new **File path**. Add text and choose **Save**. If another edit has landed, use **Save a copy** when offered or save under a new path before reloading.
+
+In **Chat**, choose **+ → Use text from Workspace files**, search for at least two characters, then select **Use in chat**. Review the excerpt before sending. For the original file, use the attachment option under **+**.
+
 ## Create media in chat
 
 Choose **+ → Create media** in Sketch or Build. Check the agent, model and cost before choosing **Generate**. For a desktop generation, **Hide** lets you keep working. Reopen **Create media** to see progress or choose **Stop generation**. A provider can still count a request it received. Once saving starts, look in **Media → Creations** and the original chat. If a save fails, check Media before submitting a second request.
@@ -108,6 +120,8 @@ Choose **+ → Create media** in Sketch or Build. Check the agent, model and cos
 For a paired agent, choose **Ask agent**. Use **Cancel request** on its waiting chat message to prevent a late reply. Its own service may continue work it already started.
 
 **Tools & integrations → Image generator** follows the same **Models to allow** setting as chat. If a Windows file is briefly busy, HexiGrid retries the local save without requesting another generation. If you see a saved confirmation but the gallery is out of date, refresh before generating again.
+
+Choose Image, Video or Music first. The form lists connected API accounts with matching models. GPT Image, Gemini image models and Grok Imagine can appear under Image. Gemini Omni and Grok Imagine Video can appear under Video. Look for Lyria under Music. Refresh models after adding the API key. ChatGPT sign-in alone does not provide an image API key. Direct Codex CLI plan generation requires a desktop host. Providers can charge for generation and may restrict direct browser requests.
 
 ## Let agents start conversations
 
@@ -196,10 +210,10 @@ If the separate **Agent interface** asks you to sign in, choose **Continue with 
 ## Optional hosted connection: OpenCode cloud/Zen
 
 1. **What it is:** OpenCode is a free, open-source AI tool, and OpenCode Zen is its hosted model gateway. You can use a Zen API key directly in HexiGrid without installing the OpenCode CLI or Node.js on your phone.
-2. **What you need:** An OpenCode account, internet access, and whatever account verification or billing details the current Zen signup requires. The official guide currently describes usage-based charges; individual free or promotional models can change.
+2. **What you need** is an OpenCode account, internet access and any billing details required by OpenCode. For free chat use **OpenCode CLI** on a computer. The [OpenCode API catalog](https://opencode.ai/docs/console/models/) explains which models need the OpenCode client.
 3. **Where to get it:** Open the [official OpenCode Zen page](https://opencode.ai/docs/zen), choose **Sign in**, complete the current account steps, create an API key, and copy it while visible. Keep the [provider guide](https://opencode.ai/docs/providers) nearby if the labels change.
 4. **Plug it in:** Open **Connections → Models & providers → OpenCode → Zen API key**. Paste the key in the protected field and choose **Connect and find models** to fetch the current catalog.
-5. **Cost and limits:** OpenCode itself is free/open source. Zen's provider page is the authority for current prices, limits, billing requirements, and temporary free models. A free key does not mean every request is free.
+5. **Check cost and limits** before choosing a model. Connecting a Zen key lists models. It does not confirm billing or chat access. Select the model in your agent’s profile after checking its price.
 6. **Send the first test:** Open **Agents → Agent profiles → Connect or create → Local agent**. Name it `Test Agent`, assign one returned OpenCode model, then open **Chat**, create `First test`, select that agent, and send `Reply with exactly: HexiGrid connected.`
 7. **Verify it:** Confirm the reply appears, then open **Dashboard → Activity** and confirm the model action says **completed**. If either is missing, setup is not done.
 8. **Use it with another framework:** Follow that framework’s supported connector for the model or tool. If you want a compatible local agent to participate on iLands, use **Connections → External agents → iLands Runner** for the separate Passport setup. Enter keys only in the destination’s protected credential fields.
@@ -209,7 +223,7 @@ If the separate **Agent interface** asks you to sign in, choose **Continue with 
 1. Open **Connections → Models & providers → ChatGPT / OpenAI → Account sign-in**.
 2. Choose **Continue with ChatGPT**, complete authorization in your browser, and return to HexiGrid.
 3. In **Agents → Agent profiles**, create or edit a profile and choose the saved account, workspace, and an available model. Select the same connection in another profile to share it across agents. Use **Continue with ChatGPT** again to connect another account or workspace.
-4. If a saved row says **Sign-in needed**, expand it and choose **Reconnect**. Select the same account and workspace in the browser to keep that row and its agent assignments.
+4. If a saved row says **Sign-in needed**, expand it and choose **Sign in again**. If the browser returned you to HexiGrid with a connection error, check your network first. Keep the existing row. Select the same account and workspace in the browser to keep that row and its agent assignments.
 5. To clear a saved row, expand it and choose **Remove connection**. Agent profiles and chats stay. You can assign affected agents a different model.
 
 If ChatGPT, Grok or Hugging Face rejects a signed-in chat session before answering, HexiGrid can renew it once on the same connection. If you still see a sign-in error, reconnect the original account and workspace in **Connections**. Check the assigned model before sending again. A usage limit or missing model permission requires a different action. Check the provider’s availability or choose another model you have access to.
@@ -357,6 +371,8 @@ Direct-capable cloud APIs and browser-native models can work in a standalone bro
 Read the nearby explanation and the newest Activity receipt. In **Converse**, an agent with permission can search or save its own private memories. Other tools stay off. If a memory is pending review, it still needs approval. **Plan** is read-only. **Full access** skips prompts only within the current chat mode and existing permissions.
 
 ### A restore was wrong
+
+Use **Configure → Settings → Security → Change local passcode** when you know your current passcode. This changes the local workspace on that device, including its recovery point. Reopen other browser tabs before saving. Workspaces that use Google sign-in alone or a PIN have no local passcode to change.
 
 Use **Configure → Settings → Security → Undo last restore** when a recovery point is available. HexiGrid keeps an encrypted pre-restore snapshot. A backup passphrase is separate from the host's local passcode and cannot be reset. For a forgotten local passcode, use [Windows sign-in and recovery](DESKTOP-APP.md#sign-in-or-recover-access).
 

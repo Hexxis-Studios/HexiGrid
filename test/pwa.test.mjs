@@ -12,7 +12,10 @@ const publicRoot = path.join(root, 'public');
 test('release manifests and lockfile roots agree on the app version and license', async () => {
   const manifest = async name => JSON.parse(await readFile(path.join(root, name), 'utf8'));
   const app = await manifest('package.json');
-  assert.equal(app.license, 'PolyForm-Noncommercial-1.0.0');
+  assert.equal(app.license, 'SEE LICENSE IN LICENSE.md');
+  const license = await readFile(path.join(root, 'LICENSE.md'), 'utf8');
+  assert.match(license, /repository README and in the application's About or Credits screen/);
+  assert.ok(app.files.includes('AI-POLICY.md') && app.files.includes('LICENSE.md'));
   for (const file of ['desktop/package.json', 'mobile-android/package.json', 'package-lock.json', 'mobile-android/package-lock.json']) {
     const item = await manifest(file);
     assert.equal(item.version, app.version, file);
@@ -243,6 +246,20 @@ test('online worker clones cacheable responses before the page consumes their bo
   releaseCache(cache);
   await cachePromise;
   assert.equal(await stored.get('/styles.css').text(), 'fresh shell asset');
+});
+
+test('the browser archive selects its local vault offline without changing hosted clients', async () => {
+  const [builder, runtime, hosted] = await Promise.all([
+    readFile(path.join(root, 'scripts/build-browser.mjs'), 'utf8'),
+    readFile(path.join(publicRoot, 'standalone-runtime.js'), 'utf8'),
+    readFile(path.join(publicRoot, 'index.html'), 'utf8')
+  ]);
+  assert.match(builder, /runtime \+ ' data-standalone'/);
+  assert.match(builder, /standalone-memory\.js/);
+  assert.match(await readFile(path.join(root, 'mobile-android/prepare-web.mjs'), 'utf8'), /standalone-memory\.js/);
+  assert.match(runtime, /document\.currentScript\?\.hasAttribute\?\.\('data-standalone'\)/);
+  assert.doesNotMatch(hosted, /standalone-runtime\.js[^>]*data-standalone/);
+  assert.ok(builder.includes('AI-POLICY.md') && builder.includes('LICENSE.md'));
 });
 
 test('offline UI hides live state until a fresh bootstrap succeeds', async () => {

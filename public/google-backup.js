@@ -196,12 +196,12 @@ function renderSync() {
   const temporary = window.HexiGridStandalone?.isTemporarySession?.();
   const lock = document.querySelector('[data-auth-action="lock"]');
   if (lock) lock.hidden = Boolean(temporary);
-  const localPhone = Boolean(window.HexiGridGoogle?.native && !state.data.settings?.sync?.googleWorkspaceRestoreAvailable);
+  const localPhone = Boolean((window.HexiGridGoogle?.native || window.HexiGridStandalone?.isActive?.()) && !state.data.settings?.sync?.googleWorkspaceRestoreAvailable);
   root.dataset.localPhone = String(localPhone);
   if (localPhone && googleReady()) {
     root.innerHTML = `<div class="eyebrow">GOOGLE ACCOUNT</div>
       <h3>Open your Google workspace</h3>
-      <p class="panel-copy">Lock this local workspace, then choose Continue with Google and use the same account as your computer. Your local data stays separate on this phone.</p>
+      <p class="panel-copy">Lock this local workspace, then choose Personal or Shared and continue with the same Google account you use on your other devices. Your local data stays separate on this device.</p>
       <button class="primary-button" type="button" data-auth-action="lock">Lock and go to sign-in</button>`;
     return;
   }
@@ -212,11 +212,11 @@ function renderSync() {
     <p class="panel-copy" id="googleWorkspaceStatus" role="status"></p>
     <div class="security-status">
       <span class="status-badge ${connected ? '' : 'warn'}">${connected ? 'IDENTITY CONNECTED' : 'NOT CONNECTED'}</span>
-      <span>${connected ? escapeHtml(googleAccount.email || googleAccount.displayName || 'Google account connected') : window.HexiGridGoogle?.native && !googleReady() ? 'Google sign-in is unavailable in this Android build.' : 'No Google setup or client ID is required from you.'}</span>
+      <span>${connected ? escapeHtml(googleAccount.email || googleAccount.displayName || 'Google account connected') : googleReady() ? 'No Google setup or client ID is required from you.' : ''}</span>
     </div>
     <div class="provider-actions">
       ${connected ? '<button type="button" class="primary-button" data-google-action="workspace-sync" id="googleWorkspaceReview"></button>' : ''}
-      ${googleReady() && !temporary && !(window.HexiGridGoogle?.native && connected) && !(ownerLinked && connected) ? `<button type="button" class="${connected ? 'secondary-button' : 'primary-button'}" data-google-action="connect">${connected ? 'Choose another Google account' : ownerLinked ? 'Reconnect linked Google account' : 'Continue with Google'}</button>` : ''}
+      ${googleReady() && !temporary && !(connected && (window.HexiGridGoogle?.native || window.HexiGridStandalone?.isActive?.() || ownerLinked)) ? `<button type="button" class="${connected ? 'secondary-button' : 'primary-button'}" data-google-action="connect">${connected ? 'Choose another Google account' : ownerLinked ? 'Reconnect linked Google account' : 'Continue with Google'}</button>` : ''}
       ${ownerLinked ? '<button class="secondary-button" data-google-action="switch-owner">Change Google account</button>' : ''}
       ${connected || ownerLinked ? '<button class="ghost-button" data-google-action="disconnect">Disconnect</button>' : ''}
     </div>
@@ -233,7 +233,7 @@ function renderSync() {
 function renderGoogleSummary() {
   const connected = Boolean(googleAccount);
   const settings = state.data?.settings;
-  const enabled = Boolean(settings?.sync?.workspaceAgentProfilesEnabled);
+  const enabled = Boolean(settings?.sync?.workspaceAgentProfilesEnabled && !settings.sync.workspaceSyncDisabled);
   const offline = navigator.onLine === false;
   const busy = workspaceSyncInFlight || agentProfileSyncInFlight;
   const conflicting = workspaceRecordsConflict || agentProfileSyncNeedsReview;
@@ -243,12 +243,15 @@ function renderGoogleSummary() {
     : problem;
   const action = busy ? 'Syncing…' : conflicting ? 'Review workspace changes' : issue ? 'Retry workspace sync'
     : enabled ? 'Sync now' : 'Enable workspace sync';
-  const status = !connected ? 'Sign in with Google to use your workspace across devices, or use HexiGrid locally.'
+  const unavailable = !connected && typeof window !== 'undefined' && window.HexiGridGoogle?.native && !googleReady();
+  const status = unavailable ? 'Google sign-in is unavailable in this Android build. You can still use your local workspace.'
+    : !connected ? 'Sign in with Google to use your workspace across devices, or use HexiGrid locally.'
     : offline ? 'Offline. Reconnect to sync. Changes stay on this device.'
     : busy ? 'Checking encrypted workspace sync…'
     : issue || (conflicting ? 'Both copies were kept. Review the edits that differ between devices.'
     : !enabled ? 'Workspace sync is off on this device. Your local changes stay here.'
-    : 'Your encrypted workspace syncs automatically with Google Drive.');
+    : lastWorkspaceSyncAt ? 'Your encrypted workspace syncs automatically with Google Drive.'
+    : 'Your encrypted workspace syncs automatically with Google Drive. Waiting for the first successful sync on this device.');
   const waiting = typeof pendingWorkspaceRecords === 'number' ? pendingWorkspaceRecords : 0;
   const metric = document.querySelector('#syncMetric');
   if (metric) {
@@ -260,7 +263,7 @@ function renderGoogleSummary() {
     ? `${waiting} saved ${waiting === 1 ? 'record is' : 'records are'} waiting for the matching agent profile. ${partialSyncDetail}HexiGrid will retry automatically when the original profile returns. A new profile with the same name cannot receive these records.`
     : status;
   const message = connected && lastWorkspaceSyncAt
-    ? `${summary} Last successful sync on this device: ${new Date(lastWorkspaceSyncAt).toLocaleString()}.` : summary;
+    ? `${summary} ${waiting ? 'Last complete sync' : 'Last successful sync'} on this device: ${new Date(lastWorkspaceSyncAt).toLocaleString()}.` : summary;
   const providerEmpty = document.querySelector('#providerListEmpty');
   if (providerEmpty) {
     const label = connected && enabled && busy && !lastWorkspaceSyncAt
@@ -270,9 +273,9 @@ function renderGoogleSummary() {
   const mapNotice = document.querySelector('#neuralMapSyncNotice');
   if (mapNotice) {
     const notice = !connected ? '' : offline ? 'Offline · Showing saved records.' :
-      busy && !lastWorkspaceSyncAt ? 'Loading workspace records…' :
       issue || conflicting ? 'Workspace sync paused · See Google Drive' :
-      !enabled ? 'Workspace sync is off' : waiting ? 'Waiting for matching agent profiles' : '';
+      !enabled ? 'Workspace sync is off' : waiting ? 'Waiting for matching agent profiles · See Google Drive' :
+      busy && !lastWorkspaceSyncAt ? 'Loading workspace records…' : '';
     if (mapNotice.textContent !== notice) mapNotice.textContent = notice;
     mapNotice.hidden = !notice;
   }
@@ -294,10 +297,10 @@ function renderGoogleSummary() {
   const button = document.querySelector('#googleSummaryButton');
   if (!badge || !copy || !button) return;
   button.disabled = false;
-  if (typeof window !== 'undefined' && window.HexiGridGoogle?.native && googleReady() && !state.data?.settings?.sync?.googleWorkspaceRestoreAvailable) {
+  if (typeof window !== 'undefined' && (window.HexiGridGoogle?.native || window.HexiGridStandalone?.isActive?.()) && googleReady() && !state.data?.settings?.sync?.googleWorkspaceRestoreAvailable) {
     badge.textContent = 'LOCAL WORKSPACE';
     badge.classList.toggle('warn', false);
-    copy.textContent = 'To open the workspace from your computer, lock this one and choose Continue with Google. Your local data stays on this phone.';
+    copy.textContent = 'Lock this workspace, choose Personal or Shared, then Continue with Google. Your local data stays on this device.';
     delete button.dataset.action;
     delete button.dataset.googleAction;
     button.dataset.authAction = 'lock';
@@ -306,7 +309,7 @@ function renderGoogleSummary() {
     return;
   }
   delete button.dataset.authAction;
-  badge.textContent = connected ? 'IDENTITY CONNECTED' : 'OPTIONAL';
+  badge.textContent = connected ? 'IDENTITY CONNECTED' : unavailable ? 'LOCAL ONLY' : 'OPTIONAL';
   badge.classList.toggle('warn', !connected);
   copy.textContent = message;
   if (connected) {
@@ -318,28 +321,40 @@ function renderGoogleSummary() {
     button.dataset.googleAction = 'connect';
     button.textContent = 'Continue with Google';
   } else {
-    button.hidden = false;
+    button.hidden = true;
     delete button.dataset.googleAction;
-    button.dataset.action = 'configure-google';
-    button.textContent = connected ? 'Manage Google connection' : 'Set up Google';
+    delete button.dataset.action;
   }
 }
 
-async function connectGoogle({ unlock = false, force = false, openWorkspace = false } = {}) {
+async function connectGoogle({ unlock = false, force = false, openWorkspace = false, temporary } = {}) {
   if (!googleReady()) throw new Error(window.HexiGridGoogle?.native
     ? 'Google sign-in is unavailable in this Android build.'
     : 'Google sign-in did not load. Check the internet connection and reload HexiGrid.');
-  const account = await window.HexiGridGoogle.connect({ force: force || !window.HexiGridGoogle.native, openWorkspace });
+  const account = await window.HexiGridGoogle.connect({ force: force || !window.HexiGridGoogle.native, openWorkspace, ...(temporary === undefined ? {} : { temporary }) });
   if (!account) return null;
   if (!isStandaloneBrowser()) {
     try {
       const idToken = await window.HexiGridGoogle.idToken();
       if (!idToken) throw new Error('Google did not finish sign-in. Choose your account again.');
       if (window.HexiGridGoogle.current()?.uid !== account.uid) throw new Error('The Google account changed. Sign in again.');
-      await api('/api/auth/google/firebase', { method: 'POST', body: JSON.stringify({ idToken, linkOnly: !unlock }) });
+      const result = await api('/api/auth/google/firebase', { method: 'POST', body: JSON.stringify({ idToken, linkOnly: !unlock }) });
       if (window.HexiGridGoogle.current()?.uid !== account.uid) throw new Error('The Google account changed. Sign in again.');
+      if (!unlock && result?.auth?.authenticated && state.data?.settings?.auth) {
+        state.data.settings.auth.googleLinked = result.auth.googleLinked;
+        state.data.settings.auth.localPasscode = result.auth.localPasscode;
+      }
     } catch (error) {
       setGoogleAccount(null);
+      if (error.status === 403 && /not the owner linked to this workspace/i.test(error.message)) {
+        const status = !unlock && await api('/api/auth/status', { reportConnectivity: false }).catch(() => null);
+        if (status?.authenticated && status.googleLinked && !status.paired && state.data?.settings && isHostBrowser()) {
+          state.data.settings.auth = { ...state.data.settings.auth, googleLinked: true, localPasscode: status.localPasscode };
+          error.message = 'This workspace is linked to a different Google account. Choose Change Google account to switch, or reconnect the original account.';
+        } else {
+          error.message = 'Sign in with the Google account already linked to this workspace. To switch accounts, unlock the original workspace on its computer, then open Connections → Google Drive → Change Google account.';
+        }
+      }
       renderSync();
       throw error;
     }
@@ -535,7 +550,7 @@ function workspaceCanSyncProfiles(settings) {
 
 function canAutoSyncAgentProfiles() {
   const settings = state.data?.settings;
-  return Boolean(!workspaceSyncInFlight && googleAccount?.uid &&
+  return Boolean(!settings?.sync?.workspaceSyncDisabled && !workspaceSyncInFlight && googleAccount?.uid &&
     (workspaceCanSyncProfiles(settings) || (settings?.sync?.agentProfilesEnabled && settings.approvalPolicy !== 'ask')) &&
     !document.hidden && navigator.onLine !== false &&
     document.querySelector('#authGate')?.classList.contains('hidden'));
@@ -637,7 +652,7 @@ async function openDesktopAgentDrive({ headers, interactive, checkAccount, appro
       await new Promise(resolve => setTimeout(resolve, 1500));
       const result = await request('status', { challenge });
       if (result.status === 'ready') break;
-      if (result.status !== 'waiting' && result.status !== 'connecting') throw new Error(result.error || 'Google authorization expired. Open agent sync to try again.');
+      if (result.status !== 'waiting' && result.status !== 'connecting') throw new Error(result.error || 'Google authorization expired. Choose Retry workspace sync in Connections → Google Drive.');
     }
   }
   const actions = ['listRevisions', 'readRevision', 'reserveRevision', 'publishRevision'];
@@ -857,7 +872,7 @@ async function syncGoogleAgentProfiles(interactive = true, workspaceRecord) {
   const keyRoute = `${route}/key`;
   const checkAccount = () => {
     if (!interactive && !canAutoSyncAgentProfiles()) throw new Error('Agent sync is paused.');
-    if (googleAccount !== account || google.current()?.uid !== account.uid) throw new Error('The Google account changed. Open agent sync again.');
+    if (googleAccount !== account || google.current()?.uid !== account.uid) throw new Error('The Google account changed. Check the account in Connections → Google Drive.');
   };
   const local = {
     read: () => api(route, { headers, reportConnectivity: false }),
@@ -981,8 +996,19 @@ async function syncGoogleAgentProfiles(interactive = true, workspaceRecord) {
         checkAccount();
         if (!status) throw new Error('The saved Google workspace was unavailable. Retry workspace sync.');
         workspaceRecoveryIssue = '';
-        pendingWorkspaceRecords = waiting;
-        partialSyncDetail = '';
+        // A render during refresh must see a complete result, including its time.
+        // Keep the previous successful result on conflict or a pending local edit.
+        const completed = result.status === 'synced' && ['synced', 'in-sync', 'profile-needed'].includes(status);
+        if (completed) {
+          pendingWorkspaceRecords = waiting;
+          partialSyncDetail = waiting ? (waitingTypes ? `Still in Drive — ${waitingTypes}. ` : '') +
+            `Other records synced at ${new Date().toLocaleString()}. ` : '';
+          if (!waiting) {
+            lastWorkspaceSyncAt = Date.now();
+            void window.HexiGridPreferences?.workspaceSyncTime?.(account.uid, lastWorkspaceSyncAt).catch(() => {});
+          }
+          renderGoogleSummary();
+        }
         // Pending historical profiles can report the same warning on every
         // poll. Only a successful local commit needs another full UI snapshot.
         if (workspaceChanged && status !== 'conflict') await showChanges();
@@ -992,15 +1018,8 @@ async function syncGoogleAgentProfiles(interactive = true, workspaceRecord) {
           feedback(workspaceSyncIssue);
         }
         else if (result.status === 'local-edits-pending') feedback('A local profile edit is still waiting to sync.');
-        else if (result.status === 'synced' && ['synced', 'in-sync', 'profile-needed'].includes(status)) {
+        else if (completed) {
           checkAccount();
-          if (!waiting) {
-            lastWorkspaceSyncAt = Date.now();
-            void window.HexiGridPreferences?.workspaceSyncTime?.(account.uid, lastWorkspaceSyncAt).catch(() => {});
-          } else {
-            partialSyncDetail = (waitingTypes ? `Still in Drive — ${waitingTypes}. ` : '') +
-              `Other records synced at ${new Date().toLocaleString()}. `;
-          }
           const notes = [];
           if (waiting) notes.push(waiting === 1 ? 'One saved record is waiting for its original agent profile.' :
             `${waiting} saved records are waiting for their original agent profiles.`);
@@ -1023,14 +1042,16 @@ async function syncGoogleAgentProfiles(interactive = true, workspaceRecord) {
   } catch (error) {
     if (googleAccount !== account || google.current()?.uid !== account.uid) return;
     if (!interactive && !canAutoSyncAgentProfiles()) return;
-    if (error.body?.code === 'GOOGLE_DRIVE_CONSENT') {
-      workspaceSyncIssue = 'Signed into Google. Workspace sync is waiting for Drive access on this device.';
-      feedback(workspaceSyncIssue);
-      if (!interactive) return;
-    }
-    if (interactive) throw error;
-    workspaceSyncIssue = 'Automatic sync is paused. Your local changes are saved. HexiGrid will retry.';
+    const code = error.body?.code || error.code;
+    if (code === 'GOOGLE_DRIVE_CONSENT' || code === 'GOOGLE_DRIVE_CONSENT_REQUIRED' ||
+        /Google Drive (?:access is required|authorization is required|needs approval)/i.test(error.message)) {
+      workspaceSyncIssue = 'Google Drive needs permission on this device. Choose Retry workspace sync and confirm the same account.';
+    } else if (code === 'GOOGLE_DRIVE_FULL' || /storageQuotaExceeded|Google Drive is full/i.test(error.message)) {
+      workspaceSyncIssue = 'Google Drive is full. Free space and retry workspace sync.';
+    } else if (interactive) throw error;
+    else workspaceSyncIssue = 'Automatic sync is paused. Your local changes are saved. HexiGrid will retry.';
     feedback(workspaceSyncIssue);
+    if (interactive) throw error;
   } finally { agentProfileSyncInFlight = false; renderGoogleSummary(); }
 }
 
@@ -1060,7 +1081,7 @@ function startGoogleAgentProfileSync(interactive, record) {
     if (profileSyncAttempt === tracked) {
       // Back off from completion on slow devices. Local edits reset the timer
       // to zero and still get an immediate follow-up.
-      if (nextAgentProfileSync && (workspaceSyncIssue || workspaceRecordsConflict || agentProfileSyncNeedsReview || window.HexiGridGoogle?.native)) {
+      if (nextAgentProfileSync && (pendingWorkspaceRecords || workspaceSyncIssue || workspaceRecordsConflict || agentProfileSyncNeedsReview || window.HexiGridGoogle?.native)) {
         nextAgentProfileSync = Math.max(nextAgentProfileSync, Date.now() + 30_000);
       }
       profileSyncAttempt = undefined;
@@ -1083,6 +1104,7 @@ window.flushHexiGridTemporaryGoogleWorkspace = async () => {
 };
 
 window.finishHexiGridGoogleSetup = async (account, options = {}) => {
+  if (options.interactive === false && !state.data?.settings) return false;
   const sync = state.data?.settings?.sync;
   const linked = googleAccount;
   const sameAccount = () => account?.uid && linked === googleAccount && account.uid === linked?.uid &&
@@ -1188,7 +1210,8 @@ window.finishHexiGridGoogleSetup = async (account, options = {}) => {
       if (workspaceSignIn && !window.HexiGridStandalone?.isTemporarySession?.() &&
           (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/popup-blocked' ||
            error.code === 'auth/user-cancelled' || error.body?.code === 'GOOGLE_DRIVE_CONSENT' ||
-           /Google Drive (?:access|authorization|consent|permission)/i.test(error.message))) return false;
+           error.code === 'GOOGLE_DRIVE_CONSENT' || error.code === 'GOOGLE_DRIVE_CONSENT_REQUIRED' ||
+           /Google Drive (?:access|authorization|consent|permission|needs approval)/i.test(error.message))) return false;
     }
     throw error;
   }
@@ -1257,7 +1280,7 @@ document.addEventListener('click', async (event) => {
       if (currentFeedback) currentFeedback.textContent = 'Agent sync is off. Your local profiles are still available.';
     }
     if (action === 'disconnect' || action === 'switch-owner') {
-      if (window.HexiGridGoogle?.native || window.HexiGridStandalone?.isTemporarySession?.()) {
+      if (window.HexiGridGoogle?.native || window.HexiGridStandalone?.isActive?.() || window.HexiGridStandalone?.isTemporarySession?.()) {
         document.querySelector('[data-auth-action="sign-out"]')?.click();
         return;
       }
@@ -1297,7 +1320,9 @@ document.addEventListener('click', async (event) => {
       }
     }
   } catch (error) {
-    if (feedback) feedback.textContent = error.message;
+    // Sign-in and account changes can replace the feedback element.
+    const current = feedback?.id && document.getElementById(feedback.id);
+    if (current) current.textContent = error.message;
     notify(error.message, true);
   }
 });
@@ -1332,7 +1357,7 @@ function scheduleRenderedWorkspaceSync() {
 window.addEventListener('hexigrid:rendered', () => {
   renderWorkspaceComputer();
   const panel = document.querySelector('#syncTools');
-  if (panel && (!panel.firstChild || (window.HexiGridGoogle?.native &&
+  if (panel && (!panel.firstChild || ((window.HexiGridGoogle?.native || window.HexiGridStandalone?.isActive?.()) &&
       panel.dataset.localPhone !== String(!state.data?.settings?.sync?.googleWorkspaceRestoreAvailable)))) renderSync();
   renderGoogleSummary();
   scheduleRenderedWorkspaceSync();
@@ -1356,9 +1381,7 @@ window.addEventListener('hexigrid:host-changed', refreshComputerShortcut);
 window.addEventListener('hexigrid:workspace-unlocked', () => {
   renderWorkspaceComputer();
   scheduleAgentProfileSync();
-  if (window.HexiGridGoogle?.native && !state.data?.settings?.sync?.googleWorkspaceRestoreAvailable) return;
-  if (profileSyncAttempt && profileSyncAccount === googleAccount) return;
-  if (googleAccount?.uid) void window.finishHexiGridGoogleSetup(googleAccount, { interactive: false }).catch(() => {});
+  // Sign-in and restored sessions already reconcile after bootstrap.
 });
 function resumeWorkspaceSync() {
   renderGoogleSummary();
@@ -1391,8 +1414,25 @@ async function initializeGoogle(status) {
     renderSync();
     return googleAccount;
   }
+  // Keep only the opaque vault selector. Recheck the cached account and
+  // require its local passcode before any saved data or Drive sync is opened.
+  if (isStandaloneBrowser()) {
+    if (!status.googleWorkspace || !status.configured || status.authenticated || status.temporary ||
+        !googleReady() || window.HexiGridPreferences?.getItem('hexigrid-signed-out') === 'yes') return null;
+    try {
+      const timeout = AbortSignal.timeout(5000);
+      const account = await Promise.race([window.HexiGridGoogle.prepare(),
+        new Promise(resolve => timeout.addEventListener('abort', () => resolve(null), { once: true }))]);
+      if (!account?.uid || window.HexiGridGoogle.current()?.uid !== account.uid) return null;
+      const selected = await api('/api/auth/workspace', { method: 'POST', body: JSON.stringify({ personal: true, resume: true }) });
+      if (!selected.configured || !selected.googleWorkspace || selected.authenticated ||
+          window.HexiGridGoogle.current()?.uid !== account.uid) return null;
+      setGoogleAccount(account);
+      return account;
+    } catch { return null; }
+  }
   // An origin can hold a Firebase identity from a different local workspace.
-  if (!status.googleLinked || isStandaloneBrowser() || !googleReady()) return null;
+  if (!status.googleLinked || !googleReady()) return null;
   const initial = googleAccount;
   const stillRestoring = () => googleAccount === initial && window.HexiGridPreferences?.getItem('hexigrid-signed-out') !== 'yes';
   const signal = AbortSignal.timeout(5000);
@@ -1418,11 +1458,13 @@ async function initializeGoogle(status) {
   catch (error) {
     if (!stillRestoring()) return null;
     setGoogleAccount(null);
+    renderSync();
     const message = error?.message || 'Google sign-in could not be completed.';
     const feedback = document.querySelector('#authFeedback');
     if (feedback) feedback.textContent = message;
     const syncFeedback = document.querySelector('#syncFeedback');
     if (syncFeedback) syncFeedback.textContent = message;
+    return null;
   }
   renderSync();
   return googleAccount;

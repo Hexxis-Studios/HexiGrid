@@ -39,6 +39,11 @@ test('cached models do not mask missing credentials, disabled accounts or a fail
   for (const item of [{hasKey:false}, {requiresLocalApproval:true}, {lastError:'Authorization revoked'}])
     assert.equal(account(item).action, 'signin');
   assert.equal(account({lastError:'timeout'}).kind, 'error');
+  const connected = {apiStyle:'chatgpt-plan', lastError:'ChatGPT sign-in succeeded. Models are temporarily unavailable.'};
+  assert.equal(account(connected).label, 'Saved models');
+  assert.equal(account(connected, []).label, 'Signed in');
+  assert.equal(account(connected).action, 'refresh');
+  assert.equal(account({...connected, hasKey:false}).action, 'signin');
   assert.equal(account({enabled:false}).label, 'Disabled');
   assert.equal(account({capabilities:['images']}).kind, 'other');
   assert.equal(account({}, []).action, 'refresh');
@@ -51,6 +56,10 @@ test('Codex and keyless OpenCode distinguish policy, installation, login and cat
   assert.equal(tool(cli, [model], plans).kind, 'ready');
   assert.equal(tool({...cli, authenticated:false}, [model], plans).kind, 'auth');
   assert.equal(tool({...cli, installed:false}, [model], plans).kind, 'error');
+  const rejected = { ...cli, id: 'claude-code', signInRejected: true };
+  const current = [{ harnessId: 'claude-code', planAccess: true }];
+  assert.equal(tool(rejected, current, plans).label, 'Sign-in needed');
+  assert.equal(tool({ ...rejected, signInRejected: false }, current, plans).kind, 'ready');
   const oc = {...cli, id:'opencode', authenticated:false};
   assert.equal(tool(oc, [model], plans).action, 'refresh');
   assert.equal(tool(oc, [{harnessId:'opencode',free:true}], free).kind, 'ready');

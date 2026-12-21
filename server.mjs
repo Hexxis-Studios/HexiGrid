@@ -798,7 +798,8 @@ async function loadState() {
   state.providers = Array.isArray(state.providers) ? state.providers.map(provider => safeProviderRecord(provider, { preserveRetired: true })).filter(Boolean) : [];
   migratedChatGPTProviderStatus = await restoreSavedChatGPTProviderStatus(state.providers, chatGPTSessions);
   state.harnessConnections = Array.isArray(state.harnessConnections)
-    ? state.harnessConnections.filter((item) => ['opencode', 'claude-code', 'codex', 'grok'].includes(item?.id)).map((item) => ({ id: item.id, connectedAt: cleanString(item.connectedAt, now()).slice(0, 40), enabled: item.enabled !== false }))
+    ? state.harnessConnections.filter((item) => ['opencode', 'claude-code', 'codex', 'grok'].includes(item?.id)).map((item) => ({ id: item.id, connectedAt: cleanString(item.connectedAt, now()).slice(0, 40), enabled: item.enabled !== false,
+        ...(item.signInRejected === true && item.id !== 'opencode' && { signInRejected: true }) }))
     : [];
   state.tasks ||= [];
   state.taskRuns ||= [];
@@ -1022,6 +1023,7 @@ function saveState(options = {}) {
     .concat((state.approvalRequests || []).filter(item => item.taskId && !item.roomId).map(item => [item.id, item.status])));
   const profileRevision = JSON.stringify([
     (state?.agents || []).map(agent => [agent.id, agent.updatedAt]),
+    (state?.harnessConnections || []).map(tool => [tool.id, tool.enabled, tool.signInRejected === true]),
     (state?.agentLinks || []).map(link => [link.id, link.agentId, link.status, link.syncedKinds, link.lastProfileSyncAt, link.syncIssue?.kind, link.syncIssue?.reason, link.lastSignedReplyAt, link.lastCheckIn?.at,
       ...(link.dotRelay ? [!!link.lastHeartbeatAt, !!link.dotProfileSyncedAt, !!link.dotSignedReplyAt, link.dotTransfer?.revision || 0] : [])])
   ]);
@@ -1108,6 +1110,7 @@ function safeProviderRecord(provider, { preserveRetired = false } = {}) {
     return {
       id: providerId,
       ...normalized,
+      ...globalThis.HexiGridCreationRoutes.savedKinds(safe, normalized.modelIds),
       ...(Number.isSafeInteger(safe.quotaRevision) && safe.quotaRevision > 0 ? { quotaRevision: safe.quotaRevision } : {}),
       ...(safe.apiStyle === CHATGPT_PLAN_STYLE && normalized.baseUrl === CHATGPT_PLAN_API
         ? { apiStyle: CHATGPT_PLAN_STYLE, chatGPTWorkspaceRef: chatGPTWorkspaceReference(safe),
@@ -1530,7 +1533,7 @@ function publicState() {
     bridge: bridgeStatus(),
     policyCatalog: publicPolicyCatalog(),
     modelCatalog,
-    harnesses: detectedHarnesses.map((item) => ({ ...item, connected: state.harnessConnections.some((connection) => connection.id === item.id && connection.enabled !== false) })),
+    harnesses: publicHarnessStatuses(),
     harnessConnections: state.harnessConnections.map(publicHarnessConnection),
     providers: (state.providers || []).map(safeProviderRecord),
     plugins: (state.plugins || []).map(safePluginRecord).filter(Boolean),
@@ -3269,6 +3272,36 @@ function lowestCostCodexModel(models) {
   return models.find((model) => model.id.toLowerCase() === 'gpt-6-luna') || null;
 }
 
+function publicHarnessStatuses() {
+  return detectedHarnesses.map(item => {
+    const connection = state.harnessConnections.find(saved => saved.id === item.id && saved.enabled !== false);
+    return { ...item, connected: !!connection, ...(connection?.signInRejected && { signInRejected: true }) };
+  });
+}
+
+// The CLI can report a saved login even when its provider has rejected it.
+// A pool failure belongs to the assigned account, never the machine's CLI.
+async function runConnectedHarness(options) {
+  const workspace = state;
+  const connection = !options.pool && workspace.harnessConnections.find(item => item.id === options.id && item.enabled !== false);
+  const connectedAt = connection?.connectedAt;
+  const recordLogin = rejected => {
+    if (!connection || workspace !== state || !workspace.harnessConnections.includes(connection) ||
+        connection.connectedAt !== connectedAt || Boolean(connection.signInRejected) === rejected) return;
+    if (rejected) connection.signInRejected = true;
+    else delete connection.signInRejected;
+    return true;
+  };
+  let result;
+  try { result = await executeTextHarness(options); }
+  catch (error) {
+    if (error.code === 'HARNESS_AUTH_REQUIRED') recordLogin(true);
+    throw error;
+  }
+  recordLogin(false);
+  return result;
+}
+
 async function refreshHarnessDetection() {
   detectedHarnesses = (await detectHarnesses()).map(item => item.id === 'opencode'
     ? { ...item, managedUpdates: openCodeUpdater.supported && !process.env.OPENCODE_CLI } : item);
@@ -3342,7 +3375,7 @@ async function refreshModelCatalog() {
     }
     if (connection.id !== 'opencode') {
       const fallback = defaultHarnessModel(connection.id);
-      if (fallback) models.push(fallback);
+      if (fallback) models.push({ ...fallback, planAccess: connection.id === 'claude-code' && status.claudePlan === true });
       continue;
     }
     try {
@@ -3371,7 +3404,9 @@ async function refreshModelCatalog() {
   modelCatalogError = errors.join(' ');
   // A transient discovery failure must not overwrite the owner's saved choice.
   // Dispatch still checks allowedModel before using it.
-  if (!errors.length && !allowedModel(state.settings.model) && !isRetiredOnDeviceRoute(state.settings.model, state.providers)) {
+  const savedOpenCode = state.providers?.some(provider => globalThis.HexiGridCreationRoutes.isOpenCodeApi(provider) &&
+    state.settings.model?.startsWith(`provider:${provider.id}:`));
+  if (!errors.length && !savedOpenCode && !allowedModel(state.settings.model) && !isRetiredOnDeviceRoute(state.settings.model, state.providers)) {
     state.settings.model = firstAllowedModelId();
   }
 }
@@ -3418,7 +3453,9 @@ function resolveAgentReasoningEffort(modelId, value = '') {
 }
 
 function firstAllowedModelId() {
-  const candidates = [...modelCatalog.map(model => model.id), ...(state.providers || []).flatMap(provider => (provider.modelIds || []).map(model => `provider:${provider.id}:${model}`))];
+  const candidates = [...modelCatalog.map(model => model.id), ...(state.providers || [])
+    .filter(provider => !globalThis.HexiGridCreationRoutes.isOpenCodeApi(provider))
+    .flatMap(provider => (provider.modelIds || []).map(model => `provider:${provider.id}:${model}`))];
   return candidates.find(modelId => allowedModel(modelId)) || '';
 }
 
@@ -3510,8 +3547,9 @@ async function askModel(prompt, modelId = state.settings.model || MODEL, source 
     if (selected.harnessId === 'opencode') {
       result = await executeOpenCode({ ...openCodeCatalogRuntimes.get(selected), prompt, model: selected.remoteModel,
         cwd: WORKSPACE_DIR, workMode: 'converse', approvalPolicy: 'ask', approved: false, subagents: false });
-    } else result = await executeTextHarness({ id: selected.harnessId, prompt, model: selected.remoteModel, cwd: WORKSPACE_DIR, requireChatGPT: state.settings.modelPolicy === 'free-and-plans' });
+    } else result = await runConnectedHarness({ id: selected.harnessId, prompt, model: selected.remoteModel, cwd: WORKSPACE_DIR, requirePlan: state.settings.modelPolicy === 'free-and-plans' });
   } catch (error) {
+    if (error.code === 'HARNESS_AUTH_REQUIRED' && state === workspace) await saveState();
     if (isModelQuotaError(error)) await recordProviderFailure({
       modelLimit: modelAttemptLimit(error), inputTokens: error.inputTokens, outputTokens: error.outputTokens,
       rejectedBeforeGeneration: !error.noModelFallback
@@ -4642,8 +4680,8 @@ async function localProfileReplyInner(agent, transcript, { autonomous = false, a
       });
       await assertCurrentDispatchAuthority();
       if (includeWorkspaceContext) workspaceShareReceipt = addReceipt({ agentId: agent.id, action: 'workspace:context-share', capability: 'read_local', risk: 'medium', status: 'started', detail: `Dispatched ${projectInventory.length} approved project file name(s) and ${workspaceContext.citations.length} scoped excerpt(s) to the selected ${route.harnessId} worker.`, source: 'workspace-context' });
-      result = await traceDispatch(() => executeTextHarness({ id: route.harnessId, prompt, model: route.remoteModel,
-        requireChatGPT: state.settings.modelPolicy === 'free-and-plans',
+      result = await traceDispatch(() => runConnectedHarness({ id: route.harnessId, prompt, model: route.remoteModel,
+        requirePlan: state.settings.modelPolicy === 'free-and-plans',
         reasoningEffort: route.harnessId === 'codex' || (route.harnessId === 'grok' && modelReasoningEfforts(route).includes(harnessEffort)) ? harnessEffort : '', cwd: workspace, signal, onProgress,
         ...(workerKey ? { pool: { baseUrl: modelPool.baseUrl, apiKey: workerKey.key, workspaceRef: workerKey.workspaceRef || '' } } : {}) }), workerKey?.resetAt);
       if (workspaceShareReceipt) workspaceShareReceipt.status = 'completed';
@@ -8218,7 +8256,12 @@ async function route(req, res) {
   if (desktopActionRoute || workspaceEvents) {
     const sessionId = (desktopActionRoute || workspaceDevice) && isHostRequest(req) && authenticatedMemoryOwner(req)?.sessionId;
     if (workspaceEvents && (!sessionId || !/^[a-f0-9-]{36}$/.test(workspaceDevice))) {
-      roomEvents.subscribe(req,res);
+      if (shuttingDown) return res.end();
+      if (!roomEvents.subscribe(req,res)) return json(res,403,{error:'Sign in to receive conversation updates.'});
+      if (!res.writableEnded) {
+        liveEventStreams.add(res);
+        res.once('close', () => liveEventStreams.delete(res));
+      }
       return;
     }
     const [, device, stage] = desktopActionRoute || [null,workspaceDevice,'events'];
@@ -9269,7 +9312,7 @@ async function route(req, res) {
     const provider = state.providers.find((item) => item.id === cleanString(body.providerId));
     if (!provider?.enabled || !provider.capabilities?.includes('speech')) return json(res, 400, { error: 'Choose a provider configured for speech generation.' });
     const model = cleanString(body.model).slice(0, 240);
-    if (!model || !provider.modelIds.includes(model)) return json(res, 400, { error: 'Choose one of this provider’s configured speech models.' });
+    if (!model || !globalThis.HexiGridCreationRoutes.mediaModels(provider, 'speech').includes(model)) return json(res, 400, { error: 'Choose one of this provider’s configured speech models.' });
     const policy = requestActionDecision(req, 'generate_media', provider.local ? 'low' : 'medium');
     if (policy.decision === 'deny') return json(res, 403, { error: policy.reason, denied: true, policy });
     if (policy.decision === 'ask' && body.approved !== true) return json(res, 409, { error: policy.reason, approvalRequired: true, policy });
@@ -9291,7 +9334,7 @@ async function route(req, res) {
     const provider = state.providers.find((item) => item.id === cleanString(body.providerId));
     if (!provider || !provider.enabled || !provider.capabilities?.includes('realtime')) return json(res, 400, { error: 'Choose a connected provider configured for realtime calling.' });
     const model = cleanString(body.model).slice(0, 240);
-    if (!model || !provider.modelIds.includes(model)) return json(res, 400, { error: 'Choose one of this provider’s configured realtime models.' });
+    if (!model || !globalThis.HexiGridCreationRoutes.mediaModels(provider, 'realtime').includes(model)) return json(res, 400, { error: 'Choose one of this provider’s configured realtime models.' });
     const agent = findAgent(cleanString(body.agentId));
     if (!agent) return json(res, 404, { error: 'Choose an agent before starting the call.' });
     const policy = requestActionDecision(req, 'conversation', 'medium');
@@ -9776,8 +9819,16 @@ async function route(req, res) {
     return json(res, 200, { models: modelCatalog, selected: state.settings.model, policy: state.settings.modelPolicy, error: modelCatalogError });
   }
   if (method === 'GET' && pathname === '/api/harnesses') {
+    const before = detectedHarnesses;
     await refreshHarnessDetection();
-    return json(res, 200, { harnesses: detectedHarnesses.map((item) => ({ ...item, connected: state.harnessConnections.some((connection) => connection.id === item.id && connection.enabled !== false) })) });
+    const changed = detectedHarnesses.some(item => {
+      if (!state.harnessConnections.some(tool => tool.id === item.id && tool.enabled !== false)) return false;
+      const prior = before.find(old => old.id === item.id);
+      return prior?.authenticated !== item.authenticated || prior?.installed !== item.installed ||
+        prior?.chatGPTLogin !== item.chatGPTLogin || prior?.claudePlan !== item.claudePlan;
+    });
+    if (changed) await refreshModelCatalog();
+    return json(res, 200, { harnesses: publicHarnessStatuses(), models: modelCatalog });
   }
   const harnessLoginMatch = pathname.match(/^\/api\/harnesses\/(opencode|claude-code|grok)\/login$/);
   if (harnessLoginMatch && method === 'GET') {
@@ -9862,7 +9913,7 @@ async function route(req, res) {
     if (!status?.installed) return json(res, 409, { error: `${status?.label || 'That tool'} is not installed on this computer.` });
     if (!harnessCanConnect(status)) return json(res, 409, { error: `${status.label} is installed but not signed in. Sign in through that tool first, then scan again.` });
     const existing = state.harnessConnections.find((item) => item.id === status.id);
-    if (existing) { existing.enabled = true; existing.connectedAt = now(); }
+    if (existing) { existing.enabled = true; existing.connectedAt = now(); delete existing.signInRejected; }
     else state.harnessConnections.push({ id: status.id, enabled: true, connectedAt: now() });
     await refreshModelCatalog();
     addActivity('connection', `${status.label} was connected by the user.`);
@@ -10173,6 +10224,7 @@ async function route(req, res) {
       agentLinks: state.agentLinks.map(link => publicAgentLink(link, { includeMessages:true })),
       ...(url.searchParams.get('includeMedia') === '1' ? { media: publicMediaIndex() } : {}),
       ...(authenticatedMemoryOwner(req) ? {
+        harnesses: publicHarnessStatuses(),
         owner: { displayName:state.settings.owner?.displayName || 'Owner', avatarImage:state.settings.owner?.avatarImage || '' },
         workspaceContext: workspaceContextSettings()
       } : {})
@@ -12553,6 +12605,15 @@ async function route(req, res) {
       if (!isHostRequest(req) || (state.settings.auth?.configured && !isLocalTaskOwner())) return json(res, 403, { error: 'Only the signed-in owner on this computer can change workspace access.' });
       if (!isChatApprovalPolicy(body.approvalPolicy)) return json(res, 400, { error: 'Choose a workspace access level.' });
     }
+    if (Object.hasOwn(body, 'subagents')) {
+      const limits = body.subagents;
+      if (!limits || typeof limits !== 'object' || Array.isArray(limits) ||
+          (!Object.hasOwn(limits, 'enabled') && !Object.hasOwn(limits, 'maxConcurrent')) ||
+          (Object.hasOwn(limits, 'enabled') && typeof limits.enabled !== 'boolean') ||
+          (Object.hasOwn(limits, 'maxConcurrent') && (!Number.isInteger(limits.maxConcurrent) || limits.maxConcurrent < 1 || limits.maxConcurrent > 16))) {
+        return json(res, 400, { error: 'Choose whether to allow subagents and use a whole number from 1 to 16 for parallel work.' });
+      }
+    }
     let hours;
     if (Object.hasOwn(body, 'taskQuietHours')) {
       if (!isHostRequest(req) || !authenticatedMemoryOwner(req)) return json(res, 403, { error: 'Only the signed-in owner can set quiet hours on this computer.' });
@@ -12613,7 +12674,7 @@ async function route(req, res) {
         cancelConversationChecks(state.rooms);
         autonomy.pauseBackground();
       }
-      if (Number.isInteger(body.subagents.maxConcurrent)) state.settings.subagents.maxConcurrent = Math.min(16, Math.max(1, body.subagents.maxConcurrent));
+      if (Number.isInteger(body.subagents.maxConcurrent)) state.settings.subagents.maxConcurrent = body.subagents.maxConcurrent;
       state.settings.subagents.inheritPolicy = true;
     }
     if (body.communicationGuide && typeof body.communicationGuide === "object") {
@@ -12813,16 +12874,34 @@ async function loadTlsOptions() {
 
 const tlsOptions = await loadTlsOptions();
 const requestHandler = (req, res) => {
+  // server.close() stops new connections. Chromium can still send another
+  // request on a connection that was busy when shutdown began.
+  if (shuttingDown) {
+    res.writeHead(503, { 'connection': 'close', 'cache-control': 'no-store' });
+    return res.end();
+  }
+  res.once('finish', () => {
+    if (shuttingDown) setImmediate(() => server.closeIdleConnections());
+  });
   route(req, res).catch((error) => {
     console.error(error);
     json(res, error.status || 500, { error: error.status ? error.message : "Unexpected server error." });
   });
 };
 const server = tlsOptions ? https.createServer(tlsOptions, requestHandler) : http.createServer(requestHandler);
+// Chromium preconnects idle sockets before sending a first request. Node's
+// HTTP keep-alive cleanup can leave those sockets open past desktop shutdown.
+const preconnects = new Set();
+server.on('connection', socket => {
+  if (shuttingDown) return socket.destroy();
+  preconnects.add(socket);
+  socket.once('close', () => preconnects.delete(socket));
+});
 const vmScreenSockets = new WebSocketServer({ noServer:true, maxPayload:32 * 1024 * 1024, perMessageDeflate:false,
   handleProtocols:protocols => protocols.has('binary') ? 'binary' : false });
 const hexosBrowserSockets = new WebSocketServer({ noServer: true, maxPayload: 24 * 1024, perMessageDeflate: false });
 server.on('upgrade',(req,socket,head) => {
+  if (shuttingDown) return socket.destroy();
   let pathname;
   try { pathname = new URL(req.url,`${SERVER_SCHEME}://${req.headers.host}`).pathname; } catch { return; }
   const browserScope = pathname.match(/^\/api\/embedded-browser\/(owner|[\w-]{1,160})\/screen$/)?.[1];
@@ -12916,8 +12995,12 @@ let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
-  // Long-lived event streams otherwise keep server.close waiting until forced exit.
+  // Long-lived event streams and upgraded screens are finished before
+  // waiting for the remaining in-flight HTTP responses to drain.
   for (const stream of liveEventStreams) stream.end();
+  for (const sockets of [hexosBrowserSockets, vmScreenSockets]) {
+    for (const client of sockets.clients) client.terminate();
+  }
   autonomy.abortAll();
   for (const turn of activeRoomTurns.values()) turn.controller.abort('shutdown');
   for (const controller of activeTaskRuns.values()) controller.abort();
@@ -12932,11 +13015,12 @@ function shutdown() {
   avatarPresence.stop();
   onRequestPresence.close();
   server.close(async () => { await stopOpenCodeServers(); await localMemoryRag.close().catch(() => {}); await removeRuntimeIdentity(); await removeInstanceLock(); process.exit(0); });
+  for (const socket of preconnects) if (!socket.bytesRead && !socket.bytesWritten) socket.destroy();
   setTimeout(() => process.exit(1), 5000).unref?.();
 }
 process.once('SIGINT', shutdown);
 process.once('SIGTERM', shutdown);
-if (process.platform === 'linux' && process.env.HEXIGRID_DESKTOP_PARENT_IPC === '1' && process.env.HEXIGRID_MANAGED_DESKTOP === '1') {
+if (process.env.HEXIGRID_DESKTOP_PARENT_IPC === '1') {
   if (process.connected) process.once('disconnect', shutdown);
   else shutdown(); // The shell exited during engine initialization.
 }

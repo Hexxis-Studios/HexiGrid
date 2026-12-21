@@ -13,6 +13,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 test('actual distribution excludes private development material and includes public guides', async () => {
   const files = await npmPackFiles(root);
+  for (const file of ['AI-POLICY.md', 'LICENSE.md', 'scripts/check-release-coverage.mjs']) assert.ok(files.includes(file), file);
   const notices = await readFile(path.join(root, 'THIRD-PARTY-NOTICES.md'), 'utf8');
   for (const [, file] of notices.matchAll(/\]\(((?:docs|public)\/licenses\/[^)]+)\)/g)) {
     assert.ok(files.includes(file), 'Missing notice ' + file);

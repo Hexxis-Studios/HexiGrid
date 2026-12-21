@@ -116,13 +116,39 @@ test('applying a reviewed sync preserves the local model and permissions and rej
   assert.throws(() => applyAgentProfileSync({ agents, expectedProfiles, profiles: [], createAgent }), { code: 'AGENT_PROFILE_SYNC_DELETE_REVIEW' });
 });
 
+test('workspace memory choices survive a device change and never carry local connection details', () => {
+  const local = { ...scout, model:'local', memoryLearningModel:'private', learnFromConversations:true, useMemories:false };
+  const from = (learnFromConversations, useMemories) => [{ ...scout, learnFromConversations, useMemories }];
+  const received = portableAgentProfiles([local], true)[0];
+  assert.equal(received.useMemories, false);
+  assert.equal(received.learnFromConversations, true);
+  assert.ok(!Object.hasOwn(received,'memoryLearningModel'));
+  assert.ok(!Object.hasOwn(portableAgentProfiles([local])[0], 'learnFromConversations'));
+  assert.throws(() => portableAgentProfiles(from('no',false), true), /memory preference/);
+  const merge = (base, local, remote) => reconcileAgentProfiles({base, local, remote, managed:true}).profiles[0];
+  const split = merge([], from(true,false), from(false,true));
+  assert.equal(split.learnFromConversations,false);
+  assert.equal(split.useMemories,false);
+  const unchanged = from(false,true);
+  const edited = merge(unchanged, unchanged, from(true,false));
+  assert.deepEqual(edited,received);
+  assert.deepEqual(merge([received], [scout], [received]),received);
+  const profile = { ...scout, memoryLearningModel:'on-this-device', model:'saved', learnFromConversations:false, useMemories:true };
+  const [applied] = applyAgentProfileSync({ agents:[profile], managed:true, profiles:[edited], expectedProfiles:unchanged });
+  assert.equal(applied.useMemories, false);
+  assert.equal(applied.learnFromConversations, true);
+  assert.equal(applied.memoryLearningModel, 'on-this-device');
+  assert.equal(applied.model,'saved');
+  assert.throws(() => applyAgentProfileSync({agents:[applied], managed:true, expectedProfiles:unchanged, profiles:[edited]}), {code:'AGENT_PROFILE_SYNC_STALE'});
+});
+
 test('managed workspace sync preserves new agents’ exact memory identities through a legacy revision', async () => {
   await import('../public/browser-crypto.js');
   const at = '2026-12-03T12:00:00.000Z';
   const lineageId = 'lineage-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const createMemoryLineage = (agentId, id) => normalizeContinuityLineage({ id }, { agentId, now: at });
   const native = { ...scout, continuityLineage: createMemoryLineage(scout.id, lineageId), model: 'other-device-model',
-    grantedCapabilities: ['desktop-control'], projectReadFolder: 'other-device-folder' };
+    useMemories: false, learnFromConversations: true, grantedCapabilities: ['desktop-control'], projectReadFolder: 'other-device-folder' };
   const source = { agents: [native] };
   const [portable] = readAgentProfileSync(source, subject, true).profiles;
   assert.equal(portable.memoryLineageId, lineageId);
@@ -152,6 +178,8 @@ test('managed workspace sync preserves new agents’ exact memory identities thr
   assert.equal(result.status, 'synced');
   assert.equal(workspace.agents[0].continuityLineage.id, lineageId);
   assert.equal(workspace.agents[0].personality, 'Curious');
+  assert.equal(workspace.agents[0].useMemories, false);
+  assert.equal(workspace.agents[0].learnFromConversations, true);
   assert.equal(workspace.agents[0].model, '');
   assert.deepEqual(workspace.agents[0].grantedCapabilities, []);
   const opened = await decryptAgentProfileSnapshot({ subject, revision: repaired, envelope: files.get(repaired), passphrase, managed: true });
@@ -159,6 +187,8 @@ test('managed workspace sync preserves new agents’ exact memory identities thr
   // Already enrolled, current Drive revision, but an earlier client kept only
   // the visible profile fields. Recover its history even with Ask on for agents.
   delete workspace.agents[0].continuityLineage;
+  delete workspace.workspaceAgentProfileSync.checkpoint.profiles[0].useMemories;
+  delete workspace.workspaceAgentProfileSync.checkpoint.profiles[0].learnFromConversations;
   workspace.settings.approvalPolicy = 'ask';
   await synchronizeAgentProfiles({ subject, passphrase, managed: true, local: { read, write: async request => {
     assert.equal(request.approved, false);

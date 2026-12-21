@@ -1,6 +1,6 @@
 # HexiGrid Commercial License
 
-HexiGrid is free to use for noncommercial purposes under the [PolyForm Noncommercial License 1.0.0](./LICENSE.md). Commercial use requires a separate paid license from Hexxis Studios.
+HexiGrid is free to use for noncommercial purposes under the [HexiGrid noncommercial license with attribution](./LICENSE.md). Commercial use requires a separate paid license from Hexxis Studios.
 
 This document describes the standard commercial offer. It is not a signed agreement or legal advice. A signed agreement may replace or amend these terms for a particular licensee.
 
@@ -32,9 +32,9 @@ The annual structure supports continuing security fixes, provider compatibility,
 
 ### 4. Attribution
 
-Licensee must retain the following notice in the Software's documentation, credits, or "About" section, including in modified distributions:
+Licensee must identify the reused portions, label modifications separately and include the following linked notice in the repository README and the application's About or Credits screen. For software without a user interface, include it in the accompanying documentation.
 
-> Built on HexiGrid by Hexxis Studios, https://github.com/Hexxis-Studios/HexiGrid
+> Built on HexiGrid by [Hexxis Studios](https://github.com/Hexxis-Studios)
 
 ### 5. Term & Termination
 

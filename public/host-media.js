@@ -203,7 +203,7 @@
     const empty = document.createElement('div'); empty.className = 'media-player-empty';
     const mark = document.createElement('span'); mark.className = 'media-empty-mark'; mark.setAttribute('aria-hidden', 'true'); mark.textContent = '▶';
     const message = document.createElement('div'); const title = document.createElement('strong'); title.textContent = 'No media selected';
-    const hint = document.createElement('p'); hint.textContent = 'Choose a track or video below, or add your own file. Media stays in this browser on this device.';
+    const hint = document.createElement('p'); hint.textContent = 'Choose a track or video below, or add a file from this device.';
     message.append(title, hint); empty.append(mark, message); player.replaceChildren(empty);
   }
 

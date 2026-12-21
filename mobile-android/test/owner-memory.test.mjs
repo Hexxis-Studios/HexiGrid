@@ -6,7 +6,7 @@ import { webcrypto } from 'node:crypto';
 import { normalizeOwnerMemory } from '../../lib/owner-memory.mjs';
 import * as localFacts from '../../public/local-memory-facts.mjs';
 
-const source = await readFile(new URL('../android-owner-memory.js', import.meta.url), 'utf8');
+const source = await readFile(new URL('../../public/standalone-memory.js', import.meta.url), 'utf8');
 
 function fixture({ failSave = false } = {}) {
   const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -110,7 +110,7 @@ test('Android note projections retain independent creates and reject a second ed
   assert.equal(f.state.receipts.length, 3);
 });
 
-test('Android owner confirmation, overdue recheck, plan-mode denial, and failed-save rollback are explicit', async () => {
+test('Android owner confirmation, overdue recheck, owner edits outside chat, and failed-save rollback are explicit', async () => {
   const f = fixture();
   const created = await f.request('/api/agents/agent-a/memories', 'POST', { content: 'Check this source', verify_by: '2020-01-01' });
   const confirmed = await f.request(`/api/memories/${created.memory.id}/confirm`, 'POST', { expectedRevision: 0, why: 'Checked against the source', approved: true });
@@ -124,8 +124,8 @@ test('Android owner confirmation, overdue recheck, plan-mode denial, and failed-
   assert.equal(f.writes(), 3);
 
   f.state.settings.workMode = 'plan';
-  await assert.rejects(() => f.request('/api/agents/agent-a/memories', 'POST', { content: 'Must not write' }), { status: 403 });
-  assert.equal(f.state.memories.length, 1);
+  await f.request('/api/agents/agent-a/memories', 'POST', { content: 'Direct owner edit outside a chat' });
+  assert.equal(f.state.memories.length, 2);
   f.state.settings.workMode = 'converse';
   const rollback = fixture({ failSave: true });
   const before = { memories: rollback.state.memories, activity: rollback.state.activity, receipts: rollback.state.receipts };
@@ -156,11 +156,11 @@ test('Android recall rejects forged confirmation and reports capped revision his
   assert.equal(capped.memories[0].revisions_truncated, true);
 });
 
-test('Android Memory opens on private notes and exposes locally available facts and skills', () => {
+test('Standalone Memory keeps the shared Agent memories default and offers notes and skills', () => {
   const f = fixture();
   f.domReady();
-  assert.equal(f.store.value, 'notes');
-  assert.deepEqual(f.dispatchedEvents, ['change'], 'the renderer must be notified so its filters match the phone vault');
+  assert.equal(f.store.value, 'facts');
+  assert.deepEqual(f.dispatchedEvents, [], 'startup must not silently switch to private notes');
   assert.equal(f.options.get('facts').disabled, false);
   assert.equal(f.options.get('skills').disabled, false);
   assert.match(f.help.textContent, /direct model context/);
@@ -199,7 +199,8 @@ test('Android browses, confirms and rejects offline facts without leaking old ev
   assert.doesNotThrow(() => localFacts.validateLocalFactBackup(structuredClone(f.state.memoryFacts)));
   await assert.rejects(f.request(`/api/agents/another/memory-facts/${id}`), { status: 404 });
   f.state.settings.workMode = 'plan';
-  await assert.rejects(commit({ operation: 'revise', expectedRevision: 3, why: 'Not authorized', changes: { status: 'active' } }), { status: 403 });
+  await commit({ operation: 'revise', expectedRevision: 3, why: 'Owner restored this fact', changes: { status: 'active' } });
+  assert.equal((await f.request(root)).facts[0].status, 'active');
 });
 
 test('local fact rejection and save failure leave protected memory unchanged', async () => {
@@ -339,9 +340,8 @@ test('local map includes every active conflict without duplicating evidence, rev
   assert.doesNotMatch(JSON.stringify(result),/Private|conflictsTruncated|revisions|hidden/);
 });
 
-test('Android skill vault uses the shared versioned schema, continuity scope and owner-reviewed write policy', async () => {
+test('Owner skill edits require approval and continuity scope even with legacy chat modes', async () => {
   const f = fixture();
-  f.state.settings.workMode = 'build';
   const draft = { name: 'Use local project notes', whenToUse: 'When the owner asks about the current project context',
     procedure: 'Search the project notes and cite the matching source.', successCheck: 'The answer names the correct source.', why: 'Save a reusable checked procedure.' };
   await assert.rejects(() => f.request('/api/agents/agent-a/skills', 'POST', draft), { status: 409 });
@@ -368,9 +368,10 @@ test('Android skill vault uses the shared versioned schema, continuity scope and
     changes: { procedure: 'Stale update.' }, expectedRevision: 1, why: 'Conflict.', approved: true
   }), { status: 409 });
   f.state.settings.workMode = 'plan';
-  await assert.rejects(() => f.request(`/api/agents/agent-a/skills/${created.skill.id}/revise`, 'POST', {
-    changes: { procedure: 'Plan-mode update.' }, expectedRevision: 2, why: 'Must be denied.', approved: true
-  }), { status: 403 });
+  const result = await f.request(`/api/agents/agent-a/skills/${created.skill.id}/revise`, 'POST', {
+    changes: { procedure: 'Check the latest project notes.' }, expectedRevision: 2, why: 'Owner correction.', approved: true
+  });
+  assert.equal(result.skill.revision, 3);
 });
 
 test('Android skill create rejects risky content and rolls back a failed encrypted-vault save', async () => {

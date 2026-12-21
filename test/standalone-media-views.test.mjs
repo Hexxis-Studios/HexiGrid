@@ -129,6 +129,15 @@ test('standalone creation cards, linked attachments and bounded downloads use on
     vm.runInContext(source, context, { filename: script });
   }
   const { HexiGridStandalone: runtime, HexiGridBrowserVault: vault, HexiGridCreations: creations } = context;
+  const { setupHelp } = creations;
+  assert.equal(setupHelp('image').connectionKind, 'harness');
+  for (const options of [{ pooled: true }, { standalone: true }, { grok: true }]) {
+    assert.equal(setupHelp('image', options).connectionKind, 'api');
+  }
+  assert.equal(setupHelp('video', { grok: true }).view, 'connect-grok');
+  assert.equal(setupHelp('video').connectionKind, 'api');
+  assert.equal(setupHelp('music').connectionKind, 'api');
+  assert.equal(setupHelp('image', { blocked: true }).view, 'models');
   await vault.selectWorkspace('temporary');
   t.after(() => vault.lock());
   const agentId = 'agent-a';

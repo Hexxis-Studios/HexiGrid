@@ -1,9 +1,36 @@
 /* Agent roster, profile editor, pictures, duplication, and removal. */
 const CODEX_REASONING_EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-function usesPairedAgentModel(item, transport = item?.transport) {
+function usesPairedAgentModel(item, transport = profileReplyTransport(item, state.data)) {
   return Boolean(item && (['ilands-link', 'agent-link'].includes(transport) || (state.data.agentLinks || []).some(link =>
     link.agentId === item.id && link.purpose !== 'profile-return' && (link.authorizationStatus || link.status) === 'connected' &&
     (!Array.isArray(link.capabilities) || link.capabilities.includes('messages')))));
+}
+
+function profileReplyTransport(item, workspace) {
+  // Older profile edits persisted the paired label. Only repair a local model
+  // with an explicit phone pairing, never a disconnected desktop Link.
+  if (workspace?.bridge?.standaloneBrowser && item?.transport === 'agent-link' &&
+      item.status === 'local_ready' && /^provider:[^:]+:.+/.test(item.model) &&
+      !item.bindings?.routes?.some(route => route.kind === 'agent-link') &&
+      workspace.agentLinks?.some(link => link.agentId === item.id && (link.authorizationStatus || link.status) === 'connected' &&
+        (link.purpose === 'profile-return' || (Array.isArray(link.capabilities) && !link.capabilities.includes('messages'))))) {
+    return 'browser';
+  }
+  return item?.transport;
+}
+
+function editedAgentTransport(item, source, workspace) {
+  const saved = profileReplyTransport(item, workspace);
+  if (saved === 'browser' && source === 'local-opencode') return 'browser';
+  // Phone Links route messages independently of the profile's saved model.
+  if (workspace?.bridge?.standaloneBrowser && source === 'agent-link' && ['browser', 'local-opencode'].includes(saved)) return saved;
+  // Save permissions can switch the desktop route while the profile is open.
+  // The locked source field still shows the route from when the editor opened.
+  if (((saved === 'local-opencode' && source === 'agent-link') || (saved === 'agent-link' && source === 'local-opencode')) &&
+      workspace?.agentLinks?.some(link => link.agentId === item.id && link.purpose !== 'profile-return' &&
+        (link.authorizationStatus || link.status) === 'connected' && Array.isArray(link.capabilities) &&
+        link.capabilities.includes('messages') === (saved === 'agent-link'))) return saved;
+  return source;
 }
 
 function savedAgentProvider(modelId) {
@@ -494,33 +521,77 @@ document.querySelector?.('#allowConnectedPlans')?.addEventListener('click', asyn
   } finally { button.disabled = false; }
 });
 
-function updateAgentConnectionSummary({ draftModel = '' } = {}) {
+function phoneLinkChatOff(item, link) {
+  return state.data.bridge?.standaloneBrowser && Array.isArray(link?.capabilities) &&
+    !link.capabilities.includes('messages') && !usesPairedAgentModel(item, 'local-opencode');
+}
+
+function refreshPhoneConnectionLabel(agentId) {
+  if (state.editingAgentId !== agentId) return;
+  const profile = agent(agentId);
+  if (!profile) return;
+  const link = agentRosterLink(profile);
+  const managed = usesPairedAgentModel(profile);
+  const source = $('#transport');
+  source.disabled = Boolean(link);
+  source.title = link ? 'Manage chat and profile sync in Permissions.' : '';
+  if (managed || managed !== $('#agentModel').disabled) {
+    if (managed && !$('#agentModel').disabled) source.dataset.draftModel = $('#agentModel').value;
+    source.value = managed ? 'agent-link' : 'local-opencode';
+    updateAgentConnectionSummary({ draftModel: managed ? '' : source.dataset.draftModel });
+  } else refreshAgentConnectionLabel(profile, link, managed);
+}
+
+function refreshAgentConnectionLabel(item, link, providerManaged) {
   $('#agentConnectionSummary').textContent = ({ 'agent-link': 'Paired Agent Link', 'local-opencode': 'Agent created in HexiGrid', 'ilands-runner': 'iLands Runner' })[$('#transport').value] || 'Choose a profile source';
+  const shortcut = $('#agentAccessShortcut');
+  const phone = state.data.bridge?.standaloneBrowser;
+  shortcut.hidden = !link;
+  shortcut.textContent = phone ? 'Permissions' : 'Device sharing';
+  if (phoneLinkChatOff(item, link)) {
+    const sync = link.capabilities.includes('own-profile-sync');
+    $('#agentConnectionSummary').textContent = 'Paired Agent Link · Chat off · Profile sync ' + (sync ? 'on' : 'off');
+    return;
+  }
+  if (!providerManaged && item && ['browser', 'local-opencode'].includes(profileReplyTransport(item, state.data))) {
+    const saved = (state.data.agentLinks || []).filter(entry => entry.agentId === item.id);
+    const records = saved.find(entry => entry.purpose === 'profile-return' &&
+      (entry.authorizationStatus || entry.status) === 'connected');
+    if (records) {
+      if (!link) {
+        shortcut.hidden = false;
+        shortcut.textContent = 'Permissions';
+      }
+      const source = records.identity?.framework?.trim().toLowerCase() === 'ilands' ? 'iLands' : 'Link';
+      const paused = Array.isArray(records.capabilities) && !records.capabilities.includes('own-profile-sync');
+      $('#agentConnectionSummary').textContent = 'HexiGrid model · ' + source + (paused ? ' profile sync paused' : ' connected for records only');
+    } else if (isHostBrowser() && saved.some(entry => entry.purpose !== 'profile-return' && !entry.pairingSyncPending &&
+        (entry.authorizationStatus || entry.status) === 'revoked' && entry.identity?.framework?.trim().toLowerCase() === 'ilands')) {
+      $('#agentConnectionSummary').textContent = 'Missing iLands memories? Go to Connections → External agents → Paired agents → Previous connections → Reconnect profile → Keep current model · sync records only.';
+    }
+  }
+}
+
+function updateAgentConnectionSummary({ draftModel = '' } = {}) {
   const item = state.editingAgentId ? agent(state.editingAgentId) : null;
   const link = item && agentRosterLink(item);
-  $('#agentAccessShortcut').hidden = !link;
   const providerManaged = usesPairedAgentModel(item, $('#transport').value);
-  if (!providerManaged && item?.transport === 'local-opencode' && isHostBrowser() &&
-      state.data.agentLinks?.some(entry => entry.agentId === item.id && entry.purpose !== 'profile-return' &&
-        !entry.pairingSyncPending && (entry.authorizationStatus || entry.status) === 'revoked' &&
-        entry.identity?.framework?.trim().toLowerCase() === 'ilands')) {
-    const connected = state.data.agentLinks.some(entry => entry.agentId === item.id && entry.purpose === 'profile-return' &&
-      (entry.authorizationStatus || entry.status) === 'connected' && entry.identity?.framework?.trim().toLowerCase() === 'ilands');
-    $('#agentConnectionSummary').textContent = connected ? 'HexiGrid model · iLands connected for records only' :
-      'Missing iLands memories? Go to Connections → External agents → Paired agents → Previous connections → Reconnect profile → Keep current model · sync records only.';
-  }
+  refreshAgentConnectionLabel(item, link, providerManaged);
   if (providerManaged && item) {
     const standalone = Boolean(state.data.bridge?.standaloneBrowser);
     const pending = (state.data.agentLinks || []).some(entry => entry.agentId === item.id &&
       entry.purpose !== 'profile-return' && entry.pairingSyncPending);
     const canSwitch = !pending && (link ? !link.thisPC && !standalone && isHostBrowser() : standalone || isHostBrowser());
     if (!link) $('#agentConnectionSummary').textContent = pending ? 'Restoring Agent Link' : 'No active link';
+    const chatOff = phoneLinkChatOff(item, link);
     $('#agentReplySource').textContent = pending ? 'Restoring this connection' :
-      link ? 'Model managed in the agent’s app' : 'Choose how this agent replies';
+      chatOff ? 'Link chat is off' : link ? 'Model managed in the agent’s app' : 'Choose how this agent replies';
     $('#agentReplySourceHelp').textContent = pending ? 'Finish restoring the Link before changing models.' :
+      chatOff ? 'In Permissions, turn on Chat messages for this Link to receive replies. Profile sync is separate.' :
       !link ? (canSwitch ? 'There’s no active Link here. Choose a model to keep using this profile, its saved memories and chats.' :
         'Open this profile on the workspace computer to choose a response model.') :
       canSwitch ? 'Replies come through Agent Link. You can switch to a HexiGrid model and keep this profile and its saved chats.' :
+      standalone ? 'Manage chat and profile sync separately in Permissions. Check Neural Map for records saved on this device.' :
       'Replies come through Agent Link. Manage the model in the original app or review the pairing on the device that hosts it.';
     $('#agentContinueHere').hidden = !canSwitch;
     $('#agentContinueHere').dataset.linkId = link?.id || '';
@@ -541,6 +612,7 @@ function updateAgentConnectionSummary({ draftModel = '' } = {}) {
   $('#agentCallingToggle').hidden = !localCalling;
   $('#agentCallingHelp').textContent = localCalling
     ? 'Choose this agent’s reply voice in Agents → Calls.'
+    : providerManaged && state.data.bridge?.standaloneBrowser ? 'Live calls are unavailable through Agent Link on this device.'
     : providerManaged ? 'Calls use this agent’s Link. Set microphone and speaker access under Permissions.' : 'This connection does not support calls here.';
   const lowestCostCodex = state.data.modelCatalog?.find((model) => model.harnessId === 'codex' && model.lowestCost && modelAllowedByPreference(model))?.id || '';
   const selectedModel = draftModel || item?.model || (item ? state.data.settings.model : lowestCostCodex || state.data.settings.model);
@@ -556,7 +628,7 @@ function updateAgentConnectionSummary({ draftModel = '' } = {}) {
   renderAgentFallbackModel(item?.fallbackModel || '');
   $('#agentProviderModelNote').hidden = !providerManaged;
   updateAgentModelConnection();
-  updateAgentModelReasoning(item);
+  updateAgentModelReasoning(item, { preserveCurrent: true });
   syncCodexPoolField();
   $('#agentLearningModel').innerHTML = agentLearningModelOptions(item?.memoryLearningModel || '', providerManaged);
   syncAgentLearningControl();
@@ -564,8 +636,16 @@ function updateAgentConnectionSummary({ draftModel = '' } = {}) {
 
 document.querySelector?.('#agentAccessShortcut')?.addEventListener('click', () => {
   const item = state.editingAgentId ? agent(state.editingAgentId) : null;
-  const link = item && agentRosterLink(item);
-  if (!link) return;
+  if (!item) return;
+  const link = agentRosterLink(item);
+  if (!link || state.data.bridge?.standaloneBrowser) {
+    const disclosure = $('#agentPermissionsDisclosure');
+    disclosure.open = true;
+    const summary = disclosure.querySelector('summary');
+    summary.focus({ preventScroll: true });
+    summary.scrollIntoView({ block: 'start' });
+    return;
+  }
   closeAgentModal();
   window.HexiGridManageAgentAccess?.(link.id);
 });
@@ -595,15 +675,18 @@ function syncAgentLearningControl() {
   if (wasLocalProfile && !localProfile) control.dataset.localChoice = String(control.checked);
   control.dataset.localProfile = String(localProfile);
   control.disabled = !localProfile;
-  $('#agentLearningModelField').hidden = !localProfile;
-  $('#agentLearningModel').disabled = !localProfile;
+  const standalone = Boolean(window.HexiGridStandalone?.isActive?.());
+  $('#agentLearningModelField').hidden = !localProfile || standalone;
+  $('#agentLearningModel').disabled = !localProfile || standalone;
   $('#agentLearningModelHelp').textContent = pairedProfile
     ? 'Required for paired Link learning. Choose a local model; retained conversation text stays on this computer.'
     : 'Optional. Choose a local model for learning even when the conversation uses another model. Retained conversation text stays on this computer.';
   if (!localProfile) control.checked = false;
   else if (!state.editingAgentId && control.dataset.userChanged !== 'true') control.checked = true;
   else if (!wasLocalProfile && control.dataset.localChoice !== undefined) control.checked = control.dataset.localChoice === 'true';
-  help.textContent = pairedProfile
+  help.textContent = standalone
+    ? 'Ask your agent to remember a detail in chat. Review it in Neural Map → Memory. This switch controls automatic learning on a computer with a local learning model. It does not turn off saved memories or explicit requests.'
+    : pairedProfile
     ? 'Learns only from completed room conversations retained in HexiGrid, using your chosen local model and this Link’s current memory read/write permissions and selected memory scope. Private chats in provider apps are never imported. Turn this off to stop new learning; saved memories remain.'
     : localProfile
     ? 'With both switches on, ask me to remember a detail in a private chat and ask about that topic in another private chat in the same project. Relevant text can go to the selected model. Explicit recall works while automatic learning is paused. Automatic fact extraction still requires a compatible local model. Private chats in Muse or another provider app are never imported. Turn this off to stop new learning; saved memories remain. This is independent of using memories in replies.'
@@ -653,6 +736,10 @@ function loadAgentAutonomy(item) {
   const activity = item?.autonomy;
   const active = $("#agentAutonomy");
   active.checked = active.defaultChecked = activity?.enabled === true;
+  active.disabled = Boolean(state.data.bridge?.standaloneBrowser);
+  $("#agentAutonomyControls").hidden = active.disabled;
+  $("#agentAutonomyDesktop").hidden = !active.disabled;
+  if (active.disabled) return;
   const paidActivity = $("#agentAutonomyMetered");
   const linkedActivity = usesPairedAgentModel(item);
   paidActivity.checked = paidActivity.defaultChecked = activity?.allowMetered === true;
@@ -681,6 +768,7 @@ function loadAgentAutonomy(item) {
 
 function agentAutonomyPatch(item) {
   const activity = $('#agentAutonomy');
+  if (activity.disabled) return {};
   const paid = $('#agentAutonomyMetered');
   const wake = $('#agentAutonomyWakeEmail');
   const patch = {};
@@ -885,7 +973,7 @@ function openAgentModal(agentId = null, options = {}) {
   loadAgentAccess(item);
   loadAgentAutonomy(item);
   const fields = {
-    agentName: item?.name || "", accountLabel: item?.accountLabel || "", transport: usesPairedAgentModel(item) ? 'agent-link' : item?.transport === 'browser' ? 'local-opencode' : item?.transport || "local-opencode",
+    agentName: item?.name || "", accountLabel: item?.accountLabel || "", transport: usesPairedAgentModel(item) ? 'agent-link' : profileReplyTransport(item, state.data) === 'browser' ? 'local-opencode' : item?.transport || "local-opencode",
     harness: item?.harness || "codex", ilandsAgentId: item?.ilandsAgentId || "", externalEmail: item?.externalEmail || "", runnerHome: item?.runnerHome || "",
     workspacePath: item?.workspacePath || "", agentWorkspaceFiles: Array.isArray(item?.workspaceFiles) ? item.workspaceFiles.join('\n') : "", personality: item?.personality || "", agentSpecialties: Array.isArray(item?.specialties) ? item.specialties.join('\n') : "", instructions: item?.instructions || "", rules: item?.rules || ""
   };
@@ -901,8 +989,14 @@ function openAgentModal(agentId = null, options = {}) {
   const savedLearningPreference = item ? agentLearningPreference({ ...item, transport: $("#transport").value }) : initiallyLocal;
   learningControl.dataset.localProfile = String(initiallyLocal);
   learningControl.dataset.localChoice = String(savedLearningPreference);
+  const standalone = Boolean(state.data.bridge?.standaloneBrowser);
+  for (const field of document.querySelectorAll?.('#agentConnectionDisclosure [data-runner-setting]') || []) {
+    field.hidden = standalone;
+    if (field.tagName === 'OPTION') field.disabled = standalone;
+  }
+  delete $('#transport').dataset.draftModel;
   $("#transport").disabled = paired;
-  $("#transport").title = paired ? 'Manage pairing in Connections → External agents → Paired agents.' : '';
+  $("#transport").title = paired ? (standalone ? 'Manage chat and profile sync in Permissions.' : 'Manage pairing in Connections → External agents → Paired agents.') : '';
   updateAgentConnectionSummary({ draftModel: options.model });
   for (const id of ['agentInstructionsDisclosure', 'agentAppearanceDisclosure', 'agentConnectionDisclosure', 'agentToolsDisclosure']) $('#' + id).open = false;
   if (options.section === 'instructions') $('#agentInstructionsDisclosure').open = true;
@@ -912,7 +1006,8 @@ function openAgentModal(agentId = null, options = {}) {
   $('#agentMemoryDisclosure').open = options.section === 'memory';
   $('#agentProjectContextDisclosure').open = options.section === 'project';
   $('#agentCallingDisclosure').open = options.section === 'calling';
-  $('#agentCallingEnabled').checked = item?.voiceProfile?.callingEnabled ?? Boolean(item?.voiceProfile?.voiceName || item?.voiceProfile?.engine === 'provider');
+  const calling = $('#agentCallingEnabled');
+  calling.checked = calling.defaultChecked = window.HexiGridLiveCall?.callingEnabled?.(item) ?? (item?.voiceProfile?.callingEnabled === true);
   $('#agentMemoryDisclosure').hidden = false;
   $('#agentUseMemories').checked = item?.useMemories !== false;
   const localProfile = ['local-opencode', 'ilands-link', 'agent-link'].includes($('#transport').value);
@@ -922,7 +1017,7 @@ function openAgentModal(agentId = null, options = {}) {
   modal.classList.remove("hidden");
   window.HexiGridInertScopes?.set('agent-profile', true, [modal, $('#hexigridModal'), $('#offlineState')]);
   document.body.classList.add("overlay-open");
-  if (options.section === 'autonomy') {
+  if (options.section === 'autonomy' && !$('#agentAutonomy').disabled) {
     $('#agentAutonomy').focus();
     $('#agentAutonomy').scrollIntoView({block:'center'});
   } else if (options.section === 'calling') {
@@ -1153,8 +1248,7 @@ async function saveAgent(event) {
   feedback.textContent = '';
   const existingAgent = state.editingAgentId ? agent(state.editingAgentId) : null;
   const source = $('#transport').value;
-  const transport = existingAgent?.transport === 'browser' && source === 'local-opencode' ? 'browser'
-    : source;
+  const transport = editedAgentTransport(existingAgent, source, state.data);
   const specialties = $('#agentSpecialties').value.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
   if (specialties.length > 8 || specialties.some(value => value.length > 80)) {
     feedback.textContent = specialties.length > 8 ? 'Add up to eight specialties.' : 'Keep each specialty within 80 characters.';
@@ -1176,8 +1270,11 @@ async function saveAgent(event) {
   const switchingFromCodex = selectedModel !== existingAgent?.model && modelInfo(selectedModel)?.harnessId !== 'codex';
   const payload = {
     name: $("#agentName").value, accountLabel: $("#accountLabel").value,
-    harness: $("#harness").value, ilandsAgentId: $("#ilandsAgentId").value, externalEmail: $("#externalEmail").value, runnerHome: $("#runnerHome").value,
-    workspacePath: $("#workspacePath").value, personality: $("#personality").value, instructions: $("#instructions").value,
+    ...(state.data.bridge?.standaloneBrowser ? {} : {
+      harness: $("#harness").value, ilandsAgentId: $("#ilandsAgentId").value,
+      runnerHome: $("#runnerHome").value, workspacePath: $("#workspacePath").value
+    }),
+    externalEmail: $("#externalEmail").value, personality: $("#personality").value, instructions: $("#instructions").value,
     rules: $("#rules").value, specialties, useGlobalCommunication: $("#agentUseGlobalCommunication").checked,
     useMemories: $("#agentUseMemories").checked,
     avatarImage: state.avatarDraft,
@@ -1209,9 +1306,10 @@ async function saveAgent(event) {
   Object.assign(payload, agentLearningPatch($("#transport").value, $("#agentLearnFromConversations").checked));
   const projectReadFolder = $('#agentProjectReadFolder').value.trim();
   if (!$('#agentProjectReadFolder').disabled && projectReadFolder !== (existingAgent?.projectReadFolder || '')) payload.projectReadFolder = projectReadFolder;
-  if (!$('#agentCallingToggle').hidden) {
+  const calling = $('#agentCallingEnabled');
+  if (!$('#agentCallingToggle').hidden && (!existingAgent || calling.checked !== calling.defaultChecked)) {
     const voice = existingAgent?.voiceProfile || {};
-    payload.voiceProfile = { ...voice, engine: voice.engine === 'provider' ? 'provider' : 'browser', callingEnabled: $('#agentCallingEnabled').checked };
+    payload.voiceProfile = { ...voice, engine: voice.engine === 'provider' ? 'provider' : 'browser', callingEnabled: calling.checked };
   }
   if (!$('#agentLearningModel').disabled && (!existingAgent || $('#agentLearningModel').value !== (existingAgent.memoryLearningModel || ''))) {
     payload.memoryLearningModel = $('#agentLearningModel').value;

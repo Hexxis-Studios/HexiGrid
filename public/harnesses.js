@@ -7,7 +7,7 @@ function harnessStateMessage(item) {
   if (item.id === 'opencode' && item.authenticated) return item.connected
     ? 'Connected · uses the sign-in saved in OpenCode'
     : 'Sign-in saved in OpenCode';
-  if (!item.authenticated) return item.connected ? 'Saved connection · sign-in needed' : 'Installed, but not signed in';
+  if (item.signInRejected || !item.authenticated) return item.connected ? 'Saved connection · sign-in needed' : 'Installed, but not signed in';
   return item.connected ? 'Connected · saved sign-in detected' : 'Saved sign-in detected';
 }
 
@@ -83,6 +83,7 @@ function scanHarnesses() {
     const result = await api('/api/harnesses', { reportConnectivity: false, signal: AbortSignal.timeout(30000) });
     if (!Array.isArray(result.harnesses)) throw new Error('Tool status is unavailable.');
     state.data.harnesses = result.harnesses;
+    if (Array.isArray(result.models)) state.data.modelCatalog = result.models;
     renderProviders();
     renderAgents();
     if (feedback) feedback.textContent = 'Tool status updated.';
@@ -170,6 +171,11 @@ document.addEventListener('click',async(event)=>{
       return await finishLogin(harnessId);
     }
     await refresh();
-    if(feedback)feedback.textContent=method==='POST'?'Connected. Its current models are now available.':'Disconnected.';
+    if (feedback) {
+      const issue = method === 'POST' && result.harness && Array.isArray(result.models)
+        ? globalThis.HexiGridConnections?.tool({ ...result.harness, connected: true }, result.models, modelAllowedByPreference) : null;
+      feedback.textContent = method === 'DELETE' ? 'Disconnected.' : issue && issue.kind !== 'ready'
+        ? issue.label + ' · ' + issue.detail : 'Connected. Its current models are now available.';
+    }
   }catch(error){if(feedback){feedback.classList.remove('simple-callout');feedback.textContent=error.message;}}finally{button.disabled=false;}
 });

@@ -175,7 +175,7 @@ test('Android owner-note UI offers a simple encrypted note flow for the selected
   assert.deepEqual(calls[1].body, { category: 'General', content: 'Keep the phone offline during this QA run.',
     valid_while: 'While testing the Android offline path' });
   assert.match(ui.nodes.get('#memoryRecallList').innerHTML, /Keep the phone offline during this QA run/);
-  assert.match(ui.nodes.get('#memoryRecallStatus').textContent, /Note saved in this phone’s encrypted vault/);
+  assert.match(ui.nodes.get('#memoryRecallStatus').textContent, /Note saved in this device’s encrypted vault/);
   ui.nodes.get('#memoryRecallStore').value = 'facts';
   await ui.api.refresh();
   assert.equal(button.hidden, true);

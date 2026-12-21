@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { createAndroidLinkVault, openAndroidAgentLinkHost, STATE_LIMIT_BYTES } from '../android-link-vault.js';
-import { agentLinkDigest } from '../android-link-core.js';
+import { agentLinkDigest, phoneProfileBinding, retireRoomEvents } from '../android-link-core.js';
 import { encryptRelayEnvelope, decryptRelayEnvelope } from '../../lib/agent-relay-crypto.mjs';
 import { signatureFor } from '../../lib/companion-client.mjs';
 
@@ -111,6 +111,7 @@ test('an idle signed phone poll lets another Link heartbeat finish and still del
       capabilities: ['messages', 'status'], tokenHash: await agentLinkDigest(token), nonces: [], events: [], nextSequence: 1 };
     return { token, link };
   }));
+  peers[0].link.lastHeartbeatAt = new Date(Date.now() - 180000).toISOString();
   await vault.save({ state: { agentLinks: peers.map(peer => peer.link) } });
   const listeners = new Map(), responses = new Map();
   const relay = {
@@ -134,6 +135,7 @@ test('an idle signed phone poll lets another Link heartbeat finish and still del
     const pending = send(peers[0], '/agent-link/v1/events/poll', { after: 0, waitMs: 2000 });
     const heartbeat = await send(peers[1], '/agent-link/v1/heartbeat', {});
     assert.equal(heartbeat.status, 200);
+    assert.deepEqual((await runtime.connections()).map(link => link.heartbeat.state), ['offline', 'online']);
     const { event } = await runtime.request('/api/agent-links/idle/messages', 'POST',
       { body: JSON.stringify({ approved: true, text: 'Wake the waiting Link' }) }, { settings: {} });
     const polled = await pending;
@@ -199,7 +201,7 @@ test('Android sends the one-time replacement reply even if relay revocation need
   const vault = fixturePlugin();
   const agent = { id: 'phone-profile' };
   const original = { id: 'old-link', inviteId: 'old-invite', agentId: agent.id, status: 'connected',
-    capabilities: ['messages'], identity: { name: 'Original', framework: 'ilands' } };
+    capabilities: ['messages'], identity: { name: 'Original', framework: 'ilands', externalId: '123456789012345678' } };
   const revoked = { id: 'revoked-link', inviteId: 'revoked-invite', agentId: 'muse-profile', status: 'revoked',
     capabilities: ['status'], identity: { name: 'Saved', framework: 'Muse' } };
   await vault.save({ state: { agentLinks: [original, revoked] } });
@@ -225,7 +227,13 @@ test('Android sends the one-time replacement reply even if relay revocation need
     await assert.rejects(invite({ replaceFromLinkId: original.id }), /Relay unavailable/);
     assert.equal((await vault.load()).state.agentLinkInvites.length, 0);
     rejectInvite = false;
+    for (const options of [{ purpose: 'profile-return' }, { capabilities: ['own-profile-sync'] }]) {
+      await assert.rejects(invite({ agentId: revoked.agentId, repair: true, repairFromLinkId: revoked.id, ...options }),
+        /personal workspace/);
+    }
+    assert.equal((await vault.load()).state.agentLinkInvites.length, 0);
     const repair = await invite({ agentId: revoked.agentId, repair: true, repairFromLinkId: revoked.id });
+    assert.match(repair.agentPrompt, /Profile sync was not granted/);
     assert.deepEqual(repair.invite.requestedCapabilities, ['status']);
     assert.ok(repair.agentPrompt.includes('Muse'));
     assert.ok(repair.agentPrompt.includes('storage-check --framework muse') && repair.agentPrompt.includes('pair --invite-stdin --framework muse'));
@@ -244,14 +252,20 @@ test('Android sends the one-time replacement reply even if relay revocation need
     const inviteId = replacement.invite.id;
     const { secretHash } = (await vault.load()).state.agentLinkInvites.find(item => item.id === inviteId);
     const secret = new URLSearchParams(new URL(replacement.invitationUrl).hash.slice(1)).get('secret');
-    const envelope = encryptRelayEnvelope(secretHash, { method: 'POST', pathname: '/agent-link/v1/pair',
-      body: { inviteId, secret, capabilities: ['messages', 'status'] } });
-    const pair = async () => {
+    const pair = async (identity = original.identity) => {
+      const envelope = encryptRelayEnvelope(secretHash, { method: 'POST', pathname: '/agent-link/v1/pair',
+        body: { inviteId, secret, identity, capabilities: ['messages', 'status'] } });
       const response = new Promise(resolve => { receive = resolve; });
       listeners.get('relayEvent')({ kind: 'relay', message: { type: 'relay', peerId: 'peer', inviteId,
         payload: { phase: 'pair', requestId: 'pair', inviteId, envelope } } });
       return decryptRelayEnvelope(secretHash, (await response).payload.envelope);
     };
+    for (const change of [{ externalId: '123456789012345679' }, { externalId: '' }, { framework: 'Muse' }]) {
+      const rejected = await pair({ ...original.identity, ...change });
+      assert.equal(rejected.body.code, 'ilands_identity_mismatch');
+      assert.equal((await runtime.connections())[0].status, 'connected');
+      assert.deepEqual(registrations, []);
+    }
     const paired = await pair();
     assert.equal(paired.status, 201);
     assert.deepEqual(paired.body.connection.capabilities, ['messages']);
@@ -296,6 +310,12 @@ test('a phone-local replacement wakes an open poll and denies the previous peer 
         authorization: 'Bearer ' + token, body: JSON.stringify(body) });
     });
     const resume = () => request('open', { deviceId, inviteId: old.inviteId, connectionId: old.id, linkTokenHash: old.tokenHash });
+    const invalid = await new Promise(resolve => {
+      const id = crypto.randomUUID();
+      pending.set(id, resolve);
+      listeners.get('localRequest')({ id, deviceId, method:'POST', path:'/relay/v1/companion/open', body:'[' });
+    });
+    assert.equal(invalid.status, 400);
     const previous = await resume();
     assert.equal(previous.status, 201);
     const waiting = request('poll?peer=' + previous.body.peerId, null, previous.body.token);
@@ -356,9 +376,9 @@ test('Android Link queues one reply to a saved mixed-room message and rejects a 
     const submit = overrides => runtime.request('/api/rooms/mixed-fixture/turns', 'POST', { body: JSON.stringify({ ...body, ...overrides }) }, state);
     await assert.rejects(submit({ parentMessageId: 'old-prompt' }), { status: 409 });
     const attachments = [{ name: 'note.txt', mimeType: 'text/plain', data: 'aGk=' }];
-    await assert.rejects(submit({ attachments, includeUserMessage: true, content: 'Shared a file' }), /Phone Link supports text only/);
+    await assert.rejects(submit({ attachments, includeUserMessage: true, content: 'Shared a file' }), /original message/);
     room.messages[0].attachments = attachments;
-    await assert.rejects(submit({}), /Phone Link supports text only/);
+    await assert.rejects(submit({}), /recipient changed/);
     delete room.messages[0].attachments;
     assert.equal((await vault.load()).state.agentLinks[0].events.length, 0);
     const accepted = await submit();
@@ -369,5 +389,55 @@ test('Android Link queues one reply to a saved mixed-room message and rejects a 
     assert.equal(link.events.length, 1);
     assert.equal(link.events[0].metadata.ownerMessageId, 'current-prompt');
     assert.equal(link.events[0].metadata.roomParticipation, 'group');
+  } finally { delete globalThis.window; }
+});
+
+test('the phone Link queue drops only finished room delivery copies, keeping cursors and pending messages', () => {
+  const link = { events: [
+    { id: 'done', type: 'room-message', sequence: 51, text: 'x'.repeat(48000), metadata: { roomId: 'room' } },
+    { id: 'queued', type: 'room-message', sequence: 52, text: 'unanswered', acknowledgedAt: new Date().toISOString() },
+    { id: 'direct', type: 'message', sequence: 53, text: 'from inbox' }
+  ] };
+  retireRoomEvents(link, new Set(['done', 'direct']));
+  assert.deepEqual(link.events[0], { id: 'done', type: 'room-message-inactive', sequence: 51, text: '', metadata: {} });
+  assert.equal(link.events[1].text, 'unanswered');
+  assert.equal(link.events[2].text, 'from inbox');
+});
+
+test('only the original phone workspace sees or controls a saved profile Link, even if the other workspace has the same agent ID', async () => {
+  const source = await runtimeSource();
+  const agentId = 'original', state = { agents: [{ id: agentId, continuityLineage: { id:'one', activityState:'active', activeAgentId:agentId } }], settings: {} };
+  const vault = fixturePlugin();
+  const profileBinding = phoneProfileBinding(state, agentId, 'local');
+  const common = { agentId, status: 'connected', capabilities: ['messages'], messages: [{text:'private'}] };
+  await vault.save({ state:{ agentLinks:[{...common, id:'profile', profileBinding}, {...common, id:'chat', workspaceScope:'local'}] } });
+  let scope = 'another';
+  globalThis.window = {
+    HexiGridBrowserVault: { phoneProfileScope: () => scope, readView: () => state },
+    Capacitor: { Plugins: { HexiAgentLinkRelay: { addListener: async () => {} }, HexiAgentLinkVault: vault } }
+  };
+  try {
+    const { default: runtime } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64') + '#scoped');
+    const request = (path, method, body = {}) => runtime.request('/api/agent-links' + path, method, { body: JSON.stringify({ approved:true, ...body }) }, state);
+    assert.deepEqual(await runtime.connectionSummaries(state), []);
+    assert.deepEqual(await runtime.connections(), []);
+    assert.deepEqual((await request('', 'GET')).connections, []);
+    await assert.rejects(request('/chat/messages', 'POST', {text:'invalid'}), {status:403});
+    await assert.rejects(request('/profile/permissions', 'PATCH', {agentId, capabilities:[], expectedCapabilities:['messages']}), {status:403});
+    await assert.rejects(request('/profile', 'DELETE'), /not found/);
+    scope = 'local';
+    globalThis.window.HexiGridStandalone = { isTemporarySession: () => true };
+    for (const action of [runtime.status, runtime.start, runtime.stop]) {
+      await assert.rejects(action(), /Personal session/);
+    }
+    delete globalThis.window.HexiGridStandalone;
+    const summaries = await runtime.connectionSummaries(state);
+    assert.deepEqual(summaries.map(link => link.id), ['profile','chat']);
+    assert.ok(summaries.every(link => !('messages' in link) && !('profileBinding' in link)));
+    assert.deepEqual((await runtime.connections()).map(link => link.id), ['profile','chat']);
+    assert.equal((await request('', 'GET')).connections[0].messages[0].text, 'private');
+    scope = null;
+    assert.deepEqual(await runtime.connectionSummaries(state), []);
+    assert.deepEqual(await runtime.connections(), []);
   } finally { delete globalThis.window; }
 });

@@ -50,8 +50,14 @@
   }
 
   function callLinks() {
-    return (state.data?.agentLinks || []).filter(link => link && link.purpose !== 'profile-return' &&
-      link.status !== 'revoked' && link.authorizationStatus !== 'revoked');
+    return (state.data?.agentLinks || []).filter(link => {
+      if (!link || link.purpose === 'profile-return' || link.status === 'revoked' || link.authorizationStatus === 'revoked') return false;
+      // A profile sync grant alone cannot take over a saved model's calls.
+      if (!Array.isArray(link.capabilities) || link.capabilities.includes('messages') ||
+          (link.grantedCapabilities || link.capabilities).some(value => ['microphone-listen', 'speaker-output'].includes(value))) return true;
+      const profile = (state.data?.agents || []).find(item => item.id === link.agentId);
+      return !usesDirectModel(profile);
+    });
   }
 
   function hiddenCallProfiles() {
@@ -112,12 +118,19 @@
     return { ready, reason, label: ready ? 'Ready to call' : presence.label };
   }
 
+  function usesDirectModel(agent) {
+    return agent && (['local-opencode', 'browser'].includes(agent.transport) || Boolean(window.HexiGridAndroidProviderHttp && !agent.transport));
+  }
+
+  function callingEnabled(agent) {
+    const voice = agent?.voiceProfile;
+    return voice?.callingEnabled ?? Boolean(agent && (window.HexiGridAndroidProviderHttp || voice?.voiceName || voice?.engine === 'provider'));
+  }
+
   function directCallReadiness(agent) {
-    const local = ['local-opencode', 'browser'].includes(agent.transport) || Boolean(window.HexiGridAndroidProviderHttp && !agent.transport);
-    if (!local) return { ready: false, reason: 'Connect this agent for calling' };
+    if (!usesDirectModel(agent)) return { ready: false, reason: 'Connect this agent for calling' };
     if (!agent.model || !modelInfo(agent.model)) return { ready: false, reason: 'Choose an available response model' };
-    const voice = agent.voiceProfile;
-    const enabled = voice?.callingEnabled ?? Boolean(window.HexiGridAndroidProviderHttp || voice?.voiceName || voice?.engine === 'provider');
+    const enabled = callingEnabled(agent);
     return { ready: enabled, reason: enabled ? 'Ready to call' : 'Calling is off' };
   }
 
@@ -199,6 +212,7 @@
         : null;
       if (transcriptRoomId && !callRoom) throw new Error('Choose an active chat that includes this agent, or save the call in a new chat.');
       stopListening();
+      startTranscript();
       // A new call has no transcript until the first spoken or typed message.
       directCall = { agentId, roomId: transcriptRoomId, muted: false, waiting: false,
         sessionId: window.HexiGridAndroidCall ? crypto.randomUUID() : '',
@@ -300,6 +314,7 @@
       return;
     }
 
+    startTranscript();
     directCall = { agentId: agent.id, roomId: snapshot.roomId, sessionId: nativeState.sessionId,
       muted: nativeState.muted === true, waiting: false, background: document.hidden === true,
     };
@@ -393,6 +408,7 @@
       media.setVoicePlaybackMuted?.(false);
       const result = await api('/api/desktop-bridge/voice-call/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ linkId, video, approved: true, ...(transcriptRoomId ? { transcriptRoomId } : {}) }) });
       if (result.voiceCall?.linkId !== link.id) throw new Error('The call was not started for the selected agent.');
+      startTranscript();
       if (video) window.HexiGridIncomingVoiceCall?.requestCameraOnAnswer?.(result.voiceCall.id);
       window.HexiGridIncomingVoiceCall?.update({ request: api, voiceCall: result.voiceCall, bridge: result.callBridge || bridge, media: media.state?.() || {} });
       setStatus(`${agentName} is being called. Waiting for them to answer…`);
@@ -410,6 +426,19 @@
     return state.data?.rooms?.find((item) => item.id === id && !item.archived) || null;
   }
 
+  function startTranscript(context = null) {
+    // Chat history and saved transcripts stay on disk. Only the current conversation belongs in the next save.
+    turnController?.abort();
+    if (finishTurnVoice) {
+      finishTurnVoice = null;
+      window.HexiGridLiveVoice?.stop();
+    }
+    transcript = [];
+    savedTranscript = null;
+    setTranscriptContext(context);
+    renderTranscript();
+  }
+
   function setTranscriptContext(context) {
     transcriptContext = context && typeof context === 'object'
       ? { ...context, previousEntries: new Set(transcript.map(entry => entry.entryId)) } : null;
@@ -424,7 +453,6 @@
       const sourceRoom = state.data.rooms.find(room => room.id === transcriptRoomId && !room.archived && room.agentIds?.includes(agentId));
       if (!sourceRoom) throw new Error('This chat no longer includes this agent. Choose a new call chat instead.');
     }
-    setTranscriptContext(null);
     showView('live');
     renderSelectors();
     const agentSelect = document.querySelector('#liveAgentSelect');
@@ -446,7 +474,7 @@
       destination: transcriptRoomId ? 'this-chat' : 'new-chat',
       sessionId: `call-session-${crypto.randomUUID()}`
     };
-    setTranscriptContext(context);
+    startTranscript(context);
     const tools = document.querySelector('.call-tools-disclosure');
     if (tools) tools.open = true;
     if (window.HexiGridRealtime?.startFromChat) return window.HexiGridRealtime.startFromChat({ agentId, roomId: transcriptRoomId });
@@ -670,6 +698,9 @@
     window.HexiGridLiveVoice?.stop();
     window.HexiGridRealtime?.stop?.('');
     releasePreviews({ discardFrame: true });
+    startTranscript();
+    const input = document.querySelector('#liveMessageInput');
+    if (input) input.value = '';
     return endDirectCall();
   }
 
@@ -1054,13 +1085,13 @@
       if (directButton) {
         if (directButton.hasAttribute('data-direct-end')) endDirectCall();
         else if (directButton.hasAttribute('data-direct-mute')) toggleDirectMute();
-        else { setTranscriptContext(null); void startDirectCall(directButton.dataset.directCall); }
+        else void startDirectCall(directButton.dataset.directCall);
         return;
       }
       const contactButton = event.target.closest('[data-call-hide], [data-call-restore]');
       if (contactButton) { void setContactVisibility(contactButton.dataset.callHide || contactButton.dataset.callRestore, Boolean(contactButton.dataset.callRestore)); return; }
       const callButton = event.target.closest('[data-call-start]');
-      if (callButton) { setTranscriptContext(null); void startPairedVoiceCall(callButton.dataset.callStart, { video: callButton.dataset.callVideo === 'true' }); return; }
+      if (callButton) return void startPairedVoiceCall(callButton.dataset.callStart, { video: callButton.dataset.callVideo === 'true' });
       const button = event.target.closest('[data-live-action]'); if (!button) return;
       const action = button.dataset.liveAction;
       if (action === 'start-media') startMedia();
@@ -1087,6 +1118,7 @@
         if (event.target.matches('#liveAgentSelect, #liveRoomSelect')) {
           ++selectionRevision;
           if (directCall) endDirectCall();
+          startTranscript();
         }
         const listening = recognitionActive || listeningRequested;
         stopListening();
@@ -1167,7 +1199,7 @@
     window.focus();
     openAgentModal(item.id, { section: 'appearance' });
   }
-  window.HexiGridLiveCall = Object.freeze({ selectedAgent, selectedRoom, agentForLink, nameForLink, setStatus, renderSelectors, renderCallDirectory, setContactVisibility, activeMediaStream, addEntry, frameFromPreview, updatePrivacy, editCallAvatar, openSavedTranscript, requestCallFromChat, setTranscriptContext, closeWorkspaceMedia, activeCall: () => Boolean(directCall || callStartBusy || window.HexiGridIncomingVoiceCall?.hasLiveCall?.()) });
+  window.HexiGridLiveCall = Object.freeze({ callingEnabled, selectedAgent, selectedRoom, agentForLink, nameForLink, setStatus, renderSelectors, renderCallDirectory, setContactVisibility, activeMediaStream, addEntry, frameFromPreview, updatePrivacy, editCallAvatar, openSavedTranscript, requestCallFromChat, startTranscript, setTranscriptContext, closeWorkspaceMedia, activeCall: () => Boolean(directCall || callStartBusy || window.HexiGridIncomingVoiceCall?.hasLiveCall?.()) });
   bind();
   setTimeout(mount, 0);
 })();

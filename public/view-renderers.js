@@ -214,6 +214,7 @@
         return `<button type="button" class="home-live-work-item" data-action="open-room-assignment" data-assignment-id="${escapeHtml(task.id)}"><span class="home-work-state ${status === 'Running' ? 'is-running' : 'is-waiting'}">${escapeHtml(status)}</span><span class="home-work-description"><strong>${escapeHtml(task.name)}</strong><small>${escapeHtml(detail)}</small></span></button>`;
       }).join('') + (allLiveWork.length > liveWork.length
         ? `<div class="home-live-work-more">${allLiveWork.length - liveWork.length} more active item${allLiveWork.length - liveWork.length === 1 ? '' : 's'} · open Tasks to see all</div>` : '')
+      : state.data.bridge?.standaloneBrowser ? '<div class="home-live-work-empty">Set up scheduled tasks on a computer running HexiGrid.</div>'
       : `<div class="home-live-work-empty"><span>No tasks are running or waiting for approval.</span><button type="button" class="text-button" data-view-target="tasks">Set up a task ↗</button></div>`;
     $("#agentCountNav").textContent = agents.length;
     const goalStatus = goal?.status || (goal?.title ? 'active' : 'idle');
@@ -221,15 +222,15 @@
     $("#activeGoalMeta").textContent = goal?.title
       ? goalStatus === 'complete' ? `Completed${goal.completedAt ? ` · ${new Date(goal.completedAt).toLocaleDateString()}` : ''} · kept in goal history`
         : `${goalStatus} · shared context for agents; linked tasks track their own progress`
-      : "Save an outcome, then create a task to work toward it.";
+      : state.data.bridge?.standaloneBrowser ? "Save a goal to share it with your agents." : "Save an outcome, then create a task to work toward it.";
     const hasActiveGoal = typeof goal?.title === "string" && Boolean(goal.title.trim()) && goalStatus === 'active';
     $("#overviewCommand")?.classList.toggle("has-active-goal", hasActiveGoal);
     const goalSetupButton = $("#overviewGoalSetup");
     const goalTaskButton = $("#overviewGoalTask");
     if (goalSetupButton) { goalSetupButton.hidden = hasActiveGoal; goalSetupButton.textContent = goalStatus === 'complete' ? 'Manage goals' : goalStatus === 'paused' ? 'Resume goal' : 'Set a goal'; }
-    if (goalTaskButton) goalTaskButton.disabled = goalTaskButton.hidden = !hasActiveGoal;
+    if (goalTaskButton) goalTaskButton.disabled = goalTaskButton.hidden = !hasActiveGoal || state.data.bridge?.standaloneBrowser === true;
     $("#postureApproval").textContent = approvalProfile(settings.approvalPolicy)?.label || "Review";
-    $("#postureSubagents").textContent = settings.subagents.enabled ? `Up to ${settings.subagents.maxConcurrent}` : "Disabled";
+    $("#postureSubagents").textContent = state.data.bridge?.standaloneBrowser ? "Manage on computer" : settings.subagents.enabled ? `Up to ${settings.subagents.maxConcurrent}` : "Disabled";
     $("#overviewAgents").innerHTML = agents.length ? agents.slice(0, 8).map(renderAgentCard).join("") : `<div class="panel empty-overview"><div class="empty-core"><span>+</span></div><div><strong>Connect your first agent</strong><p>Bring in an account or create a local personality. Nothing appears here until you add it.</p></div><button class="primary-button" data-action="open-connect-agent">Connect or create</button></div>`;
     const manageAgents = $("#overviewAgentsManage");
     if (manageAgents) manageAgents.textContent = agents.length > 8 ? `Manage all ${agents.length.toLocaleString()} agents ↗` : 'Manage agents ↗';
@@ -431,7 +432,7 @@
     const policy = document.querySelector('#view-setup .model-policy');
     if (policy) {
       const detail = state.data.settings.modelPolicy === 'all-models' ? 'Separately billed models are allowed.'
-        : state.data.settings.modelPolicy === 'free-and-plans' ? 'ChatGPT and Codex account limits and credits apply. Separately billed APIs are blocked.'
+        : state.data.settings.modelPolicy === 'free-and-plans' ? 'Connected account limits and credits apply. Separately billed APIs are blocked.'
         : 'Use local models, no-cost models or a confirmed ChatGPT Free plan.';
       policy.innerHTML = `<span class="policy-check">✓</span><div><strong>${escapeHtml(modelPolicyLabel)}</strong><p>${detail}</p></div>`;
     }
@@ -474,7 +475,7 @@
     const reopenButton = $("#goalReopen");
     if (reopenButton) reopenButton.hidden = !hasGoal || goalStatus !== 'complete';
     const createTaskButton = $('#goalForm [data-task-from-goal]');
-    if (createTaskButton) createTaskButton.disabled = createTaskButton.hidden = !hasGoal || goalStatus !== 'active';
+    if (createTaskButton) createTaskButton.disabled = createTaskButton.hidden = !hasGoal || goalStatus !== 'active' || state.data.bridge?.standaloneBrowser === true;
     const statusSummary = $('#goalStatusSummary');
     if (statusSummary) statusSummary.textContent = hasGoal
       ? goalStatus === 'complete'
@@ -489,7 +490,9 @@
       taskSummary.innerHTML = hasGoal
       ? `<strong>Linked tasks</strong>${linkedTasks.length
         ? `<ul>${linkedTasks.slice(0, 8).map(task => `<li><span>${escapeHtml(task.name)}</span><small>${escapeHtml(String(task.status || 'paused').replaceAll('_', ' '))}</small></li>`).join('')}</ul>${linkedTasks.length > 8 ? `<p>${linkedTasks.length - 8} more · see Work → Tasks</p>` : ''}`
-        : '<p>No tasks are linked yet. Create a task from this goal to keep the work connected.'}`
+        : state.data.bridge?.standaloneBrowser
+          ? '<p>To schedule work for this goal, open Work → Tasks on a computer running HexiGrid.</p>'
+          : '<p>No tasks are linked yet. Create a task from this goal to keep the work connected.</p>'}`
       : '';
     }
     const history = Array.isArray(settings.goalHistory) ? settings.goalHistory : [];
@@ -747,7 +750,7 @@
     return results.map(({entry}) => entry);
   }
 
-  function createMemoryRecall({ root, request, agents = () => [], label = (agent) => agent.name, openProfile, ask, healthReports = () => [], contextPreviewAvailable = false, typeLabel = () => '', mapTypes = () => [], onEditSettled }) {
+  function createMemoryRecall({ root, request, agents = () => [], label = (agent) => agent.name, openProfile, ask, healthReports = () => [], hasComputerHost = () => true, contextPreviewAvailable = false, typeLabel = () => '', mapTypes = () => [], onEditSettled }) {
     const find = (selector) => root.querySelector(selector);
     const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[char]);
     const picker = find('#memoryRecallAgent');
@@ -858,7 +861,7 @@
       </article>`).join('') || '<div class="empty-state"><strong>No saved checkpoints</strong><p>Save one before a large memory change if you may want to return to this point.</p></div>';
     }
     async function refreshRollback(agentId = picker?.value || '') {
-      if (!rollbackPanel || !rollbackStatus || !rollbackList) return;
+      if (!hasComputerHost() || !rollbackPanel || !rollbackStatus || !rollbackList) return;
       const version = ++rollbackVersion;
       if (!ask || !isFacts()) { rollbackPanel.classList.add('hidden'); return; }
       rollbackPanel.classList.remove('hidden');
@@ -934,7 +937,7 @@
       } finally { rollbackBusy = false; if (rollbackCreate) rollbackCreate.disabled = !picker.value; renderRollback(rollbackRows); }
     });
     async function checkHealth(more = false) {
-      if (healthPending || !picker.value || !healthStatus) return;
+      if (!hasComputerHost() || healthPending || !picker.value || !healthStatus) return;
       const agentId = picker.value, version = healthVersion;
       healthPending = true;
       if (healthCheck) healthCheck.disabled = true;
@@ -1186,7 +1189,7 @@
     }
     function renderSkillQuarantines() {
       if (!skillQuarantineSection) return;
-      const visible = Boolean(ask) && isSkills();
+      const visible = hasComputerHost() && Boolean(ask) && isSkills();
       skillQuarantineSection.classList.toggle('hidden', !visible);
       if (!visible || !skillQuarantineStatus || !skillQuarantineList) return;
       if (!picker.value) {
@@ -1360,10 +1363,17 @@
       clearTurnContextPreview();
       syncCreateNoteButton();
       const agentId = picker.value;
+      const hosted = hasComputerHost();
+      if (rollbackPanel) rollbackPanel.hidden = !hosted;
+      if (healthCheck) healthCheck.disabled = !hosted || !agentId || healthPending;
+      if (!hosted && healthStatus) {
+        healthStatus.textContent = 'Use the desktop app to check memory history and save restore points. You can browse and edit saved memories here.';
+        const summary = healthCheck?.closest?.('details')?.querySelector('summary');
+        if (summary) summary.textContent = 'Memory check · desktop app';
+      }
       if (agentId !== activeAgentId) {
         healthVersion++;
-        renderHealth(healthReports().find(report => report.agentId === agentId));
-        if (healthCheck) healthCheck.disabled = !agentId || healthPending;
+        if (hosted) renderHealth(healthReports().find(report => report.agentId === agentId));
         activeAgentId = agentId;
         disputedCount = 0;
         truncatedCategoryFacets = false;
@@ -1383,7 +1393,7 @@
       find('#memoryRecallRefresh').disabled = true;
       let keepingLastMemoryView = false;
       try {
-        const quarantineRead = isSkills() && ask ? loadSkillQuarantines(agentId, ownGeneration) : null;
+        const quarantineRead = hosted && isSkills() && ask ? loadSkillQuarantines(agentId, ownGeneration) : null;
         const params = new URLSearchParams({ depth: find('#memoryRecallDepth').value });
         if (isFacts()) {
           params.set('query', find('#memoryRecallQuery').value);
@@ -1533,7 +1543,7 @@
       createNoteButton.disabled = true;
       try {
         const values = await ask({ title: 'Add a note',
-          message: `For ${label(target)}. This note stays in this phone’s encrypted vault and can guide direct model context while the vault is unlocked.`,
+          message: `For ${label(target)}. This note stays in this device’s encrypted vault and can guide direct model context while the vault is unlocked.`,
           accept: 'Save note', fields: [
             { label: 'Note', multiline: true, required: true },
             { label: 'Valid while (optional)', multiline: true }
@@ -1550,7 +1560,7 @@
           return;
         }
         await refresh();
-        if (picker.value === agentId) status.textContent = 'Note saved in this phone’s encrypted vault.';
+        if (picker.value === agentId) status.textContent = 'Note saved in this device’s encrypted vault.';
       } catch (error) {
         if (picker.value === agentId) status.textContent = `Note was not saved: ${error.message || 'request failed'}.`;
       } finally { createNoteButton.disabled = false; }
@@ -2029,7 +2039,7 @@
           ? `For ${label(target)}. Current revision ${current.revision} and evidence are loaded. Saving appends a revision and keeps earlier versions in history; it does not turn the prior text into a separate superseded record. Review history/evidence using Detail → Facts + history + evidence.`
           : `For ${label(target)}. The new fact is saved locally as unverified. It can be used in recall only within its selected scope and standing.`,
         accept: fact ? 'Save revision' : 'Create fact',
-        fields: fact ? [...baseFields, { label: 'Reason for this revision', value: draft.values?.[8] || '', required: true, multiline: true, rows: 3 }, ...typeField] : [...baseFields, ...typeField]
+        fields: fact ? [...baseFields, { label: 'Reason for this revision (required)', value: draft.values?.[8] || '', required: true, multiline: true, rows: 3 }, ...typeField] : [...baseFields, ...typeField]
       });
       if (!values || ownGeneration !== generation || picker.value !== agentId || !isFacts()) return;
       draft = { ...draft, id: draft.id || (fact ? memoryId : `memory-${crypto.randomUUID()}`), values };

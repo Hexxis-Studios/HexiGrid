@@ -2,7 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-import { grokModelsFromStatus, harnessCanConnect, newOpenCodeConsoleAccount } from '../lib/harnesses.mjs';
+import { parseClaudeOutput, parseCodexOutput, grokModelsFromStatus, harnessCanConnect, newOpenCodeConsoleAccount } from '../lib/harnesses.mjs';
+
+test('a provider rejection reports the right sign-in action without flagging successful replies or leaking details', () => {
+  const message = 'Failed to authenticate. API Error: 401 OAuth access token is invalid.';
+  assert.throws(() => parseClaudeOutput(JSON.stringify({ is_error: true, result: message })), error =>
+    error.code === 'HARNESS_AUTH_REQUIRED' && /Claude Code.*sign in again/.test(error.message) && !error.message.includes('401'));
+  assert.equal(parseClaudeOutput(JSON.stringify({ result: message })).content, message);
+  assert.throws(() => parseCodexOutput(JSON.stringify({ type: 'turn.failed', error: { message } })),
+    { code: 'HARNESS_AUTH_REQUIRED' });
+  assert.throws(() => parseClaudeOutput(JSON.stringify({ is_error: true, result: 'Network interrupted' })),
+    error => error.code !== 'HARNESS_AUTH_REQUIRED');
+});
 
 test('OpenCode sign-in identifies the credential added by the approval', () => {
   const saved = { id: 'saved-account', label: 'Existing team' };

@@ -1,4 +1,14 @@
-# PolyForm Noncommercial License 1.0.0
+# HexiGrid noncommercial license with attribution
+
+Hexxis Studios uses the PolyForm Noncommercial 1.0.0 terms below with the additional attribution condition in this section. The full terms in this file apply to the HexiGrid code distributed with it. This is a modified license.
+
+## HexiGrid attribution condition
+
+When you publish or distribute a work that includes or adapts any portion of HexiGrid code, identify the portions you used, distinguish your own changes, and credit [Hexxis Studios](https://github.com/Hexxis-Studios) with a visible link to https://github.com/Hexxis-Studios in the repository README and in the application's About or Credits screen. For a work without a user interface, include the same credit in the accompanying documentation. Include this complete license and the Required Notice below with each distribution. A link to the unmodified PolyForm terms alone is insufficient. These conditions apply equally to AI-assisted reuse. Private personal use does not require publication.
+
+This condition applies only to code licensed by Hexxis Studios. Third-party components retain their own licenses. Earlier copies remain subject to the terms under which they were provided. Before any commercial use, contact [Hexxis Studios](mailto:contact.hexigrid@proton.me) and obtain a separate paid license. The permissions below, including those for noncommercial organizations, cover only noncommercial use.
+
+## Base terms
 
 <https://polyformproject.org/licenses/noncommercial/1.0.0>
 
@@ -18,7 +28,7 @@ The licensor grants you an additional copyright license to distribute copies of 
 
 ## Notices
 
-You must ensure that anyone who gets a copy of any part of the software from you also gets a copy of these terms or the URL for them above, as well as copies of any plain-text lines beginning with `Required Notice:` that the licensor provided with the software. For example:
+Give every recipient of any portion of this software the complete modified license, including the HexiGrid attribution condition, and retain all Required Notices. The following notice must be preserved:
 
 > Required Notice: Copyright (c) 2026 Hexxis Studios (https://github.com/Hexxis-Studios/HexiGrid)
 
@@ -80,4 +90,4 @@ The **licensor** is the individual or entity offering these terms, and the **sof
 
 This software is **not** licensed for commercial use under the terms above. If you want to use this software commercially — including selling it, rebranding it, bundling it into a paid product or service, or otherwise using it to generate revenue — you must obtain a separate commercial license. See [COMMERCIAL-LICENSE-TEMPLATE.md](./COMMERCIAL-LICENSE-TEMPLATE.md), contact [HexiGrid commercial licensing](mailto:contact.hexigrid@proton.me), or use [GitHub Issues for general questions](https://github.com/Hexxis-Studios/HexiGrid/issues) to arrange one.
 
-© PolyForm Project Inc. (license text). Required Notice and Commercial Use section added by the licensor.
+© PolyForm Project Inc. (base license text). Hexxis Studios added the attribution condition, Required Notice and Commercial Use section.

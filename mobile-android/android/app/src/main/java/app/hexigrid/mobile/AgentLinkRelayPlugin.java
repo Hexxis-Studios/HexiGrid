@@ -30,7 +30,10 @@ public final class AgentLinkRelayPlugin extends Plugin {
             if ("localRequest".equals(intent.getStringExtra("kind"))) {
                 event.put("id", intent.getStringExtra("id")); event.put("method", intent.getStringExtra("method")); event.put("path", intent.getStringExtra("path"));
                 event.put("authorization", intent.getStringExtra("authorization")); event.put("body", intent.getStringExtra("body")); event.put("deviceId", intent.getStringExtra("deviceId"));
-                notifyListeners("localRequest", event); return;
+                if (!hasListeners("localRequest")) return;
+                notifyListeners("localRequest", event);
+                if (isOrderedBroadcast()) setResultCode(android.app.Activity.RESULT_OK);
+                return;
             }
             event.put("status", intent.getStringExtra("status"));
             if (AgentLinkRelayService.isLocalMode()) event.put("mode", "local");
@@ -81,10 +84,12 @@ public final class AgentLinkRelayPlugin extends Plugin {
 
     @PluginMethod public synchronized void startLocal(PluginCall call) {
         if (!TailnetTunnel.isAvailable(getContext())) {
-            call.reject("The built-in phone tunnel requires a 64-bit ARM Android device with the tunnel libraries installed.");
+            call.reject("Phone Link needs the native Android package for this processor (ARM64 or x86-64).");
             return;
         }
-        if (AgentLinkRelayService.isLocalMode()) { call.reject("Phone Link is already running."); return; }
+        if (AgentLinkRelayService.isLocalMode() && !"error".equals(AgentLinkRelayService.currentStatus())) {
+            call.resolve(status()); return;
+        }
         if (AgentLinkRelayStore.enabled(getContext())) { call.reject("Stop the current phone relay before switching to the built-in tunnel."); return; }
         String deviceId = getContext().getSharedPreferences("hexigrid-link-local", Context.MODE_PRIVATE).getString("deviceId", "");
         if (deviceId.isEmpty()) {
@@ -93,11 +98,9 @@ public final class AgentLinkRelayPlugin extends Plugin {
         }
         final String phoneDeviceId = deviceId;
         try {
-            getContext().getSharedPreferences("hexigrid-link-local", Context.MODE_PRIVATE).edit().putBoolean("enabled", true).apply();
             ContextCompat.startForegroundService(getContext(), AgentLinkRelayService.command(getContext(), AgentLinkRelayService.ACTION_LOCAL).putExtra(AgentLinkRelayService.EXTRA_DEVICE_ID, phoneDeviceId));
             JSObject result = new JSObject(); result.put("enabled", true); result.put("connected", false); result.put("status", "connecting"); result.put("deviceId", phoneDeviceId); result.put("relayUrl", ""); result.put("port", 48321); result.put("mode", "local"); call.resolve(result);
         } catch (Exception error) {
-            getContext().getSharedPreferences("hexigrid-link-local", Context.MODE_PRIVATE).edit().putBoolean("enabled", false).apply();
             call.reject("Could not start the phone Companion Link listener.");
         }
     }
@@ -118,7 +121,7 @@ public final class AgentLinkRelayPlugin extends Plugin {
 
     @PluginMethod public void send(PluginCall call) {
         JSObject message = call.getObject("message");
-        if (message == null || !"relay".equals(message.optString("type"))) { call.reject("A signed encrypted Link relay message is required."); return; }
+        if (message == null || !("relay".equals(message.optString("type")) || "chunk".equals(message.optString("type")))) { call.reject("A signed encrypted Link relay message is required."); return; }
         if (!AgentLinkRelayService.sendMessage(message.toString())) { call.reject("Phone Link is not connected; the message was not sent."); return; }
         JSObject result = new JSObject(); result.put("sent", true); call.resolve(result);
     }
@@ -143,6 +146,7 @@ public final class AgentLinkRelayPlugin extends Plugin {
 
     private JSObject status() {
         JSObject result = new JSObject();
+        result.put("localAvailable", TailnetTunnel.isAvailable(getContext()));
         result.put("enabled", AgentLinkRelayService.isEnabled(getContext()) || AgentLinkRelayService.isLocalMode());
         result.put("connected", "connected".equals(AgentLinkRelayService.currentStatus()));
         result.put("status", AgentLinkRelayService.currentStatus());

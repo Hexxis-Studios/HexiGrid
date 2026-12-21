@@ -10,6 +10,7 @@ providerRoot.innerHTML = `<div class="panel connection-directory"><div class="mo
   <button class="connection-kind" role="tab" tabindex="-1" aria-selected="false" data-connection-kind="local"><span class="connection-glyph" data-icon="server"></span><strong>Local model app</strong><small>Ollama, LM Studio, or compatible</small></button>
   <button class="connection-kind" role="tab" tabindex="-1" aria-selected="false" data-connection-kind="device"><span class="connection-glyph" data-icon="device"></span><strong>This device</strong><small>Run a model on your phone or browser</small></button>
 </div>
+<p id="accountSignInAvailability" class="form-note" role="status" hidden></p>
 <div class="provider-workbench">
   <form id="providerForm" class="panel stack-form"><div class="eyebrow">NEW CONNECTION</div><h3 id="providerFormTitle">Connect with an API key</h3>
     <label>1. Choose your service<span class="provider-choice-control"><span id="providerPresetMark" class="provider-mark-preview" hidden></span><select id="providerPreset"><option value="" selected disabled>Choose an API provider</option><option value="opencodezen">OpenCode Zen</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="google">Google Gemini</option><option value="hf">Hugging Face</option><option value="custom">Another compatible API</option></select></span></label>
@@ -27,7 +28,7 @@ providerRoot.innerHTML = `<div class="panel connection-directory"><div class="mo
   </section>
   <section id="savedConnections" class="panel" aria-labelledby="savedConnectionsTitle">
     <div class="saved-connections-heading"><h3 id="savedConnectionsTitle">Your connections</h3><span id="accountSignInActions" hidden><button class="primary-button" type="button" data-chatgpt-connect hidden>Continue with ChatGPT</button><button class="primary-button" type="button" data-grok-connect hidden>Connect Grok account</button><button class="primary-button" type="button" data-huggingface-connect hidden>Connect Hugging Face account</button></span></div>
-    <p id="accountSignInAvailability" class="form-note" hidden></p>
+
     <div id="chatGPTSignInPanel" hidden>
       <p id="chatGPTConnectionStatus" role="status"></p>
       <div id="providerSignInCode" hidden>
@@ -197,6 +198,7 @@ async function refreshModelPool(quiet = false) {
       for (const account of codexPoolAccounts) {
         if (account.workspaceInfo) account.workspaceInfo = { ...account.workspaceInfo, status: 'unavailable' };
       }
+      document.querySelector('#codexWorkspaceStatus').textContent = '';
       if (codexPoolAccounts.length) renderCodexAccounts();
       target.textContent = codexPoolAccounts.length
         ? `Refresh failed. Showing the last reported usage. ${error.message}`
@@ -319,7 +321,7 @@ const providerPresets = {
   glm: { name:'GLM / Z.ai', address:'https://api.z.ai/api/paas/v4', style:'openai-chat', key:'Z.ai API key', hint:'Use the model IDs from Z.ai if model discovery is unavailable for your endpoint.', official:'https://docs.z.ai/guides/overview/quick-start' },
   deepseek: { name:'DeepSeek', address:'https://api.deepseek.com', style:'openai-chat', key:'DeepSeek API key', hint:'HexiGrid asks DeepSeek which models your key can use.', official:'https://api-docs.deepseek.com/api/list-models/' },
   grok: { name:'Grok / xAI', address:'https://api.x.ai/v1', style:'openai-chat', key:'xAI API key', hint:'HexiGrid finds chat and Imagine models automatically. Use Tools & integrations → Image generator and choose Image or Video. API charges may apply.', official:'https://docs.x.ai/' },
-  opencodezen: { name:'OpenCode Zen', address:'https://opencode.ai/zen/v1', style:'openai-responses', key:'2. Paste your OpenCode Zen API key', hint:'OpenCode Zen is an optional cloud connection. Model access and cost depend on the service and model. For a local route, choose Local model app or This device.', guide:'openCodeZen', official:'https://opencode.ai/docs/zen' },
+  opencodezen: { name:'OpenCode Zen', address:'https://opencode.ai/zen/v1', style:'openai-responses', key:'2. Paste your OpenCode Zen API key', hint:'Zen API requests can cost money. For free OpenCode chat, choose OpenCode CLI on a computer. Connecting a key will not select a paid model.', guide:'openCodeZen', official:'https://opencode.ai/docs/console/models/' },
   openai: { name:'OpenAI', address:'https://api.openai.com/v1', style:'openai-responses', key:'2. Paste your OpenAI API key', hint:'Connect to see the models available with your OpenAI API key.', guide:'openai', official:'https://platform.openai.com/docs/quickstart' },
   anthropic: { name:'Anthropic', address:'https://api.anthropic.com/v1', style:'anthropic', key:'2. Paste your Anthropic API key', hint:'HexiGrid asks Anthropic which models this key can use.', guide:'anthropic', official:'https://platform.claude.com/docs/en/api/overview' },
   google: { name:'Google Gemini', address:'https://generativelanguage.googleapis.com/v1beta', style:'google-gemini', key:'2. Paste your Gemini API key', hint:'This connects Gemini models. Google Drive backup is a separate optional connection.', guide:'gemini', official:'https://ai.google.dev/gemini-api/docs/api-key' },
@@ -517,7 +519,8 @@ const accountServices = {
 };
 const accountConnectionStyles = Object.fromEntries(Object.values(accountServices).map(service => [service.view, service.style]));
 const serviceForStyle = new Map(Object.entries(accountServices).map(([id, service]) => [service.style, { ...service, id }]));
-let huggingFaceAvailable = false;
+let accountSignInAvailable = false;
+let connectionPageVisit = 0;
 let appliedProviderPreset = '';
 let providerKeyDestination = '';
 const connectionWorkbench = document.querySelector('#connectionWorkbench');
@@ -539,7 +542,8 @@ function addConnectionPage(view, label) {
 }
 
 function connectionPageForProvider(provider) {
-  if (provider.apiStyle === 'chatgpt-plan') return 'connect-openai';
+  const account = serviceForStyle.get(provider.apiStyle);
+  if (account) return account.view;
   if (provider.kind === 'browser-webllm') return 'connect-on-device';
   let url;
   try { url = new URL(provider.baseUrl); } catch { /* Older records can retain only their service name. */ }
@@ -608,7 +612,8 @@ function providerMethodAvailable(kind) {
 }
 
 function canReconnectChatGPT() {
-  return isStandaloneBrowser() ? Boolean(window.Capacitor?.isPluginAvailable?.('HexiChatGptSignIn')) : isHostBrowser();
+  return isStandaloneBrowser() ? Boolean(window.Capacitor?.isPluginAvailable?.('HexiChatGptSignIn') &&
+    window.HexiGridAndroidProviderHttp && window.HexiGridAndroidProviderKeys) : isHostBrowser();
 }
 
 function canConnectGrok() {
@@ -630,67 +635,66 @@ function agentRecordOption(source) {
   </details>`;
 }
 
-function showConnectionPage(view, openCodexPool) {
+function showConnectionPage(view, openCodexPool, connectionKind) {
+  const visit = ++connectionPageVisit;
   const item = connectionPages.get(view);
   if (!item) { connectionWorkbench.hidden = true; activeConnectionPage = undefined; renderAccountSignIn(); return; }
   const page = document.getElementById(`view-${view}`);
   if (!page) return;
   activeConnectionPage = item;
-  const chatGPTConnect = document.querySelector('[data-chatgpt-connect]');
-  const huggingFaceConnect = document.querySelector('[data-huggingface-connect]');
+  const service = serviceForStyle.get(accountConnectionStyles[view]);
   const accountAvailability = document.querySelector('#accountSignInAvailability');
   const savedConnections = document.querySelector('#savedConnections');
   const workbench = document.querySelector('.provider-workbench');
-  chatGPTConnect.hidden = true;
-  huggingFaceConnect.hidden = true;
-  huggingFaceAvailable = false;
+  accountSignInAvailable = false;
   accountAvailability.hidden = true;
-  document.querySelector('[data-grok-connect]').hidden = view !== 'connect-grok' || !canConnectGrok();
-  if (accountConnectionStyles[view]) workbench.prepend(savedConnections);
+  for (const button of document.querySelectorAll('#accountSignInActions button')) button.hidden = true;
+  if (service) workbench.prepend(savedConnections);
   else workbench.append(savedConnections);
-  if (view === 'connect-openai') {
-    const showAvailability = (available, message) => {
-      if (activeConnectionPage !== item) return;
-      chatGPTConnect.hidden = !available;
-      accountAvailability.hidden = available;
-      accountAvailability.textContent = message;
-    };
-    if (canReconnectChatGPT()) {
-      void api('/api/providers/chatgpt-signin', { reportConnectivity: false }).then(({ available }) => {
-        showAvailability(available === true, 'ChatGPT account sign-in is unavailable on this device.');
-      }).catch(() => showAvailability(false, 'Could not check ChatGPT account sign-in. Reload to try again.'));
-    } else {
-      showAvailability(false, 'ChatGPT account sign-in is unavailable on this device.');
-    }
-  }
-  if (view === accountServices.huggingface.view) {
-    const showAvailability = (available, message) => {
-      if (activeConnectionPage !== item) return;
-      huggingFaceAvailable = available;
-      huggingFaceConnect.hidden = !available;
-      accountAvailability.hidden = available;
-      accountAvailability.textContent = message;
-      renderProviders();
-    };
-    if (canConnectGrok()) {
-      void api('/api/providers/huggingface-signin', { reportConnectivity: false }).then(({ available }) => {
-        showAvailability(available === true, 'This build needs a registered HexiGrid OAuth client for Hugging Face sign-in.');
-      }).catch(() => showAvailability(false, 'Could not check Hugging Face sign-in. Reload to try again.'));
-    } else showAvailability(false, 'Hugging Face account sign-in is unavailable on this device.');
-  }
   page.prepend(connectionWorkbench);
   connectionWorkbench.hidden = false;
   document.querySelector('#connectionPageTitle').textContent = item.label;
-  const methods = [...(accountConnectionStyles[view] ? ['account'] : []),
+  const methods = [...(service ? ['account'] : []),
     ...(item.preset ? [item.local ? 'local' : 'api'] : []),
     ...(item.harness ? ['harness'] : []), ...(item.kind ? [item.kind] : [])].filter(providerMethodAvailable);
   configureConnectionMethods(methods);
   activeProviderKind = '';
-  setConnectionKind((openCodexPool || item.harness === 'opencode') && methods.includes('harness') ? 'harness' : methods[0] || '');
+  const preferred = openCodexPool || item.harness === 'opencode' ? 'harness' : connectionKind;
+  setConnectionKind(methods.includes(preferred) ? preferred : methods[0] || '');
+  if (service) {
+    const supported = service.id === 'chatgpt' ? canReconnectChatGPT() : canConnectGrok();
+    const showAvailability = (available, failed = false) => {
+      if (visit !== connectionPageVisit || activeConnectionPage !== item) return;
+      accountSignInAvailable = available;
+      document.querySelector('[data-' + service.id + '-connect]').hidden = !available;
+      accountAvailability.hidden = available;
+      if (!available) {
+        const hint = service.id === 'huggingface'
+          ? 'Use a Hugging Face token with Inference Providers access below.'
+          : 'To sign in with ' + service.name + ', use the desktop or Android app. An API key is a separate option and may incur charges.';
+        accountAvailability.textContent = failed
+          ? 'Could not check ' + service.name + ' sign-in. Reopen this connection to try again.'
+          : hint;
+        const alternatives = methods.filter(method => method !== 'account');
+        if (alternatives.length) {
+          configureConnectionMethods(alternatives);
+          if (activeProviderKind === 'account') setConnectionKind(alternatives[0]);
+        }
+      }
+      renderProviders();
+    };
+    if (!supported || service.id === 'grok') showAvailability(supported);
+    else void api('/api/providers/' + service.id + '-signin', { reportConnectivity: false })
+      .then(({ available }) => showAvailability(available === true))
+      .catch(() => showAvailability(false, true));
+  }
   document.querySelector('#connectionPageExtras').replaceChildren();
   const extra = document.querySelector('#connectionPageExtras');
   if (openCodexPool && item.harness === 'codex') page.querySelector('.connection-pool').open = true;
-  if (item.privatePairing === 'dot') {
+  if (item.privatePairing && isStandaloneBrowser() && !window.HexiGridAndroidProviderHttp) {
+    extra.innerHTML = '<p class="panel-copy">For a signed Link, open Connections → Paired agents in the HexiGrid desktop or Android app. This browser can use synced profiles with a model connected here.</p>';
+    if (item.privatePairing === 'dot') extra.insertAdjacentHTML('beforeend', agentRecordOption('dot'));
+  } else if (item.privatePairing === 'dot') {
     extra.innerHTML = `<section class="panel connection-extra"><div class="module-header"><h3>Connect an existing Dot</h3><a class="secondary-button" href="https://chatgpt.com/dots" target="_blank" rel="noopener noreferrer">Open Dots</a></div>
       <p>For automatic replies, connect Gmail in your Dot’s ChatGPT settings. Choose a sender here and enter the inbox your Dot can read. You can use the same inbox for several Dots.</p>
       <button type="button" class="primary-button" data-dot-relay="start">Connect a Dot over HTTPS</button>
@@ -727,7 +731,7 @@ function showConnectionPage(view, openCodexPool) {
     const phoneLink = !hermes && window.HexiGridAndroidProviderHttp && isStandaloneBrowser();
     const title = nativeIlands ? 'Connect a native iLander' : hermes ? 'Connect a Hermes agent' : 'Connect a Muse agent';
     const steps = phoneLink
-      ? `Choose Pair Link, keep this phone online and select the profile. Paste the full invitation in the agent’s private ${nativeIlands ? 'iLands' : 'Muse'} chat. The signed Link supports messages and status.${nativeIlands ? ' The agent checks for messages when it wakes in iLands. For optional email wake, ask the iLander to confirm its own inbox and add your Gmail sender to its wake list. Wake notices contain IDs only. Replies return through the signed Link.' : ''}`
+      ? `Choose Pair Link, keep this phone online and select the profile. Paste the full invitation in the agent’s private ${nativeIlands ? 'iLands' : 'Muse'} chat. Allow profile sync to receive memories and files. Check Neural Map → Source coverage for what arrived.${nativeIlands ? ' The agent checks for messages when it wakes in iLands. For optional email wake, ask the iLander to confirm its own inbox and add your Gmail sender to its wake list. Wake notices contain IDs only. Replies return through the signed Link.' : ''}`
       : nativeIlands ? 'Pair Link creates your private invitation. Paste the whole message into this agent’s iLands chat. Keep HexiGrid open. Set up Gmail after pairing for automatic replies.' : hermes ? 'Use your existing Hermes profile with the local Windows terminal backend and Python. You can ask Hermes to check for HexiGrid messages during a turn.' : 'Choose Pair Link and paste the full invitation in the agent’s private Muse chat. It includes the instructions and client for a signed Link.';
     extra.innerHTML = `<section class="panel connection-extra"><div class="module-header"><h3>${title}</h3><button type="button" class="secondary-button" data-provider-pair="${item.privatePairing}">Pair Link</button></div><p>${steps}</p><div id="platformLinkList"></div></section>`;
     if (nativeIlands && !phoneLink) {
@@ -751,6 +755,10 @@ function configureConnectionMethods(methods) {
   const tabs = document.querySelector('.connection-kind-grid');
   tabs.hidden = methods.length < 2;
   const mediaHint = {
+    'connect-hugging-face': {
+      account: 'Connect your Hugging Face account for hosted chat.',
+      api: 'Use a Hugging Face token with Inference Providers access.'
+    },
     'connect-grok': {
       account: 'Grok chat. Use an API key for Imagine images and video.',
       api: 'Chat, images and video depending on xAI API access. Separate billing.'
@@ -801,7 +809,7 @@ function setConnectionKind(kind) {
   document.querySelector('#harnessPanel').classList.toggle('hidden',kind!=='harness');
   document.querySelector('#accountSignInActions').hidden = kind !== 'account';
   document.querySelector('#savedConnectionsTitle').textContent = kind === 'account' ? 'Accounts' : 'Your connections';
-  document.querySelector('#accountSignInAvailability').classList.toggle('hidden', kind !== 'account');
+
   const workbench = document.querySelector('.provider-workbench');
   workbench.classList.toggle('account-method', kind === 'account');
   workbench.classList.toggle('hide-computer-connections', Boolean(accountConnectionStyles[activeConnectionPage?.view]) && kind !== 'harness');
@@ -957,7 +965,8 @@ async function startAccountConnection(button, service, providerId) {
         const assign = card.querySelector('[data-provider-assign]');
         (assign || card.querySelector('summary'))?.focus();
       }
-      notify(`${result.provider.name} ${result.reconnected || providerId ? 'reconnected' : 'connected'}.`);
+      if (service === 'chatgpt' && result.provider.lastError) notify(result.provider.lastError, true);
+      else notify(`${result.provider.name} ${result.reconnected || providerId ? 'reconnected' : 'connected'}.`);
       return;
     }
     if (!attempt.cancelled) throw new Error(`${name} sign-in expired. Try again.`);
@@ -1106,8 +1115,10 @@ function connectionModelList(provider, ready) {
     const model = metadata.get(id);
     const routes = window.HexiGridCreationRoutes;
     if (routes?.mediaOnly(provider, id)) {
-      const kind = routes.kindFor(id);
-      const note = routes.route(provider,id,kind) ? 'Open Image generator' : 'Requires a supported API connection';
+      const kind = routes.modelKind(provider, id);
+      const note = kind === 'opencode' ? 'Free chat needs OpenCode CLI on a computer'
+        : kind === 'speech' ? 'Generated voice' : kind === 'realtime' ? 'Realtime voice'
+          : routes.route(provider,id,kind) ? 'Open Image generator' : 'Requires a supported API connection';
       return `<li><span>${escapeHtml(model?.label || id)}</span><small>${kind} · ${note}</small></li>`;
     }
     const price = showRates && model?.pricing;
@@ -1131,7 +1142,7 @@ function renderProviders() {
   const isAccountMethod = activeProviderKind === 'account';
   const saved = (activeConnectionPage?.harness === 'opencode' && activeProviderKind === 'harness' ? [] : state.data?.providers || []).filter(provider => !activeConnectionPage ||
     provider.id === activeConnectionPage.providerId || (connectionPageForProvider(provider) === activeConnectionPage.view &&
-      (!accountStyle || (isAccountMethod ? provider.apiStyle === accountStyle : activeProviderKind === 'api' && provider.apiStyle !== accountStyle))));
+      (!accountStyle || (isAccountMethod ? provider.apiStyle === accountStyle : activeProviderKind === 'api' && (!accountSignInAvailable || provider.apiStyle !== accountStyle)))));
   const open = new Set([...document.querySelectorAll('#providerList details[data-provider-summary][open]')].map(detail => detail.dataset.providerSummary));
   const accountModels = availableModels().filter(model => model.providerId);
   const modelsByProvider = new Map();
@@ -1179,7 +1190,9 @@ function renderProviders() {
       const planDetail = plan ? `<div><dt>${planTime ? 'Last reported plan' : manual ? 'Plan you selected' : 'Plan at sign-in'}</dt><dd>${escapeHtml(plan.replace(/[-_]/g, ' '))}${planTime ? ` · <time datetime="${planTime.toISOString()}">${escapeHtml(planTime.toLocaleString())}</time>` : ''}</dd></div>` : '';
       const workspaceBound = Boolean(p.chatGPTWorkspaceRef || p.chatGPTWorkspaceKey ||
         /^provider-chatgpt-(?:registration-)?[a-f0-9]{32}$/.test(p.id) || /^[^\s@]+@[^\s@]+$/.test(p.name));
-      const reconnect = openAI ? (p.hasKey || workspaceBound) && canReconnectChatGPT() : account.id === 'grok' ? canConnectGrok() : huggingFaceAvailable;
+      const supportedHere = activeConnectionPage?.view === account.view ? accountSignInAvailable
+        : openAI ? canReconnectChatGPT() : account.id === 'grok' && canConnectGrok();
+      const reconnect = supportedHere && (!openAI || p.hasKey || workspaceBound);
       const prefix = `provider:${p.id}:`;
       const assigned = (state.data.agents || []).filter(agent => agent.model?.startsWith(prefix));
       const usage = (state.data.usage || []).filter(row => row.model?.startsWith(prefix) && !row.unconfirmed);
@@ -1188,7 +1201,7 @@ function renderProviders() {
       const planPicker = openAI && (!plan || manual) && canReconnectChatGPT() ? `<label>Plan label <small>Changes the account label. Model access follows the workspace you authorized.</small><select data-chatgpt-plan-label="${id}"><option value="">Detect automatically</option>${Object.entries(window.HexiGridModelCostPolicy.chatGPTPlanLabels).map(([key, label]) => `<option value="${key}"${p.chatGPTPlanLabel === key ? ' selected' : ''}>${label}</option>`).join('')}</select></label>` : '';
       return `<details class="saved-provider connection-account" data-provider-id="${id}" data-provider-summary="${id}" ${open.has(p.id) ? 'open' : ''}>
         <summary><span class="saved-provider-identity">${window.HexiGridProviderMarks.render(window.HexiGridProviderMarks.forProvider(p), true)}<strong>${escapeHtml(workspaceLabel)}</strong></span>${badge}</summary>
-        ${guidance}
+        ${!supportedHere && diagnostic.action === 'signin' ? '<p class="form-note">This saved account needs sign-in on a supported device. Your model selection is unchanged.</p>' : guidance}
         <dl class="connection-account-details"><div><dt>Connection</dt><dd>${account.name} OAuth</dd></div>${planDetail}<div><dt>Used in HexiGrid</dt><dd>${usage.length.toLocaleString()} requests · ${tokens.toLocaleString()} tokens${usage.some(row => row.estimated) ? ' · includes estimates' : ''}</dd></div><div><dt>Assigned agents</dt><dd>${assigned.length ? assigned.map(agent => `<button type="button" class="text-button" data-action="edit-agent" data-agent-id="${escapeHtml(agent.id)}">${escapeHtml(agent.name)}</button>`).join(' ') : 'None'}</dd></div></dl>
         ${connectionModelList(p, ready)}
         ${planPicker}
@@ -1208,12 +1221,13 @@ function renderProviders() {
     }
     const browser = p.kind === 'browser-webllm';
     const direct = p.kind === 'browser-cloud';
-    const label = browser ? 'This browser' : direct ? 'Direct from this browser' : p.local ? 'This computer' : 'Cloud API';
+    const device = window.HexiGridAndroidProviderHttp ? 'this device' : 'this browser';
+    const label = browser ? 'This browser' : direct ? 'Direct from ' + device : p.local ? 'This computer' : 'Cloud API';
     const address = p.invalid ? 'Connection details are unavailable. Set up this service again to reconnect.' : browser ? 'Runs locally in this browser' : p.baseUrl;
     const missingKey = !browser && !p.hasKey && providerKeyRequired(p.baseUrl);
     const actions = p.invalid ? '' : browser ? `<button class="secondary-button" data-provider-test="${p.id}">Check browser</button>` : `<button class="secondary-button" data-provider-test="${p.id}">Refresh models</button><button class="secondary-button" data-provider-key="${p.id}" ${(isHostBrowser() || direct || isStandaloneBrowser()) ? '' : 'disabled'}>${missingKey ? 'Add key' : 'Change key'}</button>`;
     const limits = p.invalid || browser ? '' : `<details class="advanced-settings provider-limits-editor"><summary>Edit token limits</summary><form class="stack-form" data-provider-limits-form="${p.id}" aria-label="Edit token limits for ${escapeHtml(p.name)}"><label>Estimated input-context token limit <small id="provider-input-limit-help-${p.id}">Uses the existing four-characters-per-token estimate; image prompts are rejected while set. Leave blank and save to clear.</small><input aria-describedby="provider-input-limit-help-${p.id}" type="number" min="1" max="1000000" step="1" inputmode="numeric" placeholder="No limit" value="${p.maxInputTokens ?? ''}" data-provider-max-input="${p.id}"></label><label>Output-token limit <small id="provider-output-limit-help-${p.id}">Caps reply output, not context size or account cost. Leave blank and save to clear.</small><input aria-describedby="provider-output-limit-help-${p.id}" type="number" min="1" max="32768" step="1" inputmode="numeric" placeholder="Provider default" value="${p.maxOutputTokens ?? ''}" data-provider-max-output="${p.id}"></label><button type="submit" class="primary-button" data-provider-limits-save="${p.id}">Save limits</button></form></details>`;
-    const detail = p.requiresLocalApproval ? `<small>${missingKey ? 'Synced from your workspace. Add an API key to connect on this device.' : 'Synced from your workspace. Refresh models to connect on this device.'}</small>` : direct ? '<small>Encrypted by this browser passcode; direct HTTPS requests use no desktop host.</small>' : browser ? '<small>Model files stay in this browser’s private storage.</small>' : '';
+    const detail = p.requiresLocalApproval ? `<small>${missingKey ? 'Synced from your workspace. Add an API key to connect on this device.' : 'Synced from your workspace. Refresh models to connect on this device.'}</small>` : direct ? `<small>Requests go directly from ${device} to the connected service.</small>` : browser ? '<small>Model files stay in this browser’s private storage.</small>' : '';
     return `<article class="saved-provider" data-provider-id="${escapeHtml(p.id)}" tabindex="-1"><header><div class="saved-provider-identity">${window.HexiGridProviderMarks.render(window.HexiGridProviderMarks.forProvider(p), true)}<strong>${escapeHtml(p.name)}</strong></div>${badge}</header><p>${escapeHtml(label)} · ${escapeHtml(address)}</p>${p.invalid || p.requiresLocalApproval ? '' : guidance}<small>${p.invalid ? 'Unavailable' : `${p.modelIds.length} model${p.modelIds.length===1?'':'s'} · ${Array.from(kinds,capabilityLabel).join(' + ') || 'No available models'} · ${missingKey ? 'API key required for chat' : browser ? 'No API key needed' : p.hasKey ? 'Key protected' : 'No key needed'}`}</small>${detail}${p.lastError?`<p class="error-message">${escapeHtml(p.lastError)}</p>`:''}<div class="provider-actions">${assign}${actions}<button class="ghost-button" data-provider-remove="${p.id}">Disconnect</button></div>${limits}${p.invalid ? '' : `<div class="provider-key-editor hidden" data-provider-editor="${p.id}"><label>New API key<input type="password" autocomplete="off" data-provider-key-input="${p.id}"></label><button class="primary-button" data-provider-key-save="${p.id}">Save new key</button></div>`}</article>`;
   });
   const rows = new Map(saved.map((provider, index) => [provider.id, providers[index]]));
@@ -1275,11 +1289,7 @@ const connectionDirectoryReady = import('/workspace-navigation.mjs').then(({ con
   renderConnectionDirectory();
 });
 window.addEventListener('hexigrid:view-change', ({ detail }) => {
-  showConnectionPage(detail.view, detail.openCodexPool);
-  if (detail.previousView === 'image-generator' && detail.view === 'connect-grok') {
-    setConnectionKind('api');
-    renderProviders();
-  }
+  showConnectionPage(detail.view, detail.openCodexPool, detail.connectionKind);
 });
 
 document.querySelector('#providerPreset').addEventListener('change', applyProviderPreset);
@@ -1410,7 +1420,9 @@ document.querySelector('#providerForm').addEventListener('submit',async(event)=>
     const refreshed = await refresh().catch(() => false);
     feedback.textContent = refreshed === false
       ? `${saved} The connection list could not refresh. Reload this page to see the saved connection.`
-      : `${saved} Send a message to verify chat access.`;
+      : window.HexiGridCreationRoutes?.isOpenCodeApi(result.provider)
+        ? `${saved} Choose a model in your agent’s profile. Zen API requests can cost money.`
+        : `${saved} Send a message to verify chat access.`;
   } catch(error){feedback.textContent=error.message;} finally {
     controls.forEach((control, index) => { control.disabled = disabledBefore[index]; });
     providerFormSaving = false;
@@ -1598,9 +1610,12 @@ function codexWindowLabel(key, minutes) {
 function codexQuotaEntries(account) {
   const selected = codexSelectedWorkspace(account);
   if (selected) return codexWorkspaceQuotaEntries(selected.usage);
-  // Once a live workspace check has run, a missing selection or failed check
-  // cannot safely be replaced with the pool's older saved allowance.
+  // Only current workspace data can establish readiness after a live check.
   if (account.workspaceInfo) return [];
+  return codexPoolQuotaEntries(account);
+}
+
+function codexPoolQuotaEntries(account) {
   const entries = Object.entries(codexWindows).filter(([key]) => hasCodexWindow(account, key))
     .map(([key]) => ({ key, label: codexWindowLabel(key, account.windowMinutes?.[key]), remaining: account.remaining[key], resetAt: account.resets[key] }));
   for (const quota of account.additionalQuotas || []) {
@@ -1611,30 +1626,31 @@ function codexQuotaEntries(account) {
         remaining: value.remaining, resetAt: value.resetAt, windowMinutes: value.windowMinutes });
     }
   }
-  return entries;
+  return entries.map(currentCodexWindow);
+}
+
+function currentCodexWindow(value) {
+  const reset = Date.parse(value.resetAt);
+  return Number.isFinite(reset) && reset <= Date.now() ? { ...value, remaining: null, resetAt: null } : value;
 }
 
 function codexWorkspaceQuotaEntries(usage) {
   const entries = [];
-  const current = value => {
-    const reset = Date.parse(value.resetAt);
-    return Number.isFinite(reset) && reset <= Date.now() ? { ...value, remaining: null, resetAt: null } : value;
-  };
   for (const key of ['primary', 'secondary']) {
-    const value = usage?.[key] && current(usage[key]);
+    const value = usage?.[key] && currentCodexWindow(usage[key]);
     if (value) entries.push({ key, label: codexWindowLabel(key, value.minutes), remaining: value.remaining, resetAt: value.resetAt });
   }
   for (const quota of usage?.additional || []) {
     for (const key of ['primary', 'secondary']) {
-      const value = quota[key] && current(quota[key]);
+      const value = quota[key] && currentCodexWindow(quota[key]);
       if (value) entries.push({ key: `additional-${key}`, label: `${quota.label || 'Additional allowance'} · ${codexWindowLabel(key, value.minutes)}`, remaining: value.remaining, resetAt: value.resetAt });
     }
   }
   return entries;
 }
 
-function codexPlanDisplay(account) {
-  return codexPlanName(codexCurrentPlan(account));
+function codexPlanDisplay(account, workspace) {
+  return codexPlanName(workspace ? codexWorkspacePlan(workspace) : codexCurrentPlan(account));
 }
 
 function codexAllowanceCapacity(windows, credit = {}) {
@@ -1681,13 +1697,27 @@ function codexPercentLeft(value) {
 function codexCreditText(credit) {
   if (credit?.unlimited) return 'Unlimited';
   if (Number.isFinite(credit?.balance)) return credit.balance > 0 && credit.balance < 0.01 ? '<0.01' : credit.balance.toLocaleString(undefined, { maximumFractionDigits: 2 });
-  return credit?.available === false ? '0' : 'Unreported';
+  return credit?.available === false ? '0' : credit?.available ? 'Available' : 'Unreported';
 }
 
 function codexAccountCredits(account) {
   const selected = codexSelectedWorkspace(account);
   if (selected) return selected.usage?.credits || {};
   return account.workspaceInfo ? {} : (account.credits || {});
+}
+
+// Keep a failed refresh readable without promoting old data to a live
+// workspace, using it for ranking, or attributing it to a different seat.
+function codexDisplayedAllowance(account, workspace) {
+  if (workspace) return { windows: codexWorkspaceQuotaEntries(workspace.usage), credit: workspace.usage?.credits || {} };
+  if (account.status === 'active' && account.workspaceInfo?.status === 'unavailable') {
+    const previous = account.workspaceInfo.workspaces.find(item => item.selected && item.available !== false);
+    const windows = previous?.usage ? codexWorkspaceQuotaEntries(previous.usage) : codexPoolQuotaEntries(account);
+    const credit = (previous?.usage ? previous.usage.credits : account.credits) || {};
+    return { windows, credit, lastReported: windows.some(item => Number.isFinite(item.remaining))
+      || credit.unlimited || Number.isFinite(credit.balance) || typeof credit.available === 'boolean' };
+  }
+  return { windows: codexQuotaEntries(account), credit: codexAccountCredits(account) };
 }
 
 function codexAssignedAgents(account) {
@@ -1705,19 +1735,19 @@ function codexAccountRow(account, duplicate = false, workspace = codexSelectedWo
   const workspaceRef = workspace && !workspace.selected ? workspace.reference : '';
   const active = account.id === codexSelectedAccountId && workspaceRef === codexSelectedWorkspaceRef;
   const capacity = codexAccountCapacity(account, workspace);
-  let status = codexStatusLabel(account.status);
-  if (capacity.ready) status = 'Ready';
-  else if (capacity.active && workspace?.available === false) status = 'Access unavailable';
-  else if (capacity.active && capacity.quota === 0 && capacity.credits === 0) status = 'Usage limit reached';
-  const quotas = (workspace ? codexWorkspaceQuotaEntries(workspace.usage) : codexQuotaEntries(account))
+  const status = codexAllowanceStatus(account, workspace, capacity);
+  const needsSignIn = account.status === 'reauth_required' || account.workspaceInfo?.status === 'sign_in_needed';
+  const checking = account.workspaceInfo?.status === 'checking';
+  const { windows, credit, lastReported } = codexDisplayedAllowance(account, workspace);
+  const quotas = windows
     .map(window => `<span>${escapeHtml(window.label)} <strong>${codexPercentLeft(window.remaining)}</strong></span>`);
-  const credits = escapeHtml(codexCreditText(workspace ? workspace.usage?.credits : codexAccountCredits(account)));
+  const credits = escapeHtml(codexCreditText(credit));
   const assigned = workspace?.reference ? codexWorkspaceAssignedAgents(account, workspace) : codexAssignedAgents(account);
   const label = escapeHtml(codexSlotLabel(workspaceRef ? { ...account, workspaceLabel: '' } : account, duplicate));
   return `<tr${active ? ' class="codex-row-selected"' : ''}>
     <th scope="row">${account.id ? `<button type="button" class="text-button codex-row-account" data-codex-open-account="${escapeHtml(account.id)}" data-codex-workspace="${escapeHtml(workspaceRef)}" aria-expanded="${active}" aria-controls="codexAccountDetails" title="${label}">${label}</button>` : label}${workspace ? `<small class="codex-row-workspace">${escapeHtml(codexWorkspaceName(workspace))}${workspace.selected ? ' · Pool default' : ''}</small>` : ''}</th>
-    <td><div class="codex-row-quotas">${quotas.join('') || `<span>${account.workspaceInfo?.status === 'checking' ? 'Checking…' : 'Unreported'}</span>`}</div></td>
-    <td class="codex-row-credits">${account.workspaceInfo?.status === 'checking' ? 'Checking…' : credits}</td>
+    <td><div class="codex-row-quotas">${lastReported ? '<small>Last reported</small>' : ''}${checking ? 'Checking…' : needsSignIn ? 'Sign in to see quota' : quotas.join('') || '<span>Unreported</span>'}</div></td>
+    <td class="codex-row-credits">${checking ? 'Checking…' : needsSignIn ? '—' : credits}</td>
     <td><span class="status-badge${capacity.ready ? '' : capacity.active ? ' codex-status-muted' : ' warn'}">${escapeHtml(status)}</span></td>
     <td class="codex-row-agent">${escapeHtml(assigned.map(item => item.name).join(', ') || 'Unassigned')}</td>
   </tr>`;
@@ -1787,6 +1817,18 @@ function codexStatusLabel(status) {
     || (status || 'Status unreported').replaceAll('_', ' ');
 }
 
+function codexAllowanceStatus(account, workspace, capacity) {
+  if (!capacity.active) return codexStatusLabel(account.status);
+  if (capacity.ready) return 'Ready';
+  if (workspace?.available === false) return 'Access unavailable';
+  if (account.workspaceInfo?.status === 'sign_in_needed') return 'Sign-in needed';
+  if (account.workspaceInfo?.status === 'checking') return 'Checking…';
+  if (account.workspaceInfo?.status === 'unavailable') return 'Refresh needed';
+  if (capacity.quota === 0 && capacity.credits === 0) return 'Usage limit reached';
+  if (capacity.quota === 0) return 'Allowance exhausted';
+  return 'Allowance unknown';
+}
+
 function codexWorkspaceDetails(account) {
   if (account.workspaceInfo?.status !== 'checked' || !account.workspaceInfo.workspaces.length) return '';
   const selectionKnown = account.workspaceInfo.workspaces.some(workspace => workspace.selected);
@@ -1800,7 +1842,7 @@ function codexWorkspaceDetails(account) {
     }).join('');
     const credits = workspace.usage?.credits;
     const balance = credits?.unlimited ? 'Unlimited' : Number.isFinite(credits?.balance) ? credits.balance.toLocaleString(undefined, { maximumFractionDigits: 8 })
-      : credits?.available === false ? 'No purchased credits' : 'Unreported';
+      : credits?.available === false ? 'No purchased credits' : credits?.available ? 'Available · balance unreported' : 'Unreported';
     const state = !workspace.available ? 'Access unavailable' : workspace.selected ? 'Pool default' :
       account.workspaceInfo.routingSupported && workspace.reference ? 'Selectable for agents' : selectionKnown ? 'Allowance only' : 'Pool default unreported';
     const assignedAgents = codexWorkspaceAssignedAgents(account, workspace);
@@ -1816,8 +1858,9 @@ function codexWorkspaceDetails(account) {
 }
 
 function codexAccountCard(account, duplicate = false, workspace = null) {
-  const windows = codexQuotaEntries(account);
-  const credit = codexAccountCredits(account);
+  const selected = workspace || codexSelectedWorkspace(account);
+  const { windows, credit, lastReported } = codexDisplayedAllowance(account, selected);
+  const capacity = codexAccountCapacity(account, selected);
   const balance = credit.unlimited ? 'Unlimited' : Number.isFinite(credit.balance) ? credit.balance.toLocaleString(undefined,{maximumFractionDigits:8})
     : credit.available === false ? 'No purchased credits' : credit.available ? 'Available · balance unreported' : 'Balance unreported';
   const usage = windows.map(window => {
@@ -1830,14 +1873,15 @@ function codexAccountCard(account, duplicate = false, workspace = null) {
       ${Number.isFinite(reset) ? `<small>Resets ${escapeHtml(new Date(reset).toLocaleString())}</small>` : ''}
     </div>`;
   }).join('');
-  const accountContext = [account.seatType && `Seat: ${account.seatType}`, account.workspaceLabel].filter(Boolean).map(escapeHtml).join(' · ');
+  const accountContext = (workspace ? [codexWorkspaceName(workspace)] : [account.seatType && `Seat: ${account.seatType}`, account.workspaceLabel]).filter(Boolean).map(escapeHtml).join(' · ');
   const workspaceDetails = codexWorkspaceDetails(account);
   const liveUnavailable = account.workspaceInfo && account.workspaceInfo.status !== 'checked';
   return `<article class="codex-account-card">
-    <header><strong>${escapeHtml(codexSlotLabel(account, duplicate))}</strong><span>${liveUnavailable ? 'Last known: ' : ''}${escapeHtml(codexPlanDisplay(account))}</span></header>
+    <header><strong>${escapeHtml(codexSlotLabel(workspace ? { ...account, workspaceLabel: '' } : account, duplicate))}</strong><span>${liveUnavailable ? 'Last known: ' : ''}${escapeHtml(codexPlanDisplay(account, workspace))}</span></header>
     ${accountContext ? `<p class="codex-account-context">${accountContext}</p>` : ''}
-    <div class="codex-state"><span class="status-badge${account.status === 'active' ? '' : ' warn'}">${escapeHtml(codexStatusLabel(account.status))}</span>
-      ${account.status === 'reauth_required' ? `<button class="text-button" type="button" data-codex-signin="${escapeHtml(account.id)}">Reauthorize</button>` : ''}</div>
+    <div class="codex-state"><span class="status-badge${capacity.ready ? '' : ' warn'}">${escapeHtml(codexAllowanceStatus(account, selected, capacity))}</span>
+      ${account.id && (account.status === 'reauth_required' || account.workspaceInfo?.status === 'sign_in_needed') ? `<button class="text-button" type="button" data-codex-signin="${escapeHtml(account.id)}">Reauthorize</button>` : ''}</div>
+    ${lastReported ? '<p>Last reported pool allowance and credits. Refresh to check current usage.</p>' : ''}
     ${workspaceDetails || `<div class="codex-allowances">${usage || (account.workspaceInfo?.status === 'checking' ? '<p>Checking current allowance…</p>' : liveUnavailable ? '<p>Current allowance unavailable. Reauthorize if sign-in is needed, then refresh.</p>' : '<p>No allowance reported by Codex LB.</p>')}</div>`}
     <dl class="codex-account-metrics">
       ${workspaceDetails ? '' : `<div><dt>Purchased credits</dt><dd>${balance}</dd></div>`}

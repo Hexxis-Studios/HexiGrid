@@ -1,7 +1,7 @@
 (function installHexiGridPwaPolicy(scope) {
-  const CACHE_NAME = 'hexigrid-shell-v625';
+  const CACHE_NAME = 'hexigrid-shell-v655';
   const SHELL_ASSETS = Object.freeze([
-    '/workspace-computers.mjs',
+    '/workspace-computers.mjs', '/standalone-memory.js',
     '/xai-creation.mjs',
     '/', '/agent-interface.html', '/offline-help.html', '/brand.js', '/themes.css', '/styles.css', '/identity.css', '/entertainment.css',
     '/neural-map-core/index.html', '/neural-map-core/css/style.css', '/neural-map-core/css/hexigrid-theme.css',

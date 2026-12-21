@@ -1,6 +1,8 @@
 # HexiGrid
 
-HexiGrid is a Windows app where you can chat with AI agents, give them work, and keep the results together on your PC. Bring an agent you already know, create one with a model you choose, or put both in the same conversation.
+HexiGrid is a workspace where you can chat with AI agents, give them work, and keep the results together. Bring an agent you already know, create one with a model you choose, or put both in the same conversation.
+
+Before reusing code, read the [license](LICENSE.md) and [source-use policy for contributors and AI tools](AI-POLICY.md). Public noncommercial reuse requires linked credit to Hexxis Studios. Contact [Hexxis Studios](mailto:contact.hexigrid@proton.me) for a paid license before commercial use.
 
 For example, tell one agent about a story idea. Ask a second to check the timeline. Keep the character notes in memory, save the artwork, and open an interactive version of the story in **Dimensions**. You can also just chat.
 
@@ -82,6 +84,6 @@ To contribute, read [Contributing](CONTRIBUTING.md). Report vulnerabilities usin
 
 ## License
 
-Personal, noncommercial forks are welcome. When sharing any part of HexiGrid, include the license or its URL and the required Hexxis Studios copyright notice. Credit your own changes separately. See [AI and contributor guidance](AI-POLICY.md) for the exact credit line and commercial licensing contact.
+Personal forks and public noncommercial reuse are welcome. Identify reused code and link to [Hexxis Studios](https://github.com/Hexxis-Studios) in your repository README and your app’s About or Credits screen. For software without a user interface, give the same credit in its documentation. Include the complete license and copyright notice. Credit your changes separately. Before commercial use, contact Hexxis Studios for a paid license. See [AI and contributor guidance](AI-POLICY.md).
 
 See the [license](LICENSE.md), [commercial licensing terms](COMMERCIAL-LICENSE-TEMPLATE.md) and [third-party notices](THIRD-PARTY-NOTICES.md). Licensing questions: [contact.hexigrid@proton.me](mailto:contact.hexigrid@proton.me).

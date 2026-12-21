@@ -180,6 +180,11 @@ test('room dispatch selects the most recently active message Link for an agent',
  assert.equal(selectLinkedRoomConnection(agent,[older,newer]),newer);
  assert.equal(selectLinkedRoomConnection(agent,[newer,{...older,status:'revoked'}]),newer);
  assert.equal(selectLinkedRoomConnection(agent,[{...newer,capabilities:['status']}]),null);
+ const records = {...newer,purpose:'profile-return'};
+ assert.equal(isLinkedRoomAgent(agent,[records]),false);
+ assert.equal(selectLinkedRoomConnection(agent,[older,records]),older);
+ assert.equal(selectLinkedRoomConnection(agent,[records]),null);
+ assert.equal(selectLinkedRoomConnection(agent,[{...older,authorizationStatus:'revoked'}]),null);
 });
 test('queued room context and signed reply retain exact identity and idempotency',()=>{
  const f=fixture(); assert.equal(f.connection.events[0].type,'room-message'); assert.equal(f.connection.events[0].metadata.roomId,'room');

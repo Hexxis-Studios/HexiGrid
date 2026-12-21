@@ -18,6 +18,16 @@ async function loadGuides() {
   return context.window.HEXIGRID_GUIDES;
 }
 
+test('Help separates account sign-in from a completed sync and shows how to keep an edited draft', async () => {
+  const { backup, workspace, tasks } = await loadGuides();
+  const sync = backup.steps.flat().join(' ');
+  assert.match(sync, /Connections → Google Drive.*Last successful sync on this device/);
+  assert.match(sync, /Retry workspace sync.*same account/);
+  assert.match(sync, /Manual backups.*Back up now/);
+  assert.match(workspace.steps.flat().join(' '), /New workspace file.*Save a copy.*Use text from Workspace files.*Use in chat/);
+  assert.match(tasks.steps.flat().join(' '), /one interval after you resume/);
+});
+
 test('Ctrl+K reuses Help ranking, exposes active settings and defers project reads', async () => {
   const [guide, search, guideTopics] = await Promise.all([
     readFile(new URL('../public/guide-ui.js',import.meta.url),'utf8'),
@@ -120,6 +130,12 @@ test('beginner platform guides separate pairing, models, optional imports and me
   }
   const nativeSteps = guides.ilands.steps.map(step => step.join(' ')).join('\n');
   assert.match(guides.ilands.lead, /On Android.*Pair a native iLander.*Keep phone online.*Create invitation.*Signed Link.*Gmail notices only wake.*Replies return through Link/);
+  assert.match(guides.ilands.lead, /phone Link does not mean memories or files transferred/);
+  const pairing = guides.existingAgent.steps.flat().join(' ');
+  assert.match(pairing, /computer or Android.*memories and original files.*Permissions.*Keep its own profile, knowledge and files current.*Source coverage/);
+  assert.match(pairing, /same Google workspace.*device hosting the Link awake/);
+  assert.match(guides.chatgpt.troubleshooting.flat().join(' '), /Sign in again with the same account and workspace/);
+  assert.match(guides.modelPool.steps.flat().join(' '), /Sign in to see quota.*Reauthorize/);
   assert.match(guides.muse.steps[0][1], /Muse \/ Meta AI.*On Android.*Keep phone online.*Create invitation.*signed Link/);
   assert.doesNotMatch(nativeSteps, /Choose its thinking model|Upload it|Download the Markdown/);
   assert.match(nativeSteps, /Sync my Ilander.*Agent platform.*Pair Link.*Connect Gmail.*wake list/s);
@@ -134,6 +150,12 @@ test('beginner platform guides separate pairing, models, optional imports and me
   assert.match(guides.images.steps.flat().join(' '), /This service can also generate images/);
   assert.match(guides.voices.steps.flat().join(' '), /provider receives the speech text and may charge/);
   assert.match(guides.muse.steps.flat().join(' '), /same Chrome profile/);
+  assert.doesNotMatch(JSON.stringify(guides), /Hexxis-Studios\/HexiGrid\/blob\//);
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const file of ['docs/WINDOWS-SPEECH-SETUP.md', 'integrations/call-browser/README.md']) {
+    assert.ok(pkg.files.includes(file));
+    assert.ok(JSON.stringify(guides).includes(file.replaceAll('/', ' → ')));
+  }
   const [human, agent] = await Promise.all(['PLATFORM-SETUP.md', 'AGENT-INTEGRATION-PROMPT.md'].map(file => readFile(new URL(`../docs/${file}`, import.meta.url), 'utf8')));
   assert.match(human, /protected storage/);
   assert.match(agent, /Do not replace an existing agent/);
@@ -164,6 +186,8 @@ test('every model connection has the same five-part zero-knowledge guide and cur
     assert.ok(guides[key].officialLinks?.length, `${key} needs official current documentation`);
   }
   assert.match(guides.start.lead, /workspace for your agents/i);
+  assert.match(guides.openCodeZen.lead, /free chat.*OpenCode CLI on a computer/i);
+  assert.match(guides.openCodeZen.basics.cost, /Zen API requests can cost money/);
 });
 
 test('the first-run guide separates pairing an existing agent from connecting a model', async () => {

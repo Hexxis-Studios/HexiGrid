@@ -75,11 +75,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     const toolbar = document.querySelector('#view-workspace .editor-toolbar');
     if (!toolbar) return;
-    const description = document.querySelector('#view-workspace .page-intro p');
-    if (description) description.textContent = 'Open workspace documents or choose a text file on this phone.';
-    for (const selector of ['#workspaceSearchForm', '.terminal-panel', '#workspaceMobileTabs [data-workspace-pane="terminal"]']) {
-      document.querySelector(selector)?.classList.add('hidden');
-    }
+
     const makeButton = (label, action) => {
       const button = document.createElement('button');
       button.className = 'secondary-button';
@@ -105,16 +101,7 @@
       displayWorkspaceFile(view(selected, result));
       await loadWorkspace('/');
     });
-    const create = makeButton('New workspace file', async () => {
-      if (workspaceDraftChanged() && !await userConfirm('Discard unsaved edits?', 'Cancel to keep the current draft.', 'New file')) return;
-      displayWorkspaceFile({ path: '', content: '', sha256: '' });
-      workspaceFileOpened = false;
-      if (pathField) {
-        pathField.readOnly = false;
-        pathField.placeholder = 'Notes.md';
-        pathField.focus();
-      }
-    });
+    const create = makeButton('New workspace file', newWorkspaceDocument);
     const copy = makeButton('Save a copy', async () => {
       if (!workspaceSaveConflict) return;
       const content = document.querySelector('#workspaceEditor').value;
@@ -125,7 +112,8 @@
         const path = pathField.value.replace(/(\.[^/.]+)$/, ` (copy ${Date.now()})$1`);
         const result = await approvedRequest('/api/workspace/file', { method: 'PUT', body: JSON.stringify({ path, content, createOnly: true }) }, 'Save this draft as a separate workspace file?');
         if (result?.path) {
-          notify('Draft copy saved. You can now reload the original file.');
+          displayWorkspaceFile({ ...result, content });
+          notify('Draft copy saved. The original file is unchanged.');
           await loadWorkspace(state.workspaceFolder);
         }
       }
@@ -133,7 +121,7 @@
     copy.id = 'androidWorkspaceSaveCopy';
     toolbar.append(create, choose, copy);
     workspaceReadOnly = true;
-    workspacePreviewNote = 'Choose a text file to start.';
+    workspacePreviewNote = 'Open a document, choose a phone file or start a new workspace file.';
     renderWorkspaceDraftStatus();
   });
 })();

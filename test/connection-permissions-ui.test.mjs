@@ -7,6 +7,24 @@ import { workbenchGrants } from '../lib/agent-workbench.mjs';
 const source = await readFile(new URL('../public/integrations.js', import.meta.url), 'utf8');
 const permissionCss = await readFile(new URL('../public/identity.css', import.meta.url), 'utf8');
 
+test('Manage access opens the selected profile even for records only and never falls through to a different device', () => {
+  const links = [{ id:'a', agentId:'one', status:'connected' }, { id:'b', agentId:'two', status:'connected', purpose:'profile-return' }];
+  const calls = [];
+  const context = vm.createContext({
+    window: {}, state: {data:{agentLinks:links, agents:links.map(link => ({id:link.agentId}))}},
+    openAgentModal: (id, options) => calls.push([id, options.section]), feedback: () => calls.push(['gone']),
+    showView: view => calls.push([view]), renderDesktopBridge() {}, document:{querySelector: () => null}
+  });
+  vm.runInContext(source.slice(source.indexOf('window.HexiGridManageAgentAccess =')), context);
+  const open = context.window.HexiGridManageAgentAccess;
+  open('b', { permissions: true });
+  open('a', { permissions: true });
+  open('a');
+  links[1].status = 'revoked';
+  open('b', { permissions: true });
+  assert.deepEqual(calls, [['two','permissions'], ['one','permissions'], ['device-sharing'], ['gone']]);
+});
+
 test('active call controls stay available when another agent owns the desktop session', () => {
   const nodes = new Map();
   const node = selector => { if (!nodes.has(selector)) nodes.set(selector, {}); return nodes.get(selector); };

@@ -52,6 +52,43 @@ export function restoredEditableWorkspaceDocuments(snapshot) {
   return restoredWorkspaceDocuments(snapshot).filter(document => !protectedPaths.has(workspaceDocumentKey(document.path)));
 }
 
+export const WORKSPACE_SEARCH_LIMITS = Object.freeze({ directories:80, files:80, bytes:8*1024*1024, results:40, depth:7, fileBytes:512*1024 });
+
+// Both native folders and encrypted workspaces use the same phrase result and citation.
+export function workspacePhraseMatches(path, text, foldedPhrase, remaining) {
+  const lines = text.split(/\r?\n/);
+  const matches = [];
+  const preview = value => {
+    const clean = value.trim().replace(/\s+/gu, ' ');
+    return clean.length > 220 ? clean.slice(0, 217) + '…' : clean;
+  };
+  for (let index = 0; index < lines.length && matches.length < remaining; index++) {
+    if (!lines[index].normalize('NFKC').toLocaleLowerCase().includes(foldedPhrase)) continue;
+    const first = Math.max(0, index - 2), end = Math.min(lines.length, index + 3);
+    const excerpt = lines.slice(first, end).map((line, offset) => (first + offset + 1) + ': ' + preview(line)).join('\n');
+    matches.push({ path, line: index + 1, excerptStart: first + 1, excerptEnd: end,
+      citation: path + ':' + (first + 1) + '-' + end, excerpt, snippet: preview(lines[index]) });
+  }
+  return matches;
+}
+
+export function searchWorkspaceDocuments(documents, phrase) {
+  const limits = WORKSPACE_SEARCH_LIMITS;
+  const folded = phrase.normalize('NFKC').toLocaleLowerCase();
+  const matches = [];
+  let scannedFiles = 0, scannedBytes = 0, truncated = false;
+  for (const doc of documents) {
+    if (scannedFiles >= limits.files || matches.length >= limits.results) { truncated = true; break; }
+    if (!workspaceDocumentPath(doc?.path) || typeof doc.content !== 'string') continue;
+    const bytes = encoder.encode(doc.content).length;
+    if (bytes > limits.fileBytes || scannedBytes + bytes > limits.bytes) { truncated = true; continue; }
+    scannedFiles++;
+    scannedBytes += bytes;
+    matches.push(...workspacePhraseMatches('/' + doc.path, doc.content, folded, limits.results - matches.length));
+  }
+  return { matches, scannedFiles, scannedBytes, truncated: truncated || matches.length >= limits.results };
+}
+
 export async function workspaceDocumentDigest(content) {
   const hash = await crypto.subtle.digest('SHA-256', encoder.encode(content));
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');

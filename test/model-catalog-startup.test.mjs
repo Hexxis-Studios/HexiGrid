@@ -19,12 +19,14 @@ test('model catalog rendering tolerates the UI loading before bootstrap data arr
   assert.deepEqual(getAvailableModels({ modelCatalog: [], providers: [] }), []);
 });
 
-test('profile dropdown allows ChatGPT and Codex plans without enabling paid API options', () => {
+test('profile dropdown allows ChatGPT, Claude and Codex plans without enabling paid API options', () => {
   const base = { enabled: true, name: 'Account', modelIds: ['listed'], baseUrl: 'https://api.openai.com/v1' };
   const data = { settings: { modelPolicy: 'free-only' }, providers: [
     { ...base, id: 'go', apiStyle: 'chatgpt-plan', chatGPTPlanAtSignIn: 'go' },
     { ...base, id: 'key', apiStyle: 'openai-responses', chatGPTPlanLabel: 'go' }
-  ], modelCatalog: [{ id: 'cli', harnessId: 'codex', label: 'Codex', planAccess: true, free: false }] };
+  ], modelCatalog: [{ id: 'cli', harnessId: 'codex', label: 'Codex', planAccess: true, free: false },
+    { id: 'claude-subscription', harnessId: 'claude-code', label: 'Claude', planAccess: true, free: false },
+    { id: 'claude-api', harnessId: 'claude-code', label: 'Claude', planAccess: false, free: false }] };
   const context = vm.createContext({ state: { data }, providerCanAnswer: () => true, escapeHtml: String });
   context.window = context;
   vm.runInContext(costPolicy, context);
@@ -33,6 +35,8 @@ test('profile dropdown allows ChatGPT and Codex plans without enabling paid API 
   for (const [policy, plans, keys] of [['free-only', true, true], ['free-and-plans', false, true], ['all-models', false, false]]) {
     data.settings.modelPolicy = policy;
     assert.equal(blocked('cli'), plans);
+    assert.equal(blocked('claude-subscription'), plans);
+    assert.equal(blocked('claude-api'), keys);
     assert.equal(blocked('provider:go:listed'), plans);
     assert.equal(blocked('provider:key:listed'), keys);
   }

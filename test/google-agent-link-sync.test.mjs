@@ -138,6 +138,22 @@ async function syncLinkRevision(base, sender, receiver) {
   return remote;
 }
 
+test('encrypted Link sync keeps profile sync active when Messages pauses and scopes the saved reply choice to this pairing', async () => {
+  const grants = ['messages', 'own-profile-sync'];
+  const owner = normalizeAgentLinks(workspace([link({ ownerGrantedCapabilities: grants, capabilities: grants })]));
+  const receiver = workspace();
+  for (const state of [owner, receiver]) state.agents = [{ ...agent, grantedCapabilities: grants }];
+  let base = await syncLinkRevision({}, owner, receiver);
+  receiver.agentLinks[0].resumeProfileModel = true;
+  owner.agentLinks[0].capabilities = ['own-profile-sync'];
+  base = await syncLinkRevision(base, owner, receiver);
+  assert.deepEqual(receiver.agentLinks[0].capabilities, ['own-profile-sync']);
+  assert.equal(receiver.agentLinks[0].resumeProfileModel, true);
+  owner.agentLinks[0].tokenHash = 'B'.repeat(43);
+  await syncLinkRevision(base, owner, receiver);
+  assert.ok(!receiver.agentLinks[0].resumeProfileModel);
+});
+
 for (const activeElsewhere of [false, true]) test(`Link sync cycles preserve a resume then pause after importing a ${activeElsewhere ? 'running' : 'paused'} grant`, async () => {
   const grants = ['messages', 'own-profile-sync', 'memory-read'];
   const owner = normalizeAgentLinks(workspace([link({ ownerGrantedCapabilities: grants,
