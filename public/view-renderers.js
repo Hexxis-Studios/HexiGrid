@@ -652,8 +652,9 @@
     if (network.standaloneBrowser) {
       badge.textContent = "STANDALONE";
       badge.className = "status-badge";
-      $("#networkDescription").textContent = "This browser works independently for direct-capable cloud APIs and supported on-device models. Pair a host only for desktop files, CLIs, isolated tools, or background work.";
-      $("#networkDetails").innerHTML = `<div><span>Cloud requests</span><strong>Direct from this browser</strong></div><div><span>Local protection</span><strong>Passcode-derived AES-256 vault</strong></div>`;
+      const device = window.HexiGridAndroidProviderHttp ? "this Android device" : "this browser";
+      $("#networkDescription").textContent = `You can chat on ${device} with your computer off if your cloud account is connected here or your model runs here. Check the model in Agents → Agent profiles. Files and tools on a computer need that computer online.`;
+      $("#networkDetails").innerHTML = `<div><span>Cloud requests</span><strong>Direct from ${device}</strong></div><div><span>Local protection</span><strong>Passcode-derived AES-256 vault</strong></div>`;
       return;
     }
     badge.textContent = tailnet.running ? "TAILNET READY" : tailnet.agentCheckRequired ? "AGENT CHECK PENDING" : tailnet.available ? "TAILNET OFF" : "TAILSCALE UNAVAILABLE";

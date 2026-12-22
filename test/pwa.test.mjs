@@ -298,7 +298,8 @@ test('offline UI hides live state until a fresh bootstrap succeeds', async () =>
   assert.match(androidStart, /window\.HexiGridStandalone\.activate\(\);\r?\nwindow\.HexiGridConnectivity\?\.markOnline\(\);/,
     'Android starts the local workspace as online without a PC or internet connection');
   assert.match(connectivity, /href="\/offline-help\.html"/, 'the fail-closed screen must offer cached help');
-  const refresh = app.slice(app.indexOf('function refresh()'), app.indexOf('document.addEventListener("click"'));
+  const refresh = app.match(/async function refreshWorkspace\(\) \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(refresh, 'the workspace refresh implementation is present');
   assert.match(refresh, /markVerifying\(\)[\s\S]*state\.data = await api\("\/api\/bootstrap", bootstrapOptions\)[\s\S]*HexiGridConnectivity\?\.markOnline\(\)/,
     'live state stays hidden until the current bootstrap request succeeds');
   assert.match(styles, /\.offline-state\s*\{[\s\S]*position: fixed;[\s\S]*z-index: 12000;/);

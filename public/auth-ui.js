@@ -22,6 +22,7 @@ function pinUnlockAvailable() {
 }
 
 function showAuthGate(setup) {
+  if (typeof clearPreparedBackup === 'function') clearPreparedBackup();
   document.querySelector('#phoneWorkbench')?.close?.();
   window.HexiGridConnections?.clearHealth?.();
   window.HexiGridWorkspaceComputers?.clear();
@@ -259,10 +260,11 @@ async function submitAuth(event) {
     // sign-in still waits for its initial restore before showing the app.
     const localCopy = account && isStandaloneBrowser() && !window.HexiGridGoogle?.native &&
       !authSetupMode && currentAuthStatus?.googleWorkspace && !currentAuthStatus.temporary;
-    if (!account || localCopy) hideAuthGate();
+    // refreshWorkspace unlocks the UI once the first snapshot is ready.
+    // Earlier clicks can otherwise be lost when it restores the startup view.
     if (result.recoveryCode && window.hexigridModal) await window.hexigridModal({ title: 'Save your recovery code', message: `Store this somewhere private. It is shown once and can reset the local passcode.\n\n${result.recoveryCode}`, accept: 'I saved it' });
     if (account && !localCopy) await openGoogleWorkspaceAfterUnlock(account);
-    else await refresh();
+    else if (!await refresh() && !feedback.textContent) feedback.textContent = 'Could not load the workspace. Try again.';
   } catch (error) {
     if (document.querySelector('#authGate')?.classList.contains('hidden')) notify(error.message, true);
     else feedback.textContent = error.message;

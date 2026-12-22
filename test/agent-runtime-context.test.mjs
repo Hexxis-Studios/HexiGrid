@@ -59,6 +59,7 @@ test('common support questions use the controls shown in the relevant guide', ()
     ['What happens if I shut off my PC?', /cloud account signed in on the phone/i],
     ['Can he answer on my phone with my laptop closed?', /sleeping computer cannot/i],
     ['Why is my pool quota unreported?', /Reauthorize/],
+    ['What version of HexiGrid am I running?', /Configure → Settings → Versions/],
     ['ChatGPT says Continue in HexiGrid but never completes. What do I do?', /Sign in again with the same account/i],
     ['How do I add an image/video generator tool?', /Image generator/i],
     ['Can you manage your own memories?', /Learn from conversations/i],

@@ -543,6 +543,14 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
     capabilities: ['workspace-read'], selfManagementEnabled: false, approved: true
   });
 
+  const waitForEngineMessage = async type => {
+    for await (const [message] of on(child, 'message', { signal: AbortSignal.timeout(6_000) })) {
+      if (message.type === type) return;
+    }
+  };
+  const fixtureReady = waitForEngineMessage('chat-fixture-ready');
+  child.send({ type: 'register-chat-fixture' });
+  await fixtureReady;
   const { result: { provider: scopedProvider } } = await request('/api/providers', 'POST', {
     name: 'QA held model by Codex', baseUrl: `http://127.0.0.1:${modelHost.address().port}/v1`,
     models: 'scope-check', apiKey: 'public-disposable-provider-fixture-only'
@@ -561,11 +569,6 @@ test('chat approvals pause only the requesting worker, resume scoped work and ca
   const scopePrompt = 'Compare the azimuth and elevation calibration values in brass-calibration.txt and ceramic-calibration.txt.';
   const dispatch = requestId => request(`/api/rooms/${scopedRoom.id}/messages`, 'POST', { content: scopePrompt, requestId });
   const updateScope = allowedFiles => request(`/api/agents/${scopedAgent.id}`, 'PATCH', { workspaceFiles: allowedFiles });
-  const waitForEngineMessage = async type => {
-    for await (const [message] of on(child, 'message', { signal: AbortSignal.timeout(6_000) })) {
-      if (message.type === type) return;
-    }
-  };
   const armed = waitForEngineMessage('chat-credential-armed');
   child.send({ type: 'arm-chat-credential', providerId: scopedProvider.id });
   await armed;

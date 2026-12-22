@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { clearForeignWorkspaceSync, preserveSignInAfterUndo } from '../lib/workspace-sync-routes.mjs';
 import vm from 'node:vm';
 import { accessAgentProfileSyncKey, applyAgentProfileSync, decryptAgentProfileSnapshot, encryptAgentProfileSnapshot, portableAgentProfiles,
   readAgentProfileSync, reconcileAgentProfiles, synchronizeAgentProfiles, writeAgentProfileSync } from '../public/agent-profile-sync.mjs';
@@ -285,4 +286,64 @@ test('an unchanged automatic sync lists Drive without downloading revisions agai
     readRevision: async () => assert.fail('Downloaded an unchanged revision'),
   };
   assert.equal(await synchronizeAgentProfiles({ local, cloud, subject, passphrase, previous }), previous);
+});
+
+test('changing Google owners clears only the former owner’s Drive checkpoints and permits the first managed write', () => {
+  const subject = 'new-account';
+  const old = { subject: 'prior-account', version: 'previous', checkpoint: null };
+  const agents = [];
+  const workspace = { settings: { auth: { googleSubject: subject } }, agents, rooms: [{ id: 'kept' }],
+    workspaceAgentProfileSync: old, googleWorkspaceRecords: { ...old, mediaReady: true }, googleWorkspaceSync: { ...old, documentsReady: true } };
+  const write = () => {
+    const { version, profiles } = readAgentProfileSync(workspace, subject, true);
+    return writeAgentProfileSync(workspace, { subject, managed: true, version: 'new-version', at: '2026-12-22T09:00:00Z',
+      request: { enable: true, approved: true, expectedVersion: version, expectedProfiles: profiles, profiles,
+        checkpoint: { profiles, revision: 'first-write' } } });
+  };
+  assert.throws(write, { status: 403 });
+  assert.equal(clearForeignWorkspaceSync(workspace), true);
+  assert.equal(workspace.googleWorkspaceRecords, undefined);
+  assert.equal(workspace.googleWorkspaceSync, undefined);
+  assert.equal(workspace.agents, agents);
+  assert.equal(workspace.rooms[0].id, 'kept');
+  write();
+  assert.equal(clearForeignWorkspaceSync(workspace), false);
+  assert.equal(readAgentProfileSync(workspace, subject, true).checkpoint.revision, 'first-write');
+  delete workspace.settings.auth.googleSubject;
+  assert.equal(clearForeignWorkspaceSync(workspace), true);
+  workspace.workspaceAgentProfileSync = { subject: null, disabledFor: subject };
+  assert.equal(clearForeignWorkspaceSync(workspace), false);
+  assert.equal(readAgentProfileSync(workspace, subject, true).disabled, true);
+});
+
+test('Undo retains a later Google disconnect or account switch without reviving old Drive checkpoints', () => {
+  const previous = { settings: { auth: { googleSubject: 'before' }, sync: { enabled: true } },
+    workspaceAgentProfileSync: { subject: 'before' }, agentProfileSync: { subject: 'before' },
+    googleWorkspaceSync: { fileId: 'old' }, googleWorkspaceRecords: { subject: 'before' } };
+  const unchanged = structuredClone(previous);
+  preserveSignInAfterUndo(unchanged, { settings: { auth: {} }, recovery: {} });
+  assert.deepEqual(unchanged, previous);
+  for (const auth of [{ provider: 'local' }, { provider: 'google', googleSubject: 'after' }]) {
+    const restored = structuredClone(previous);
+    const current = { recovery: { googleAccountChanged: true }, settings: { auth, sync: { enabled: false } },
+      workspaceAgentProfileSync: { disabledFor: 'before' } };
+    preserveSignInAfterUndo(restored, current);
+    assert.deepEqual(restored.settings, current.settings);
+    assert.deepEqual(restored.workspaceAgentProfileSync, { disabledFor: 'before' });
+    for (const field of ['agentProfileSync', 'googleWorkspaceSync', 'googleWorkspaceRecords']) assert.equal(restored[field], undefined);
+  }
+});
+
+test('Undo retains a new local passcode and keeps a changed PIN scoped to its Google owner', () => {
+  const current = { recovery: { localPasscodeChanged: true, lockPinChanged: true },
+    settings: { auth: { googleSubject: 'owner', hash: 'updated', salt: 'new', recoverySalt: 'next', recoveryHash: 'changed', lockPin: { hash: 'current' } } } };
+  for (const googleSubject of ['owner', 'another', undefined]) {
+    const restored = { settings: { auth: { googleSubject, hash: 'old' } } };
+    preserveSignInAfterUndo(restored, current);
+    const auth = restored.settings.auth;
+    assert.equal(auth.googleSubject, googleSubject);
+    assert.equal(auth.provider, googleSubject ? 'google+local' : 'local');
+    for (const field of ['salt', 'hash', 'recoverySalt', 'recoveryHash']) assert.equal(auth[field], current.settings.auth[field]);
+    assert.equal(auth.lockPin?.hash, googleSubject === 'owner' ? 'current' : undefined);
+  }
 });

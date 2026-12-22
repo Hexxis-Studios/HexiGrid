@@ -109,6 +109,7 @@
       ["Conversations and agents","Open Agents → Chat or Calls for conversations. Use Agent profiles to edit an agent and Agent records to review its work. Find Memory and Skills under Neural Map."],
       ["Projects and tools","Work contains Tasks, Workspace, Dimensions, HexOS Browser and HexOS. Entertainment contains Games, SteamOS and Media. Tools & integrations contains Image generator and HexiKeys. Find MCP servers and Plugins under Connections → Tools & destinations."],
       ["Connections and settings","Open Connections → Available models to review model costs and choose an optional backup model. Configure contains Assistant, Workspace permissions and Settings."],
+      ["Find your installed version","Open Configure → Settings → Versions. The number under Installed version identifies the HexiGrid app or host you’re using. To compare two devices, check each one here."],
       ["Shortcuts","Use Search workspace in the sidebar or press Ctrl+K to find a chat, agent, task or memory. Configure contains Help, How agents talk, and the Agent interface. Use the button next to the logo to collapse or expand navigation."]
     ], [["Where are usage and receipts?","Open Dashboard → Usage or Dashboard → Activity."]], "Settings has its own menu for profile, appearance, security, versions and backup."),
 
@@ -160,6 +161,7 @@
       ['Set persistent permissions', 'Open Permissions, choose the capabilities and project access the agent needs, then save the profile. Changes apply to the local agent and sync to its connected Links; you do not need another invitation.'],
       ['Allow limited self-management', 'Optional: turn on Let this agent manage its approved access in the profile. The agent can enable or disable grants you already approved; it cannot add a new grant. Save the profile.'],
       ['Start or update device sharing', 'For screen, input, camera, microphone, or speaker sharing, open Connections → Tools & destinations → Device sharing and select the agent. Choose the controls under Share for this session, then choose Update sharing. This updates the active device session; it does not change profile permissions. Browser or Windows device prompts may still be required.'],
+      ['Use the computer you want to share', 'Keep HexiGrid open on that computer with the desktop unlocked. On Windows, use the existing sharing controls. On Linux, use an X11 session. On Mac, allow Screen Recording for viewing and Accessibility and Input Monitoring for control in System Settings → Privacy & Security. Your agent uses the same Link. There is no separate driver to install.'],
       ['Use automatic coordination', 'Approved agents share computer control automatically. You do not hand control between them. After another agent changes the screen, the next agent must look again before acting.'],
       ['Stop access', 'Take over pauses agent computer control; only you can resume it. Stop ends the current sharing session. Revoking the Link disconnects that paired connection.']
     ], [['How do I let a paired agent use this computer?', 'Ask the agent to look at your screen. If prompted, choose Allow sharing. You can also open + in chat and choose Share computer or Computer permissions for that agent. Choose Device sharing to stop or resume.']], 'Agents with Full access and permission to manage their access can start computer sharing on demand. This does not turn on your camera or microphone.'),
@@ -491,7 +493,7 @@
       ['Export a local backup', 'Open Configure → Settings → Security, choose Download encrypted backup, and save the file somewhere you control.'],
       ['Save a manual backup to Google Drive', 'Open Connections → Google Drive → Manual backups. Enter a separate backup password and choose Back up now. Approve Drive access if prompted. HexiGrid encrypts the backup on your device before uploading it.'],
       ['Find a manual backup', 'Open Manual backups → Backup history. Use the backup password you chose when saving that copy.'],
-      ['Restore carefully', 'Import or pull the encrypted backup, enter its phrase, and review the warning before replacing local state.'],
+      ['Restore carefully', 'Open desktop backups in the desktop app. Open phone and standalone browser backups on Android or in a standalone browser. This also applies to Manual backups in Drive. To sync between phone and computer, sign in with the same Google account on both. Restoring a backup replaces local data.'],
       ['Undo a restore', 'If the restore was wrong, use Undo last restore in Settings. HexiGrid keeps a protected pre-restore snapshot.']
     ], [['The Google popup does not open', 'Allow popups for HexiGrid, then choose Continue with Google again. On browsers that cannot use a popup, HexiGrid switches to Google’s redirect flow.'], ['The backup phrase is rejected', 'Check spelling, spaces, and capitalization. HexiGrid cannot reset an encryption phrase.']], 'Provider keys remain device-specific and are not included as readable values in backup files.', { officialLinks: [['Firebase Google sign-in', 'https://firebase.google.com/docs/auth/web/google-signin'], ['Drive app-data folder', 'https://developers.google.com/drive/api/guides/appdata']] }),
 
@@ -644,6 +646,7 @@
   }
   // Keep the same answers in Help search and the agent's product guidance.
   const questions = [
+    [/\b(?:installed version|app version|version number|(?:which|what) version (?:of hexigrid|am i|is this)|hexigrid version)\b/i, 'navigation', 'Find your installed version'],
     [/\b(?:in[ -]?app|hexos|chat) browser\b|\bbrowser (?:permissions?|access|control)\b|\baccess (?:to )?(?:the )?browser\b/i, 'browser', 'Set agent access'],
     [/\b(?:conversation learning|learn from conversations|automatic learning|manage (?:their |your |my )?(?:own )?memories)\b/i, 'memory', 'Can my agent remember things?'],
     [/\b(?:records? (?:are )?(?:pending|waiting)|pending records?|matching agent profile)\b/i, 'backup', 'Why are some records pending?'],

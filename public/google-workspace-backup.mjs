@@ -208,6 +208,60 @@ export function portableBackupLink(value) {
   return link;
 }
 
+// A manual file contains history, never a working pairing. Only encrypted
+// account sync can carry a Link verifier. Neither path replays queued work.
+export function backupAgentLinks(links, googleWorkspace = false) {
+  return (Array.isArray(links) ? links : []).map(portableBackupLink).map(({ tokenHash, nonces, events, continuitySnapshot, ...link }) => {
+    const paired = googleWorkspace && !link.restoreLinkSyncPending && typeof tokenHash === 'string' && LINK_TOKEN_HASH.test(tokenHash) && LINK_STATUSES.has(link.status);
+    return {
+      ...link, ...(paired && { tokenHash }), status: paired ? link.status : 'revoked',
+      revokedAt: paired ? link.revokedAt || null : new Date().toISOString(),
+      events: [], nonces: [], continuitySnapshot: null,
+      pendingEventCount: Array.isArray(events) ? events.filter(item => !item.acknowledgedAt).length : 0
+    };
+  });
+}
+
+export function restoreBackupAgentLinks(links, agents, googleWorkspace = false) {
+  const profiles = new Map(agents.map(agent => [agent.id, agent]));
+  return backupAgentLinks(links, googleWorkspace).map(link => {
+    delete link.pendingEventCount;
+    if (!link.tokenHash) {
+      link.tokenHash = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+        .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+      link.restoreLinkSyncPending = true;
+    }
+    link.messages = Array.isArray(link.messages) ? link.messages.slice(-500) : [];
+    link.nextSequence = Math.max(1, Number(link.nextSequence) || 1);
+    return localizeWorkspaceLink(link, profiles.get(link.agentId));
+  });
+}
+
+// Only the authenticated local recovery point supplies these credentials.
+// A manual import's inactive placeholders are not owner revocations.
+export function undoBackupAgentLinks(saved, current) {
+  const latest = new Map((current.agentLinks || []).map(link => [link.id, link]));
+  const removed = new Set(current.recovery?.disconnectedLinkIds || []);
+  const profiles = new Set(saved.agents.map(agent => agent.id));
+  return (saved.agentLinks || []).map(link => {
+    if (link.status !== 'connected') return link;
+    const later = latest.get(link.id);
+    if (removed.has(link.id) || !profiles.has(link.agentId) ||
+        (later && !later.restoreLinkSyncPending &&
+          (later.status !== 'connected' || later.agentId !== link.agentId || later.tokenHash !== link.tokenHash))) {
+      return { ...link, status: 'revoked', revokedAt: later?.revokedAt || new Date().toISOString(), nonces: [], events: [] };
+    }
+    if (!later || later.restoreLinkSyncPending) return link;
+    // The same live credential may have accepted requests after the restore.
+    const grants = later.ownerGrantedCapabilities ?? later.capabilities ?? [];
+    return { ...link, nonces: [...new Set([...(link.nonces || []), ...(later.nonces || [])])],
+      nextSequence: Math.max(link.nextSequence || 1, later.nextSequence || 1),
+      ownerGrantedCapabilities: (link.ownerGrantedCapabilities ?? link.capabilities ?? []).filter(item => grants.includes(item)),
+      capabilities: (link.capabilities || []).filter(item => grants.includes(item) && later.capabilities?.includes(item)),
+      selfManagementEnabled: link.selfManagementEnabled === true && later.selfManagementEnabled === true };
+  });
+}
+
 // Only local execution is clipped. Preserve the owner's shared record separately.
 export function localizeWorkspaceLink(value, profile) {
   const { workspaceLinkGrants, ...next } = value;

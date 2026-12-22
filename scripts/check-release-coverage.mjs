@@ -8,9 +8,11 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const log = path.join(root, 'docs/DESKTOP-QA-SHIFT-2026-11-18.md');
 const platforms = ['Windows', 'macOS', 'Linux', 'Chromebook', 'Android', 'Browser'];
 const sources = ['public', 'lib', 'client', 'desktop', 'mobile-android', 'integrations', 'config', 'server.mjs',
-  'LICENSE.md', 'AI-POLICY.md', 'package.json', 'package-lock.json', 'scripts/build-browser.mjs', 'scripts/build-desktop.mjs'];
+  'LICENSE.md', 'AI-POLICY.md', 'package.json', 'package-lock.json', 'scripts/build-browser.mjs', 'scripts/build-desktop.mjs', 'scripts/build-deskdive.mjs'];
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 16000000 });
-const runtime = file => /^(?:LICENSE|AI-POLICY)\.md$/.test(file) || /\.(?:[cm]?js|css|html|java|kt|gradle|xml|ps1|py|json|webmanifest)$/.test(file)
+const runtime = file => /^(?:LICENSE|AI-POLICY)\.md$/.test(file)
+  || /^integrations\/deskdive\/(?:Cargo\.(?:lock|toml)|build\.rs|src\/.+\.(?:rs|c|m))$/.test(file)
+  || /\.(?:[cm]?js|css|html|java|kt|gradle|xml|ps1|py|json|webmanifest)$/.test(file)
   && !/(?:^|\/)(?:test|tests|design-reference[^/]*\.html)(?:\/|$)/.test(file);
 
 // The development checkout has private history. Compare content against the

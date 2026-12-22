@@ -3768,7 +3768,8 @@ test('signed workbench skill creation notifies an open owner view without leakin
   } finally { controller.abort(); }
 });
 
-test('owner skills are approved, versioned, private to one Link lineage, and durable', async () => {
+test('owner skills are approved, versioned, private to one Link lineage, and durable', async t => {
+  t.diagnostic(`Fixture engine PID ${app.pid}, HTTP ${port}, relay ${relayPort}, model ${modelServer.address().port}, workspace ${dataDir}`);
   let login = await call('/api/auth/login', 'POST', { password: 'public-disposable-QA-fixture-only' });
   if (login.response.status === 409 && /Create the local passcode first/.test(login.body.error)) {
     login = await call('/api/auth/setup', 'POST', { password: 'public-disposable-QA-fixture-only' });
@@ -3776,7 +3777,7 @@ test('owner skills are approved, versioned, private to one Link lineage, and dur
   assert.equal(login.response.status, 200, JSON.stringify(login.body));
   ownerCookie = login.response.headers.get('set-cookie').split(';', 1)[0];
   await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' }, undefined, ownerCookie);
-  const linked = await pair('Skill owner QA', 'skill-owner-qa', ['workbench-read']);
+  const linked = await pair('Skill owner QA', 'skill-owner-qa', ['workbench-read', 'own-profile-sync', 'status']);
   const other = await pair('Other skill lineage', 'other-skill-lineage-qa', ['workbench-read']);
   const noRead = await pair('No skill read grant', 'no-skill-read-qa');
   const ownerPath = `/api/agents/${linked.agent.id}/skills`;
@@ -3925,6 +3926,8 @@ test('owner skills are approved, versioned, private to one Link lineage, and dur
     'owner-note content, standing and audit history return with the skills and dated facts');
   assert.equal((await linkSkills(linked.token, { operation: 'list' })).response.status, 401, 'portable recovery does not reactivate exported credentials');
   await call('/api/settings', 'PATCH', { workMode: 'build', approvalPolicy: 'full' });
+  const removed = await call(`/api/agent-links/${other.connection.id}`, 'DELETE', { purge: true, approved: true });
+  assert.equal(removed.response.status, 200);
   const undone = await call('/api/backup/rollback', 'POST', { approved: true });
   assert.equal(undone.response.status, 200, JSON.stringify(undone.body));
   assert.deepEqual((await call(factPath)).body.memory, laterFact, 'undo retains the pre-restore dated history');
@@ -3932,6 +3935,21 @@ test('owner skills are approved, versioned, private to one Link lineage, and dur
   const undoSkill = await call(`${ownerPath}/${skillId}?depth=1`);
   assert.equal(undoSkill.body.revisions[0].procedure, 'Synthetic later skill procedure.');
   assert.equal(undoSkill.body.revisions.length, 4);
+  const checkPairings = async () => {
+    const pulse = await call('/agent-link/v1/heartbeat', 'POST', {}, linked.token);
+    assert.equal(pulse.response.status, 200, 'Undo restores the original signed Link');
+    assert.equal(pulse.body.connection.id, linked.connection.id);
+    assert.equal(pulse.body.profileSync.canWrite, true);
+    assert.equal((await linkSkills(linked.token, { operation: 'list' })).response.status, 200);
+    assert.equal((await linkSkills(noRead.token, { operation: 'list' })).response.status, 403, 'no added grants');
+    assert.ok([401, 403, 410].includes((await linkSkills(other.token, { operation: 'list' })).response.status),
+      'Undo must not reconnect a pairing the owner removed');
+  };
+  await checkPairings();
+  await stopApp();
+  await startApp();
+  t.diagnostic(`Restarted recovery engine ${app.pid}`);
+  await checkPairings();
 });
 
 test('risky linked skill drafts persist in an owner-only review queue and require explicit rejection', async () => {

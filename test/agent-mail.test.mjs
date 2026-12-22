@@ -17,7 +17,8 @@ test('agent email bridge is modular, separately consented, and available offline
   assert.match(bridge, /watchTimer = setInterval\([\s\S]*?, 15000\)/);
   assert.match(firebase, /gmail\.readonly/);
   assert.match(firebase, /gmail\.send/);
-  assert.match(firebase, /signInWithPopup\(auth, mailProvider\)/);
+  assert.match(firebase, /googlePopup\(mailProvider, 'Gmail authorization'\)/);
+  assert.match(firebase, /async function googlePopup\(requestedProvider, action\)[\s\S]*?signInWithPopup\(auth, requestedProvider\)/);
   assert.doesNotMatch(firebase, /signInWithRedirect|redirectSignIn|google-mail-redirect/);
   assert.match(firebase, /let mailToken = ''/);
   assert.match(firebase, /let driveToken = ''/);

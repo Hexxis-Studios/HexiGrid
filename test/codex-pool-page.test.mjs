@@ -650,6 +650,19 @@ test('returning to a hidden pool page resumes an interrupted workspace refresh',
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests.filter(route => route.includes('/workspaces')).length, 3);
   assert.match(nodes.get('#codexWorkspaceStatus').textContent, /Workspace plans checked/);
+
+  // Switching connection methods does not fire a document visibility event.
+  let visible = false;
+  page.codexRoot.getClientRects = () => visible ? [{}] : [];
+  await page.refreshModelPool();
+  assert.equal(requests.filter(route => route.includes('/workspaces')).length, 3);
+  visible = true;
+  page.resumeVisibleCodexPool();
+  onVisibility();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.filter(route => route.includes('/workspaces')).length, 5);
+  assert.equal(requests.filter(route => route === '/api/model-pool').length, 4);
+  assert.match(nodes.get('#codexWorkspaceStatus').textContent, /Workspace plans checked/);
 });
 
 test('an unsupported workspace lookup does not erase another account’s successful result', async () => {

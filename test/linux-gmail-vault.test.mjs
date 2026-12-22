@@ -4,6 +4,26 @@ import { randomUUID } from 'node:crypto';
 import { CredentialVault } from '../lib/vault.mjs';
 import { createGoogleChatMail, GOOGLE_DESKTOP_CLIENT_ID } from '../lib/google-agent-drive.mjs';
 
+test('provider actions recover after secret-tool returns and report a new interruption', {
+  skip: process.platform !== 'linux' || process.env.HEXIGRID_QA_LINUX_KEYRING !== '1'
+}, async () => {
+  const vault = new CredentialVault();
+  const original = process.env.PATH;
+  try {
+    process.env.PATH = '/nonexistent-' + randomUUID();
+    await assert.rejects(vault.requireForConnection(), { code: 'VAULT_UNAVAILABLE', message: /libsecret-tools/ });
+    assert.equal(vault.isAvailable(), false);
+    process.env.PATH = original;
+    await vault.requireForConnection();
+    assert.equal(vault.isAvailable(), true);
+    assert.equal(vault.missingTool, false);
+    process.env.PATH = '/nonexistent-' + randomUUID();
+    await assert.rejects(vault.requireForConnection(), { code: 'VAULT_UNAVAILABLE' });
+  } finally {
+    process.env.PATH = original;
+  }
+});
+
 // Run in a Linux Secret Service session. This only reads a unique, empty namespace.
 test('a missing Linux credential leaves Gmail available for first-time consent', {
   skip: process.platform !== 'linux' || process.env.HEXIGRID_QA_LINUX_KEYRING !== '1'

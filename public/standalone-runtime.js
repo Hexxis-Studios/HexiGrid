@@ -1708,6 +1708,9 @@
       if (oauth) {
         const chatGPT = provider.apiStyle === 'chatgpt-plan';
         if (chatGPT && chatGPTUpdates.has(provider.id)) failure(409, 'Wait for the account update, then disconnect.');
+        if (provider.requiresLocalApproval === true && provider.enabled === false && !provider.credentialRef && !provider.secret) {
+          return { ok: true, provider: publicProvider(provider) };
+        }
         if (chatGPT) chatGPTUpdates.add(provider.id);
         try {
           const generation = authGeneration;
@@ -3530,8 +3533,8 @@
         backup.rooms = (await import('/chat-attachments.mjs')).portableChatRooms(backup.rooms);
       }
       if (backup.agentLinks?.length) {
-        const { portableBackupLink } = await import('/google-workspace-backup.mjs');
-        backup.agentLinks = backup.agentLinks.map(portableBackupLink);
+        const { backupAgentLinks } = await import('/google-workspace-backup.mjs');
+        backup.agentLinks = backupAgentLinks(backup.agentLinks, body.googleWorkspace === true);
       }
       delete backup.localRestoreVersion;
       delete backup.agentProfileSync;
@@ -3627,8 +3630,8 @@
           restoreState.rooms = (await import('/chat-attachments.mjs')).portableChatRooms(restoreState.rooms);
         }
         if (restoreState.agentLinks?.length) {
-          const { localizeWorkspaceLink } = await import('/google-workspace-backup.mjs');
-          restoreState.agentLinks = restoreState.agentLinks.map(link => localizeWorkspaceLink(link, restoreState.agents.find(agent => agent.id === link.agentId)));
+          const { restoreBackupAgentLinks } = await import('/google-workspace-backup.mjs');
+          restoreState.agentLinks = restoreBackupAgentLinks(restoreState.agentLinks, restoreState.agents, googleWorkspace);
         }
         for (const room of restoreState.rooms) delete room.approvalPolicy;
         for (const agent of restoreState.agents || []) delete agent.approvalPolicy;

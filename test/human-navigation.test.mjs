@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 
 function refreshFixture(source, overrides) {
-  const start = source.indexOf('function refresh() {');
+  const start = source.indexOf('function refresh(');
   const end = source.indexOf('\ndocument.addEventListener("click"', start);
   assert.ok(start >= 0 && end > start);
   const context = vm.createContext({
@@ -56,6 +56,28 @@ test('delayed authentication restores the requested destination once without mov
   assert.deepEqual(history, [false]);
   destination = 'memory';
   assert.equal(await context.refresh(), true); assert.equal(destination, 'memory'); assert.deepEqual(history, [false]);
+});
+
+test('changes committed while network status loads get one fresh snapshot after the earlier read', async () => {
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  let release, reads = 0;
+  const loading = new Promise(resolve => { release = resolve; });
+  const context = refreshFixture(source, {
+    window: { checkWorkspaceAuth: async () => true },
+    state: { data: { settings: {} } },
+    api: async () => ({ settings: {}, backupRecovery: { localRollbackAvailable: ++reads === 1 } }),
+    loadNetwork: () => loading
+  });
+  const before = context.refresh();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.state.data.backupRecovery.localRollbackAvailable, true);
+  const undo = context.refresh({ afterWrite: true });
+  const sync = context.refresh({ afterWrite: true });
+  assert.equal(context.refresh(), before);
+  release();
+  assert.deepEqual(await Promise.all([before, undo, sync]), [true, true, true]);
+  assert.equal(reads, 2);
+  assert.equal(context.state.data.backupRecovery.localRollbackAvailable, false);
 });
 
 test('a healthy host stays online without opening the workspace when sign-in controls fail to load', async () => {

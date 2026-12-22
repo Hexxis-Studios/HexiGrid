@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { agentLinkOrientation, signedActionCatalog } from '../lib/agent-link-orientation.mjs';
+import { hasDeskDive } from '../lib/deskdive.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,7 +17,10 @@ test('saved Link resumes and syncs with the client that paired it, regardless of
     assert.ok(info.connectionLifecycle.backgroundCommand.includes(script + ' ' + command + ' --connection link-a'));
     assert.ok(info.profileSync.command.includes(script + ' profile-sync'));
     assert.ok(info.sharing.restart.clientCommand.includes(script + ' desktop-start'));
-    assert.ok(info.available.find(row => row.capability === 'desktop-view').methods[0].clientCommand.includes(script + ' desktop-uia-inspect'));
+    const view = info.available.find(row => row.capability === 'desktop-view');
+    if (process.platform === 'win32') assert.ok(view.methods[0].clientCommand.includes(script + ' desktop-uia-inspect'));
+    else if (hasDeskDive()) assert.ok(view.methods[0].clientCommand.includes(script + ' desktop-frame'));
+    else assert.equal(view.methods, undefined);
   }
 });
 
@@ -190,23 +194,37 @@ test('memory-read orientation teaches safe integrity diagnosis without granting 
   assert.deepEqual(orientation.capabilities, ['memory-read']);
 });
 
-test('UIA discovery uses existing desktop grants and does not advertise missing authority', () => {
+test('desktop discovery reports only host-supported methods within the granted scopes', () => {
   const link = { id: 'link-desktop', status: 'connected', capabilities: ['desktop-view', 'desktop-control', 'desktop-type'] };
   const orientation = agentLinkOrientation(link, { workMode: 'plan' });
   assert.deepEqual(orientation.capabilities, link.capabilities);
   const methods = orientation.available.flatMap(item => item.methods || []);
-  assert.equal(methods.length, 3);
-  assert.equal(methods[0].path, '/agent-link/v1/desktop/uia-inspect');
-  assert.equal(methods[1].body.action.kind, 'toggle');
-  assert.match(methods[1].guidance, /positive steps scroll up and negative steps scroll down/);
-  assert.equal(methods[2].body.action.kind, 'set-value');
+  const windows = process.platform === 'win32';
+  const supported = windows || hasDeskDive();
+  const catalog = signedActionCatalog(link);
+  assert.equal(Boolean(catalog.signedLinkUiaAct), windows);
+  assert.equal(Boolean(catalog.signedLinkUiaInspect), windows);
+  assert.equal(Boolean(catalog.signedLinkDesktopFrame), supported);
+  assert.equal(Boolean(catalog.signedLinkDesktopInput), supported);
+  assert.equal(methods.length, supported ? 3 : 0);
+  if (windows) {
+    assert.equal(methods[0].path, '/agent-link/v1/desktop/uia-inspect');
+    assert.equal(methods[1].body.action.kind, 'toggle');
+    assert.equal(methods[2].body.action.kind, 'set-value');
+    methods[0].body.changed = true;
+    assert.deepEqual(agentLinkOrientation(link).available[0].methods[0].body, {});
+  } else {
+    assert.doesNotMatch(orientation.sharing.computerAccess, /uia-inspect/);
+    if (supported) assert.deepEqual(methods.map(item => item.path), [catalog.signedLinkDesktopFrame.path,
+      catalog.signedLinkDesktopInput.path, catalog.signedLinkDesktopInput.path]);
+  }
+  if (supported) assert.match(methods[1].guidance, /positive steps scroll up and negative steps scroll down/);
   assert.match(orientation.policy.rule, /checked again/);
-  methods[0].body.changed = true;
-  assert.deepEqual(agentLinkOrientation(link).available[0].methods[0].body, {});
   link.capabilities = ['desktop-control', 'desktop-type'];
   assert.equal(agentLinkOrientation(link).available.some(item => item.methods), false);
   link.capabilities = ['desktop-view'];
-  assert.equal(agentLinkOrientation(link).available.flatMap(item => item.methods || []).length, 1);
+  assert.equal(agentLinkOrientation(link).available.flatMap(item => item.methods || []).length, supported ? 1 : 0);
+  assert.equal(signedActionCatalog(link).signedLinkDesktopInput, undefined);
   link.capabilities = ['messages'];
   assert.equal(agentLinkOrientation(link).available.flatMap(item => item.methods || []).some(method => method.path.includes('/desktop/')), false);
 });

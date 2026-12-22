@@ -80,10 +80,10 @@ import { handleProviderSettingsRequest } from './lib/provider-settings-routes.mj
 import { handleRoomManagementRequest } from './lib/room-management-routes.mjs';
 import { handleWorkspaceSearch } from './lib/workspace-search-routes.mjs';
 import { handleBackupRequest } from './lib/backup-routes.mjs';
-import { handleWorkspaceSyncRequest } from './lib/workspace-sync-routes.mjs';
+import { clearForeignWorkspaceSync, handleWorkspaceSyncRequest, preserveSignInAfterUndo } from './lib/workspace-sync-routes.mjs';
 import { encryptBackup } from './lib/backup.mjs';
 import './public/browser-crypto.js';
-import { googleWorkspaceCheckpoint, googleWorkspaceFingerprint, localizeWorkspaceLink, portableBackupLink, queueWorkspaceReplyStop, validWorkspaceTheme, workspaceReplyStopMatches, workspaceTranscriptDeletes } from './public/google-workspace-backup.mjs';
+import { googleWorkspaceCheckpoint, googleWorkspaceFingerprint, backupAgentLinks, restoreBackupAgentLinks, undoBackupAgentLinks, queueWorkspaceReplyStop, validWorkspaceTheme, workspaceReplyStopMatches, workspaceTranscriptDeletes } from './public/google-workspace-backup.mjs';
 import { folderDecisionMatches, folderEditPreview, localFolderReview, portableFolderDecision, portableFolderReview, queueFolderDecision, roomsWithFolderReviews } from './public/workspace-folder-review.mjs';
 import { assertWorkspaceReplyCanStart, queueReplyTransfer, readyReplyTransfer, releaseReplyTransfer, replyTransferRequestIsCurrent, transferredReplyChain } from './public/workspace-reply-transfer.mjs';
 import { EncryptedStateStore, createStateSaveQueue, assertSupportedLocalState } from './lib/local-state.mjs';
@@ -316,13 +316,15 @@ const DEFAULT_BACKUP_DIR = path.join(os.homedir(), 'Documents', 'HexiGrid Backup
 const RUNTIME_FILE = path.join(DATA_DIR, '.runtime.json');
 const INSTANCE_LOCK_FILE = path.join(DATA_DIR, '.instance.lock');
 const credentialVault = new CredentialVault(path.join(DATA_DIR, 'vault'));
-const chatGPTSessions = createChatGPTSessions({ read: id => credentialVault.get(id),
-  write: (id, session) => credentialVault.set(id, session), remove: id => credentialVault.remove(id) });
-const grokSessions = createGrokSessions({ read: id => credentialVault.get(id),
-  write: (id, session) => credentialVault.set(id, session), remove: id => credentialVault.remove(id) });
+const providerCredentials = {
+  read: id => credentialVault.get(id),
+  write: (id, session) => credentialVault.set(id, session),
+  remove: id => credentialVault.remove(id, { requireAvailable: true })
+};
+const chatGPTSessions = createChatGPTSessions(providerCredentials);
+const grokSessions = createGrokSessions(providerCredentials);
 const grokSignIn = createGrokSignIn();
-const huggingFaceSessions = createHuggingFaceSessions({ read: id => credentialVault.get(id),
-  write: (id, session) => credentialVault.set(id, session), remove: id => credentialVault.remove(id) });
+const huggingFaceSessions = createHuggingFaceSessions(providerCredentials);
 const accountDeviceFlows = {
   'grok-signin': { style: GROK_OAUTH_STYLE, label: 'Grok', signIn: grokSignIn, sessions: grokSessions },
   'huggingface-signin': { style: HF_OAUTH_STYLE, label: 'Hugging Face',
@@ -944,7 +946,8 @@ async function loadState() {
   }
   if (state.settings.sync.provider === "firebase") state.settings.sync.provider = "google-drive";
   delete state.settings.sync['google' + 'ClientId'];
-  if (repairedIlandsBindings || stateStore.loadedPlaintext || migratedSecrets || migratedBrand || migratedMessageIds || migratedLineage || migratedLearningPreference || migratedLearningModel || migratedOwnerMemories || migratedLegacyMediaGrants || migratedChatGPTProviderStatus || revokedOrphanLinks || recoveredTaskState || recoveredHarnessState) {
+  const clearedForeignSync = clearForeignWorkspaceSync(state);
+  if (clearedForeignSync || repairedIlandsBindings || stateStore.loadedPlaintext || migratedSecrets || migratedBrand || migratedMessageIds || migratedLineage || migratedLearningPreference || migratedLearningModel || migratedOwnerMemories || migratedLegacyMediaGrants || migratedChatGPTProviderStatus || revokedOrphanLinks || recoveredTaskState || recoveredHarnessState) {
     try { await saveState(); }
     catch (error) {
       if (error?.code !== 'VAULT_UNAVAILABLE') throw error;
@@ -1845,6 +1848,7 @@ async function backupPayload({ captureWorkspaceFingerprint, includeAgentLinkCred
   if (captureWorkspaceFingerprint) await captureWorkspaceFingerprint(snapshot);
   // Short-lived dispatch results stay on this device, outside portable backups.
   delete snapshot.harnessJobHistory;
+  delete snapshot.recovery;
   delete snapshot.agentProfileSync;
   delete snapshot.workspaceAgentProfileSync;
   delete snapshot.googleWorkspaceSync;
@@ -1865,15 +1869,7 @@ async function backupPayload({ captureWorkspaceFingerprint, includeAgentLinkCred
   snapshot.runnerProfiles = (snapshot.runnerProfiles || []).map((profile) => ({ ...profile, home: undefined }));
   snapshot.agentLinkInvites = [];
   snapshot.rooms = portableChatRooms(snapshot.rooms || []);
-  snapshot.agentLinks = (snapshot.agentLinks || []).map(portableBackupLink).map(({ tokenHash, nonces, events, continuitySnapshot, ...connection }) => ({
-    ...connection,
-    ...(includeAgentLinkCredentials && connection.restoreLinkSyncPending !== true &&
-      /^[A-Za-z0-9_-]{43}$/.test(String(tokenHash || '')) ? { tokenHash } : {}),
-    status: includeAgentLinkCredentials && ['connected', 'revoked', 'stale'].includes(connection.status) ? connection.status : 'revoked',
-    revokedAt: includeAgentLinkCredentials && ['connected', 'revoked', 'stale'].includes(connection.status) ? connection.revokedAt || null : now(),
-    events: [], nonces: [], continuitySnapshot: null,
-    pendingEventCount: Array.isArray(events) ? events.filter((item) => !item.acknowledgedAt).length : 0
-  }));
+  snapshot.agentLinks = backupAgentLinks(snapshot.agentLinks, includeAgentLinkCredentials);
   snapshot.codexRelayPending = [];
   snapshot.continuityTransfers = (snapshot.continuityTransfers || []).map(({ snapshot: transferSnapshot, envelope, ...transfer }) => transfer);
   snapshot.approvalRequests = [];
@@ -1947,23 +1943,8 @@ async function restoreState(payload, { restoreFiles = true, protectImported = tr
     taskRuns: Array.isArray(payload.taskRuns) ? payload.taskRuns.slice(-10000).map((run) => protectImported && run.status === 'running' ? { ...run, status: 'interrupted', error: 'The run was paused during backup restore.', finishedAt: now() } : run) : [],
     runnerProfiles: Array.isArray(payload.runnerProfiles) ? payload.runnerProfiles.filter((profile) => /^[a-z0-9-]{3,80}$/.test(String(profile.id || ''))).map((profile) => ({ ...profile, home: path.join(RUNNER_PROFILE_DIR, profile.id) })) : [],
     agentLinkInvites: [],
-    agentLinks: Array.isArray(payload.agentLinks) ? payload.agentLinks.slice(0, 1000).map((connection) => {
-      const hasGoogleLinkCredential = googleWorkspace && connection?.restoreLinkSyncPending !== true &&
-        /^[A-Za-z0-9_-]{43}$/.test(String(connection?.tokenHash || '')) &&
-        ['connected', 'revoked', 'stale'].includes(connection?.status);
-      const restored = {
-        ...connection,
-        tokenHash: hasGoogleLinkCredential ? connection.tokenHash : crypto.randomBytes(32).toString('base64url'),
-        status: hasGoogleLinkCredential ? connection.status : 'revoked',
-        revokedAt: hasGoogleLinkCredential ? connection.revokedAt || null : now(),
-        events: [], nonces: [], continuitySnapshot: null,
-        messages: Array.isArray(connection.messages) ? connection.messages.slice(-500) : [],
-        nextSequence: Math.max(1, Number(connection.nextSequence) || 1),
-        ...(!hasGoogleLinkCredential ? { restoreLinkSyncPending: true } : {})
-      };
-      delete restored.pendingEventCount;
-      return localizeWorkspaceLink(restored, payload.agents.find(profile => profile.id === restored.agentId));
-    }) : [],
+    agentLinks: protectImported ? restoreBackupAgentLinks(payload.agentLinks, payload.agents, googleWorkspace)
+      : undoBackupAgentLinks(payload, state),
     codexRelayPending: [],
     continuityTransfers: [],
     approvalRequests: [],
@@ -1998,11 +1979,17 @@ async function restoreState(payload, { restoreFiles = true, protectImported = tr
   normalizeWorkspaceGoalSettings(restored.settings);
   restored.settings.auth = { ...defaults.auth, ...(googleWorkspace ? state.settings.auth : payload.settings?.auth || {}) };
   if (protectImported && !googleWorkspace) delete restored.settings.auth.googleProviderId;
-  if (googleWorkspace) {
+  if (!protectImported) {
+    // Only rollback reads this device's encrypted pre-restore state. Never
+    // accept local connection settings or sync checkpoints from an import.
+    for (const field of ['providers', 'harnessConnections', 'agentProfileSync', 'workspaceAgentProfileSync', 'googleWorkspaceSync', 'googleWorkspaceRecords']) {
+      if (payload[field] != null) restored[field] = payload[field];
+    }
+  } else if (googleWorkspace) {
     restored.settings.sync = { ...state.settings.sync };
     restored.settings.approvalPolicy = state.settings.approvalPolicy;
-    await restoreSavedChatGPTProviderStatus(restored.providers, chatGPTSessions);
   }
+  if (!protectImported || googleWorkspace) await restoreSavedChatGPTProviderStatus(restored.providers, chatGPTSessions);
   if (protectImported || googleWorkspace) {
     for (const room of restored.rooms) delete room.approvalPolicy;
     for (const agent of restored.agents) delete agent.approvalPolicy;
@@ -2027,6 +2014,7 @@ async function restoreState(payload, { restoreFiles = true, protectImported = tr
     await restorePortableFiles(privateFiles, { workspace: WORKSPACE_DIR, media: MEDIA_DIR, plugins: PLUGIN_DIR, 'dated-memory': MEMORY_DIR, 'memory-index': MEMORY_INDEX_DIR });
   }
   await stopDotRelay();
+  if (!protectImported) preserveSignInAfterUndo(restored, state);
   state = restored;
   harnessJobs.clear();
   await refreshPluginCredentialStatus();
@@ -2147,6 +2135,7 @@ async function createLocalOwner(password) {
   const recoveryCode = crypto.randomBytes(18).toString('base64url').toUpperCase().match(/.{1,6}/g).join('-');
   const recovery = await hashPassword(recoveryCode);
   state.settings.auth = { ...state.settings.auth, configured: true, provider: state.settings.auth?.googleSubject ? 'google+local' : 'local', salt: result.salt, hash: result.hash, recoverySalt: recovery.salt, recoveryHash: recovery.hash };
+  if (state.recovery?.lastRestoreAt) state.recovery.localPasscodeChanged = true;
   addReceipt({ action: 'auth:setup', capability: 'manage_sessions', risk: 'high', status: 'completed', detail: 'The local owner passcode and one-time recovery code were created.', source: 'security' });
   addActivity('security', 'A local sign-in passcode was created for this device.');
   await saveState();
@@ -3701,6 +3690,10 @@ async function disconnectAgentLink(connection, { purge = false, record } = {}) {
     stopDesktopMedia('link-revoked', connection.id); avatarPresence.hide('link-revoked'); onRequestPresence.deactivate('link-revoked');
   }
   record ||= revokeAgentLink(connection);
+  if (state.recovery?.lastRestoreAt) {
+    const removed = state.recovery.disconnectedLinkIds ||= [];
+    if (!removed.includes(connection.id)) removed.push(connection.id);
+  }
   if (purge) state.agentLinks = state.agentLinks.filter(item => item.id !== connection.id);
   for (const room of state.rooms) if (room.agentIds.includes(connection.agentId)) revokeInactiveRoomApprovals(room);
   addReceipt({ agentId: connection.agentId, action: purge ? 'agent-link:remove' : 'agent-link:revoke', capability: 'external_write', risk: 'high', status: 'completed', detail: `${purge ? 'Revoked and removed' : 'Revoked'} ${connection.identity.name}'s HexiGrid Link (${connection.id}), cancelled ${stoppedJobs} linked harness job(s), and requested orderly shutdown of ${stoppedVms.length} VM(s) it started.`, source: 'agent-link' });
@@ -8124,6 +8117,7 @@ async function route(req, res) {
     if (state.settings.auth?.configured && !linkedSubject && !current.authenticated) {
       return json(res, 401, { error: 'Unlock with the local passcode once, then connect Google in Settings.' });
     }
+    if (!linkedSubject && state.recovery?.lastRestoreAt) state.recovery.googleAccountChanged = true;
     const newGoogleProviderId = identity.googleId && state.settings.auth?.googleProviderId !== identity.googleId;
     state.settings.auth = {
       ...state.settings.auth,
@@ -8158,6 +8152,7 @@ async function route(req, res) {
     const nextRecoveryCode = crypto.randomBytes(18).toString('base64url').toUpperCase().match(/.{1,6}/g).join('-');
     const nextRecovery = await hashPassword(nextRecoveryCode);
     state.settings.auth = { ...state.settings.auth, configured: true, provider: state.settings.auth?.googleSubject ? 'google+local' : 'local', salt: replacement.salt, hash: replacement.hash, recoverySalt: nextRecovery.salt, recoveryHash: nextRecovery.hash };
+    if (state.recovery?.lastRestoreAt) state.recovery.localPasscodeChanged = true;
     sessions.clear(); clearLoginFailures(req);
     addReceipt({ action: 'auth:recover', capability: 'manage_sessions', risk: 'critical', status: 'completed', detail: 'The owner passcode was replaced and earlier sessions were revoked.', source: 'security' });
     addActivity('security', 'The owner passcode was recovered and all earlier sessions were revoked.');
@@ -8177,6 +8172,7 @@ async function route(req, res) {
       const credentials = await hashPassword(pin);
       if (sessionForRequest(req) !== session || session.locked) return json(res, 401, { error: 'Your session changed. Sign in again.' });
       state.settings.auth.lockPin = credentials;
+      if (state.recovery?.lastRestoreAt) state.recovery.lockPinChanged = true;
       await saveState();
       return json(res, 200, { ok: true });
     }
@@ -8315,6 +8311,8 @@ async function route(req, res) {
     delete state.settings.auth.googleEmail;
     delete state.settings.auth.googleProviderId;
     delete state.settings.auth.lockPin;
+    if (state.recovery?.lastRestoreAt) state.recovery.googleAccountChanged = true;
+    clearForeignWorkspaceSync(state);
     state.agentProfileSync = { version: crypto.randomUUID(), subject: null, checkpoint: null };
     state.settings.auth.provider = 'local';
     state.settings.sync.status = 'not_configured';
@@ -9073,6 +9071,7 @@ async function route(req, res) {
     assertCurrentMemoryOwner(req, owner, workspace);
     if (auth !== state.settings.auth) return json(res,409,{error:'Sign-in settings changed. Reopen Security.'});
     state.settings.auth = {...auth, salt:replacement.salt, hash:replacement.hash};
+    if (state.recovery?.lastRestoreAt) state.recovery.localPasscodeChanged = true;
     for (const [token, session] of sessions) if (session !== sessionForRequest(req)) sessions.delete(token);
     clearLoginFailures(req);
     addReceipt({action:'auth:passcode', capability:'manage_sessions', risk:'high', status:'completed', detail:'Changed local passcode and signed out other sessions on this host.', source:'security'});
@@ -9284,7 +9283,7 @@ async function route(req, res) {
   }
   if (pathname.startsWith('/api/model-pool') || pathname.startsWith('/api/providers/')) {
     await handleProviderAccountRequest(req, res, { pathname, method, json, readBody, modelPoolRequest,
-      accountDeviceFlows, accountUpdates, getState: () => state, authenticatedMemoryOwner, isHostRequest, publicDir: PUBLIC_DIR,
+      accountDeviceFlows, accountUpdates, credentialVault, getState: () => state, authenticatedMemoryOwner, isHostRequest, publicDir: PUBLIC_DIR,
       assertCurrentMemoryOwner, addReceipt, saveState, safeProviderRecord });
     if (res.writableEnded) return;
   }

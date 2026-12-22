@@ -4,8 +4,8 @@ let localReleaseBusy = false;
 function renderLocalReleaseRecovery() {
   const root = document.querySelector('#localReleaseRecovery');
   if (!root) return;
+  const version = window.HexiGridAppVersion;
   if (isStandaloneBrowser()) {
-    const version = window.HexiGridAppVersion;
     const shortcut = document.querySelector('[data-settings-section="localReleaseRecovery"]');
     if (shortcut) shortcut.hidden = !version;
     root.hidden = !version;
@@ -25,7 +25,8 @@ function renderLocalReleaseRecovery() {
   const feedback = root.querySelector('[data-release-feedback]')?.textContent || '';
   const standing = localReleaseStanding;
   const releases = standing?.releases || [];
-  root.innerHTML = `<div class="panel-heading"><div><div class="eyebrow">INSTALLATION + RECOVERY</div><h3 id="localReleaseHeading">Choose your local version</h3></div><span class="status-badge">NEXT STARTUP</span></div>
+  root.innerHTML = `${version ? `<h3>Installed version</h3><p>HexiGrid ${escapeHtml(version)}</p>` : ''}
+    <div class="panel-heading"><div><div class="eyebrow">INSTALLATION + RECOVERY</div><h3 id="localReleaseHeading">Choose your local version</h3></div><span class="status-badge">NEXT STARTUP</span></div>
     <p class="panel-copy">Review a prepared local version, select it for the next HexiGrid startup, or return to the previous selection. Your private app data stays in the same place.</p>
     <dl class="release-standing"><div><dt>Selected version</dt><dd>${standing ? escapeHtml(standing.activeId || 'Current installation') : 'Load version status to check'}</dd></div><div><dt>Previous selection</dt><dd>${standing ? escapeHtml(standing.previousId || 'None yet') : 'Not checked'}</dd></div></dl>
     <p class="microcopy">Selection does not restart HexiGrid or Codex. Check data compatibility before returning to an older version. Keep a reviewed baseline before your first update. Version changes require owner confirmation.</p>

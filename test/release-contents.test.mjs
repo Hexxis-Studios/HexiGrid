@@ -20,6 +20,12 @@ test('actual distribution excludes private development material and includes pub
     assert.ok((await readFile(path.join(root, file), 'utf8')).trim());
   }
   assert.ok(files.includes('scripts/build-dependency-notices.mjs'));
+  for (const file of ['scripts/build-deskdive.mjs', 'lib/deskdive.mjs', 'docs/licenses/dasp_sample-0.11.0-MIT.txt',
+    'docs/licenses/harfrust-0.5.2-MIT.txt', ...['Cargo.toml', 'Cargo.lock', 'LICENSE-MIT', 'build.rs', 'src/main.rs',
+      'src/windows.rs', 'src/unix.rs', 'src/focus.c', 'src/focus.m'].map(name => 'integrations/deskdive/' + name)]) {
+    assert.ok(files.includes(file), 'Missing desktop source ' + file);
+  }
+  assert.ok(!files.some(file => /^integrations\/deskdive\/(?:bin|target)\//.test(file)), 'Build each native helper for the target host');
   for (const file of ['scripts/workspace-host.mjs', 'docs/ALWAYS-ON-HOST.md', 'lib/host-owner.mjs', 'lib/provider-model-identity.mjs',
     'lib/agent-skill-workflow.mjs', 'lib/health-diagnostics.mjs']) {
     assert.ok(files.includes(file), 'Missing host or continuity dependency ' + file);

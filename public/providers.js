@@ -97,6 +97,7 @@ codexRoot.insertAdjacentHTML('beforeend', `<section class="codex-workspace">
 let modelPoolVersion = null;
 let poolRefreshTimer;
 let poolReadGeneration = 0;
+let poolReadInFlight = false;
 let poolWorkspaceRefreshIncomplete = false;
 let poolLastCompletedAt = 0;
 let codexPoolAccounts = [];
@@ -165,6 +166,7 @@ async function refreshModelPool(quiet = false) {
   clearTimeout(poolRefreshTimer);
   if (window.HexiGridStandalone?.isActive()) return;
   const generation = ++poolReadGeneration;
+  poolReadInFlight = true;
   const target = document.querySelector('#modelPoolStatus');
   if (!quiet) {
     target.textContent = 'Checking local pool…';
@@ -206,6 +208,7 @@ async function refreshModelPool(quiet = false) {
     }
   }
   finally {
+    if (generation === poolReadGeneration) poolReadInFlight = false;
     if (generation === poolReadGeneration) poolRefreshTimer = setTimeout(function updateVisiblePool() {
       if (!codexRoot.getClientRects().length) return;
       if (document.hidden) {
@@ -217,7 +220,12 @@ async function refreshModelPool(quiet = false) {
 async function refreshCodexWorkspaces(generation) {
   const status = document.querySelector('#codexWorkspaceStatus');
   const accounts = codexPoolAccounts.filter(account => account.id);
-  if (!accounts.length) { status.textContent = ''; return; }
+  if (!accounts.length) {
+    poolWorkspaceRefreshIncomplete = false;
+    poolLastCompletedAt = Date.now();
+    status.textContent = '';
+    return;
+  }
   status.textContent = 'Checking workspace plans and allowances…';
   let index = 0;
   let unsupported = false;
@@ -260,12 +268,15 @@ async function refreshCodexWorkspaces(generation) {
     status.textContent = missing ? `Workspace details unavailable for ${missing} account${missing === 1 ? '' : 's'}.` : `Workspace plans checked ${new Date().toLocaleString()}`;
   }
 }
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) void refreshSharedPoolStatuses();
-  if (!document.hidden && codexRoot.getClientRects().length &&
+function resumeVisibleCodexPool() {
+  if (!poolReadInFlight && !document.hidden && codexRoot.getClientRects().length &&
       (poolWorkspaceRefreshIncomplete || (poolLastCompletedAt && Date.now() - poolLastCompletedAt >= codexRefreshMs))) {
     void refreshModelPool(true);
   }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void refreshSharedPoolStatuses();
+  resumeVisibleCodexPool();
 });
 codexRoot.addEventListener('click', async event => {
   const button = event.target.closest('[data-pool-refresh], [data-pool-save], [data-codex-open-account], [data-codex-close-details]');
@@ -565,17 +576,21 @@ function modelLabelForSavedProvider(provider, modelId) {
   return `${providerConnectionLabel(provider)} / ${provider.modelMeta?.find(item => item.id === model)?.label || model}`;
 }
 
+function savedProviderView(provider) {
+  return connectionPageForProvider(provider) || `connect-saved-${provider.id.toLowerCase()}`;
+}
+
 function openSavedProviderConnection(provider) {
-  const view = connectionPageForProvider(provider) || `connect-saved-${provider.id.toLowerCase()}`;
+  const view = savedProviderView(provider);
   showView(connectionPages.has(view) ? view : 'providers');
   if (view === 'connect-opencode' || accountConnectionStyles[view] && provider.apiStyle !== accountConnectionStyles[view]) {
     setConnectionKind('api');
     renderProviders();
   }
-  const card = [...document.querySelectorAll('#providerList [data-provider-summary]')].find(item => item.dataset.providerSummary === provider.id);
+  const card = [...document.querySelectorAll('#providerList [data-provider-id]')].find(item => item.dataset.providerId === provider.id);
   if (card) {
-    card.open = true;
-    card.querySelector('summary')?.focus();
+    if (card.tagName === 'DETAILS') card.open = true;
+    (card.querySelector(':scope > summary') || card).focus();
     card.scrollIntoView({ block: 'nearest' });
   }
 }
@@ -815,6 +830,10 @@ function setConnectionKind(kind) {
   workbench.classList.toggle('hide-computer-connections', Boolean(accountConnectionStyles[activeConnectionPage?.view]) && kind !== 'harness');
   const pool = document.querySelector('#view-connect-openai .connection-pool');
   if (pool) pool.hidden = activeConnectionPage?.view === 'connect-openai' && kind !== 'harness';
+  // Switching connection methods hides an open pool without a toggle event.
+  if (pool?.open && kind === 'harness' && activeConnectionPage?.view === 'connect-openai') {
+    queueMicrotask(resumeVisibleCodexPool);
+  }
   if (kind !== activeProviderKind) {
     activeProviderKind = kind;
     const select = document.querySelector('#providerPreset');
@@ -831,6 +850,17 @@ function setConnectionKind(kind) {
 }
 
 const accountSignIns = new Map();
+
+// Only the page that started a hosted sign-in knows its cancellation ID.
+// Opening the provider or suspending a phone must leave consent in progress.
+window.addEventListener?.('pagehide', event => {
+  if (event.persisted || !accountSignIns.size || isStandaloneBrowser()) return;
+  for (const attempt of accountSignIns.values()) {
+    if (!attempt.running || attempt.cancelled) continue;
+    attempt.cancelled = true;
+    void attempt.cancel();
+  }
+});
 
 function visibleAccountSignIn() {
   return activeProviderKind === 'account' ? accountSignIns.get(activeConnectionPage?.view) : undefined;
@@ -895,7 +925,9 @@ async function startAccountConnection(button, service, providerId) {
   if (browserTab) browserTab.opener = null;
   let browserOpened = false;
   const attempt = { name, open, nativeDeviceFlow, running: true, message: `Preparing ${name} sign-in…` };
-  const call = (action, extra = {}) => api(`/api/providers/${service}-signin`, { method: 'POST', body: JSON.stringify({ action, id: attempt.id, ...extra }) });
+  const call = (action, extra = {}) => api(`/api/providers/${service}-signin`, {
+    method: 'POST', keepalive: action === 'cancel', body: JSON.stringify({ action, id: attempt.id, ...extra })
+  });
   let cancellation;
   attempt.cancel = () => attempt.id ? cancellation ||= call('cancel').catch(() => {}) : undefined;
   accountSignIns.set(view, attempt);
@@ -1423,6 +1455,17 @@ document.querySelector('#providerForm').addEventListener('submit',async(event)=>
       : window.HexiGridCreationRoutes?.isOpenCodeApi(result.provider)
         ? `${saved} Choose a model in your agent’s profile. Zen API requests can cost money.`
         : `${saved} Send a message to verify chat access.`;
+    if (refreshed !== false && activeConnectionPage && result.provider.id) {
+      const page = connectionPages.get(savedProviderView(result.provider));
+      if (page && page.view !== activeConnectionPage.view) {
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.className = 'secondary-button';
+        open.textContent = `View connection in ${page.label}`;
+        open.onclick = () => openSavedProviderConnection(result.provider);
+        feedback.append(' ', open);
+      }
+    }
   } catch(error){feedback.textContent=error.message;} finally {
     controls.forEach((control, index) => { control.disabled = disabledBefore[index]; });
     providerFormSaving = false;

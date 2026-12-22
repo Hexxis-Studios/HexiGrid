@@ -1,5 +1,5 @@
 (function installHexiGridPwaPolicy(scope) {
-  const CACHE_NAME = 'hexigrid-shell-v655';
+  const CACHE_NAME = 'hexigrid-shell-v667';
   const SHELL_ASSETS = Object.freeze([
     '/workspace-computers.mjs', '/standalone-memory.js',
     '/xai-creation.mjs',

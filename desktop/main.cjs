@@ -100,15 +100,16 @@ async function startDesktop(options = {}) {
   });
   // Startup errors in the window or tray also quit through this handler.
   app.on('before-quit', event => {
-    quitting = true;
     if (stopped) return;
-    event.preventDefault(); stopped = true;
+    event.preventDefault();
+    if (quitting) return;
+    quitting = true;
     let stopResult;
     try { stopResult = engine.stop(); } catch (error) { stopResult = Promise.reject(error); }
     Promise.all([
       Promise.resolve(stopResult).catch(() => console.error('HexiGrid engine shutdown failed.')),
       host?.close().catch(() => console.error('Desktop host shutdown failed.'))
-    ]).finally(() => app.quit());
+    ]).finally(() => { stopped = true; app.quit(); });
   });
   const partition = `persist:hexigrid`;
   const ses = session.fromPartition(partition);
@@ -315,8 +316,16 @@ async function startDesktop(options = {}) {
   tray.on('click', show);
   tray.on('double-click', show);
   const initial = host ? await host.status() : { loginEnabled: await readLogin() };
+  if (quitting) return null;
   refreshTray(initial);
-  await window.loadURL(`${engine.origin}/${options.openBrowser ? '#browser' : ''}`);
+  try {
+    await window.loadURL(`${engine.origin}/${options.openBrowser ? '#browser' : ''}`);
+  } catch (error) {
+    // Quit tears down the engine and can cancel the very first navigation.
+    if (quitting) return null;
+    throw error;
+  }
+  if (quitting) return null;
   const backgroundLogin = initial.enabled && process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin;
   if (!process.argv.includes('--background') && !backgroundLogin) show();
   return { window, engine, tray, session: ses, root };

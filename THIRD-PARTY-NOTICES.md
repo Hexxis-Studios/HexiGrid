@@ -1,5 +1,9 @@
 # Third-party notices
 
+## DeskDive
+
+HexiGrid uses the local desktop library from [DeskDive 0.4.2](https://github.com/lymvista/DeskDive/tree/d05fa9a9a4c071d33da37b86f848d7123b40ce1e) under its [MIT license](integrations/deskdive/LICENSE-MIT). Copyright © 2026 DeskDive contributors. HexiGrid provides the adapter, permission checks, and packaging. Desktop distributions include the Rust dependency notices alongside the helper in `integrations/deskdive/bin/<platform-architecture>/NOTICES.txt`.
+
 ## Dot HTTPS relay
 
 The optional Dot connection uses [ssh2 1.17.0](https://github.com/mscdex/ssh2/tree/v1.17.0) under the MIT license. Its notice is included in `node_modules/ssh2/LICENSE`. HexiGrid follows the public address derivation in [xmit-dev/srv.us](https://github.com/xmit-dev/srv.us/tree/c153c354fbb622dfa786e73e8f767e50449ba8d1) under 0BSD. It uses the published service protocol and does not bundle its backend.

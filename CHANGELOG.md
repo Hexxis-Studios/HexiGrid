@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.8 Alpha
+
+- Computer access uses a local DeskDive helper for screen capture and input with the existing Link and permissions. Agents get commands for the computer they are using.
+
+- Choose Personal or Shared when opening a workspace. Change a local passcode without starting over.
+- Reconnect an existing agent for missing records while keeping the selected chat model. Phone Link accepts profile records and original files.
+- Save the encrypted backup from Security even after a settings refresh. Restore and Undo now show the updated workspace immediately.
+- Undo restores your previous pairings on this device. Importing a manual backup alone keeps those connections inactive.
+- Switching Google accounts clears the previous account’s sync checkpoints on desktop. Undo on the web and Android restores the earlier sync checkpoint and respects a later choice to turn sync off.
+- Accounts & devices explains when an agent can reply with the computer off.
+- Keep call transcripts separate from the chat you return to. Resume repeating schedules and edit saved goals without losing progress.
+- Find compatible models in the image and video tools. OpenCode setup distinguishes a local connection from an API account.
+- Reconnecting the same ChatGPT workspace keeps its saved models if the provider temporarily fails to return the model list.
+- After reloading HexiGrid during desktop sign-in, you can start again immediately. Closing Google sign-in leaves a clear retry message.
+- Linux and Chromebook users can retry a provider connection after unlocking the Linux keyring without restarting HexiGrid. When key storage is unavailable, HexiGrid keeps the connection and explains how to recover.
+- Updated in-app help covers browser access, memory permissions, account setup and sync.
+
 ## 0.2.7 Alpha
 
 - Android can save a new ChatGPT authorization on a personal device and retain it across restarts. Shared sessions remain temporary.

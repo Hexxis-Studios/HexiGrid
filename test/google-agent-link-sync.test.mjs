@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { normalizeAgentLinks, publicAgentLink, revokeAgentLink, toggleOwnerAgentLinkCapabilities, updateAgentLinkCapabilities } from '../lib/agent-link.mjs';
 import {
   applyGoogleWorkspaceRecordChanges, mergeGoogleWorkspaceRecords, portableAgentLink, portableBackupLink, localizeWorkspaceLink,
+  backupAgentLinks, restoreBackupAgentLinks, undoBackupAgentLinks,
   googleWorkspaceRecordChanges, openGoogleWorkspaceRecords, projectGoogleWorkspaceRecords, sealGoogleWorkspaceRecords,
 } from '../public/google-workspace-backup.mjs';
 
@@ -20,6 +21,33 @@ const link = (change = {}) => ({
 const workspace = (agentLinks = []) => ({ agents: [agent], agentLinks, rooms: [], memories: [], providers: [],
   liveTranscripts: [], deletedLiveTranscripts: [], settings: { owner: {}, goalHistory: [] },
   workspaceDocuments: [], media: [], mediaFiles: [] });
+
+test('manual recovery and local Undo keep authorization separate from encrypted account sync', () => {
+  const original = link();
+  const saved = workspace([original]);
+  const manual = backupAgentLinks([original]);
+  assert.equal('tokenHash' in manual[0], false);
+  assert.equal(manual[0].status, 'revoked');
+  const imported = restoreBackupAgentLinks([original], [agent]);
+  assert.equal(imported[0].restoreLinkSyncPending, true, 'even an older file containing a verifier stays unpaired');
+  assert.notEqual(imported[0].tokenHash, original.tokenHash);
+  assert.deepEqual(projectGoogleWorkspaceRecords(workspace(imported)), {});
+  assert.deepEqual(undoBackupAgentLinks(saved, workspace(imported)), [original]);
+  const synced = restoreBackupAgentLinks(backupAgentLinks([original], true), [agent], true);
+  assert.equal(synced[0].tokenHash, original.tokenHash);
+  assert.deepEqual(synced[0].nonces, []);
+  assert.deepEqual(synced[0].events, []);
+  assert.equal(synced[0].continuitySnapshot, null);
+  for (const change of [{ status: 'revoked' }, { status: 'stale' }, { tokenHash: 'B'.repeat(43) }]) {
+    assert.equal(undoBackupAgentLinks(saved, workspace([link(change)]))[0].status, 'revoked');
+  }
+  const [retained] = undoBackupAgentLinks(saved, workspace([link({ nonces: ['later'], ownerGrantedCapabilities: [],
+    capabilities: [], selfManagementEnabled: false })]));
+  assert.deepEqual(retained.ownerGrantedCapabilities, []);
+  assert.deepEqual(retained.capabilities, []);
+  assert.equal(retained.selfManagementEnabled, false);
+  assert.deepEqual(retained.nonces, ['one-time-nonce', 'later']);
+});
 
 test('Google workspace projects paired links without dispatch secrets or transient queues', () => {
   const record = projectGoogleWorkspaceRecords(workspace([link()]))['agent-link:link-fixture'];

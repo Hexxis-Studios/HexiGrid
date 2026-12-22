@@ -559,7 +559,10 @@ test('the same Google identity opens its encrypted workspace on a fresh device',
   assert.equal(afterProviderSync.agents.filter(item => item.model === selectedModel).length, 2);
   assert.equal(afterProviderSync.providers.find(item => item.id === syncedProvider.id).hasKey, false);
   assert.equal((await second(`/api/providers/${syncedProvider.id}/test`, 'POST')).status, 409);
-  assert.equal((await second(`/api/providers/${syncedProvider.id}`, 'DELETE')).status, 200);
+  const alreadyDisconnected = await second(`/api/providers/${syncedProvider.id}`, 'DELETE');
+  assert.equal(alreadyDisconnected.status, 200);
+  assert.equal(alreadyDisconnected.body.provider.requiresLocalApproval, true);
+  assert.equal(alreadyDisconnected.body.remoteRevoked, undefined);
   const afterDeviceDisconnect = (await second(recordsPath)).body.records;
   assert.deepEqual(afterDeviceDisconnect[`provider:${syncedProvider.id}`], syncedProvider);
   for (const id of agentIds) assert.deepEqual(afterDeviceDisconnect[`provider-route:${id}`], { model: selectedModel });

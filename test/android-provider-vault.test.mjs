@@ -360,6 +360,9 @@ test('Android ChatGPT authorization keeps separate same-email workspaces and rec
   await assert.rejects(connect('personal', business.id), /same ChatGPT account and workspace/);
   const receipt = await request(`/api/providers/${business.id}`, { method: 'DELETE' });
   assert.equal(receipt.provider.hasKey, false);
+  const again = await request(`/api/providers/${business.id}`, { method: 'DELETE' });
+  assert.equal(again.provider.requiresLocalApproval, true);
+  assert.equal(again.remoteRevoked, undefined);
   assert.equal(keys.size, 1);
   const synced = projectGoogleWorkspaceRecords(state);
   assert.doesNotMatch(JSON.stringify(synced), /fixture-login|fixture-signed-|fixture-(access|refresh)-|credentialRef/);

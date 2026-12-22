@@ -13,7 +13,7 @@ The Windows x64 installer includes its runtime. The experimental HexOS VM image 
 
 ## Prepare a Windows package from source
 
-For contributors building on Windows x64, install Node.js 22.13 or newer with npm, Git, Windows tar and the .NET 9 SDK. The SDK builds the self-contained browser call helper. People installing HexiGrid from Setup can skip these tools.
+For contributors building on Windows x64, install Node.js 22.13 or newer with npm, Git, Windows tar, the .NET 9 SDK and current stable Rust with the MSVC C++ build tools. The SDK builds the self-contained browser call helper. People installing HexiGrid from Setup can skip these tools.
 
 Open PowerShell in the source folder and run each command in order. Stop if a command fails.
 
@@ -28,6 +28,24 @@ Allow internet access for dependency downloads and the official Node.js checksum
 The default Windows build does not require a guest image or QEMU. For an experimental local VM build, run `npm run desktop:build -- --with-experimental-hexos`. Set `HEXIGRID_DESKTOP_QEMU_DIR` to the reviewed portable Windows runtime and `HEXIGRID_DESKTOP_QEMU_SOURCE_TAR` to its matching source archive. Run `npm run desktop:build -- --check-windows-vm-inputs` to verify the pair without creating a package. The experimental VM build checks the archive checksum and the complete runtime inventory before launching the QEMU version probes. Keep the generated source archive and `VM-SOURCE-COMPANION.json` with the installer, matching ISO and build report. The receipt identifies the exact installer and source archive by SHA-256.
 
 The build report lists installed npm packages and the paths to their notices under `dependencyNotices.inventory`. Paths are relative to `resources/engine`. Review `dependencyNotices.review` for packages that need manual attention before distribution.
+
+## Computer access
+
+Use the existing agent profile and Link. Under **Connections → Tools & destinations → Device sharing**, choose the agent, then grant screen viewing, control or typing as needed. **Take over** pauses control. **Stop** ends sharing. Keep this computer awake and its desktop unlocked. An agent connecting from a phone can operate the shared computer only while that computer is available.
+
+HexiGrid starts [DeskDive](https://github.com/lymvista/DeskDive/tree/d05fa9a9a4c071d33da37b86f848d7123b40ce1e) locally on the first native frame and closes it when idle. The desktop package includes the helper. It requires no separate account, model, server or pairing. Camera and microphone access stay separate.
+
+When you only share your screen or choose **Take over**, the agent can still see the shared screen. It cannot click or type. If you resume control for the agent, it needs a new frame before it can act.
+
+- Windows supports frames, pointer and keyboard input, and interacting with named controls through Windows UI Automation.
+- Linux needs an X11 display. Under XWayland, access is limited to what that X server exposes. On a Chromebook this does not grant control of ChromeOS outside the Linux environment. Keyboard input requires a focused accessible control and AT-SPI.
+- On macOS, check **System Settings → Privacy & Security** for Screen Recording, Accessibility and Input Monitoring. Reopen the app after granting access if macOS requests it.
+
+If the window, monitor, or focus changes, the agent needs a fresh frame. Enter passwords yourself. An agent must check the result of an interrupted action before trying it again.
+
+### Build the helper from source
+
+Run `npm run desktop:driver` in the source folder, then restart the development server. Desktop packaging builds the helper automatically with the pinned Cargo lockfile. Use current stable Rust and the target platform's native build tools. On Debian or Ubuntu, install `build-essential pkg-config libx11-dev libatspi2.0-dev libglib2.0-dev libasound2-dev`. Use Xcode Command Line Tools on macOS. Check the packaged binary and the adjacent dependency notices against the desktop build report.
 
 ## Sign in or recover access
 

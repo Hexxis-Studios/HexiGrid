@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
+import { encryptBackup, decryptBackup } from '../lib/backup.mjs';
+import '../public/browser-crypto.js';
 
 const source = await readFile(new URL('../public/backup-ui.js', import.meta.url), 'utf8');
 function render(available, browser = false, picker = false, scheduleEnabled = false) {
@@ -58,6 +60,27 @@ test('prepared backups retain a clickable download until replaced and never clai
   assert.doesNotMatch(notices[0], /downloaded/);
   await ctx.makeBackup();
   assert.deepEqual(revoked, ['blob:fixture-0']);
+  const actions = { append(link) { existing = link; } };
+  const root = { set innerHTML(html) { existing = undefined; }, insertAdjacentHTML() {},
+    querySelector: sel => sel === '.provider-actions' ? actions : existing };
+  ctx.document.querySelector = sel => sel === '#securityTools' ? root : existing;
+  ctx.isStandaloneBrowser = () => true;
+  ctx.state = { data: { settings: {} } };
+  ctx.renderSecurity();
+  assert.equal(existing, links[1]);
+  ctx.clearPreparedBackup();
+  ctx.renderSecurity();
+  assert.equal(existing, undefined);
+  assert.deepEqual(revoked, ['blob:fixture-0', 'blob:fixture-1']);
+  let finish;
+  ctx.api = () => new Promise(resolve => { finish = resolve; });
+  const pending = ctx.makeBackup();
+  await new Promise(resolve => setImmediate(resolve));
+  ctx.clearPreparedBackup();
+  finish({ envelope: {}, filename: 'before-lock.json' });
+  await pending;
+  assert.equal(existing, undefined);
+  assert.equal(links.length, 2);
 });
 
 test('snapshot failure status is escaped, actionable, and includes retry without claiming completion', () => {
@@ -167,6 +190,28 @@ test('malformed restore files show a plain-language error before asking for a pa
   assert.equal(passphrasePrompted, false);
 });
 
+test('the shared file picker accepts actual desktop exports and legacy files only on desktop', async () => {
+  const passphrase = 'public-disposable-QA-fixture-only';
+  const payload = { agents: [], rooms: [], media: [] };
+  const envelope = encryptBackup(payload, passphrase);
+  const ctx = vm.createContext({ window: {} });
+  vm.runInContext(source.slice(0, source.indexOf('let preparedBackupUrl')), ctx);
+  for (const format of [envelope.format, 'aveniq-backup']) {
+    const download = { ...envelope, format };
+    ctx.checkManualBackup(download);
+    assert.deepEqual(decryptBackup(download, passphrase), payload);
+  }
+  const portable = await globalThis.HexiGridBrowserCrypto.encryptWithPassphrase(payload, passphrase);
+  assert.throws(() => ctx.checkManualBackup(portable), /Android or in a standalone browser/);
+  ctx.window.HexiGridStandalone = { isActive: () => true };
+  ctx.checkManualBackup(portable);
+  assert.throws(() => ctx.checkManualBackup(envelope), /desktop app/);
+  for (const invalid of [{ ...envelope, tag: '' }, { ...portable, purpose: 'google-workspace' },
+    { ...portable, ciphertext: '' }, null]) {
+    assert.throws(() => ctx.checkManualBackup(invalid), /not a valid encrypted/);
+  }
+});
+
 test('Android restore picker cancellation ends without prompting or replacing state', async () => {
   const listeners = [], notices = []; let prompted = false, imported = false;
   const button = { dataset: { controlAction: 'import-backup' } };
@@ -185,7 +230,7 @@ test('Android restore picker cancellation ends without prompting or replacing st
 
 test('Android restore validates the encrypted envelope before confirmation and import', async () => {
   const listeners = [], notices = [], requests = []; let prompted = false, refreshed = 0;
-  const envelope = { format: 'hexigrid-browser-vault', purpose: 'backup', ciphertext: 'synthetic-ciphertext' };
+  const envelope = await globalThis.HexiGridBrowserCrypto.encryptWithPassphrase({ format: 'hexigrid-standalone-backup', version: 1, state: { agents: [], rooms: [] } }, 'synthetic passphrase');
   const button = { dataset: { controlAction: 'import-backup' } };
   const ctx = vm.createContext({
     document: { querySelector: () => ({ value: '' }), addEventListener(type, handler) { listeners.push(handler); } },

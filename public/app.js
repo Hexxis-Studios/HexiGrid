@@ -61,6 +61,9 @@ async function prepareDevelopmentSession() {
     const response = await fetch('/api/system/identity', { cache: 'no-store', credentials: 'same-origin' });
     if (!response.ok) return;
     const identity = await response.json();
+    if (identity.product === 'hexigrid' && typeof identity.version === 'string') {
+      window.HexiGridAppVersion = identity.version;
+    }
     if (!identity.developmentFreshStart || !identity.instanceId) return;
     const sessionKey = 'hexigrid-development-session';
     if (localStorage.getItem(sessionKey) === identity.instanceId) return;
@@ -1294,8 +1297,12 @@ function listenForDesktopWorkbench(stream, base) {
   });
 }
 
-function refresh() {
-  if (workspaceRefreshInFlight) return workspaceRefreshInFlight;
+function refresh({ afterWrite = false } = {}) {
+  // An older bootstrap may still be loading network status when a write
+  // finishes. Share one subsequent read among all writes waiting on it.
+  if (workspaceRefreshInFlight) {
+    return afterWrite ? workspaceRefreshInFlight.then(() => refresh()) : workspaceRefreshInFlight;
+  }
   const current = refreshWorkspace();
   const tracked = current.finally(() => {
     if (workspaceRefreshInFlight === tracked) workspaceRefreshInFlight = null;
@@ -1830,7 +1837,7 @@ $("#modelPolicySelect").addEventListener("change", async event => {
   } finally { select.disabled = false; }
 });
 $("#refreshBtn").addEventListener("click", async () => {
-  const refreshPool = state.data && document.querySelector('#view-connect-openai.active-view .connection-extra[open] #view-codex-cli');
+  const refreshPool = state.data && document.querySelector('#view-connect-openai.active-view .connection-pool[open]:not([hidden]) #view-codex-cli');
   const view = state.activeView;
   if (view === 'workspace') { await refreshWorkspaceFiles(); return; }
   if (view === 'virtual-computer' && window.Capacitor?.getPlatform?.() !== 'android') {

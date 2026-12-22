@@ -14,8 +14,24 @@ const { startDesktop } = require('../desktop/main.cjs');
   console.log(JSON.stringify({ output, pid: process.pid }));
   const profile = path.join(output, 'profile');
   await fs.mkdir(profile);
+  const quitDuringStart = process.argv.includes('--quit-during-start');
+  let quitRequested = false;
+  if (quitDuringStart) {
+    app.once('browser-window-created', (_, win) => {
+      win.webContents.once('did-start-navigation', () => {
+        quitRequested = true;
+        app.quit();
+        app.quit();
+      });
+    });
+  }
   const desktop = await startDesktop({ userData: profile, port: 0, reuse: false,
     node: process.env.HEXIGRID_DESKTOP_TEST_NODE });
+  if (quitDuringStart) {
+    assert.ok(quitRequested);
+    assert.equal(desktop, null, 'Quit during navigation must cancel startup without a launch error');
+    return;
+  }
   const { window, engine } = desktop;
   if (navigation) {
     const runtime = JSON.parse(await fs.readFile(path.join(profile, 'workspace', '.runtime.json'), 'utf8'));
@@ -40,13 +56,16 @@ const { startDesktop } = require('../desktop/main.cjs');
       await wait(() => byId('authPassword')?.getClientRects().length > 0);
       byId('authPassword').value = byId('authPasswordConfirm').value = 'public-disposable-QA-fixture-only';
       byId('authForm').requestSubmit();
-      await wait(() => byId('authGate').classList.contains('hidden'));
       await wait(() => byId('hexigridModal')?.getClientRects().length || byId('onboarding')?.getClientRects().length);
       if (byId('hexigridModal')?.getClientRects().length) {
         const saved = byId('hexigridModal').querySelector('.modal-actions .primary-button');
         if (saved.textContent !== 'I saved it') throw new Error('Unexpected confirmation in QA profile');
+        const rect = saved.getBoundingClientRect();
+        if (!saved.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) throw Error('Recovery confirmation is covered');
         saved.click();
       }
+      await wait(() => byId('authGate').classList.contains('hidden'));
+      if (!state.data) throw Error('Workspace became interactive before startup completed');
       await wait(() => byId('onboarding')?.getClientRects().length);
       document.querySelector('[data-action="skip-onboarding"]').click();
       await wait(() => byId('onboarding').classList.contains('hidden') && document.querySelector('.view.active-view'));

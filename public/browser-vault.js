@@ -580,6 +580,10 @@
         const saved = await window.HexiGridBrowserCrypto.open(recovery, key);
         if (saved?.marker !== 'hexigrid-standalone-state' || !saved.state) throw new Error('The saved restore point is damaged. Your current workspace was kept.');
         source = saved.state;
+        if (source.agentLinks?.length) {
+          const { undoBackupAgentLinks } = await import('/google-workspace-backup.mjs');
+          source.agentLinks = undoBackupAgentLinks(source, previous);
+        }
       } else if (restoreAction !== 'restore') source = copyWorkspace(committedState);
       guard();
       const next = copyWorkspace(project(source, previous));
@@ -607,10 +611,17 @@
       replacement.localRestoreVersion = crypto.randomUUID();
       const hadSync = Boolean(replacement.agentProfileSync || current.agentProfileSync);
       delete replacement.agentProfileSync;
-      const hadManagedSync = Boolean(replacement.workspaceAgentProfileSync || current.workspaceAgentProfileSync);
-      delete replacement.workspaceAgentProfileSync;
-      if (hadManagedSync) replacement.workspaceAgentProfileSync = { version: crypto.randomUUID(), subject: null, checkpoint: null,
-        ...(current.workspaceAgentProfileSync?.disabledFor ? { disabledFor: current.workspaceAgentProfileSync.disabledFor } : {}) };
+      // Only the encrypted local undo point can restore an active enrollment.
+      // Rotate the version so a tab opened before the restore cannot write over it.
+      const saved = action === 'undo' ? replacement.workspaceAgentProfileSync : null;
+      const disabledFor = current.workspaceAgentProfileSync?.disabledFor || saved?.disabledFor;
+      if (replacement.workspaceAgentProfileSync || current.workspaceAgentProfileSync) {
+        replacement.workspaceAgentProfileSync = {
+          ...(saved?.subject && !disabledFor ? saved : { subject: null, checkpoint: null }),
+          ...(disabledFor ? { disabledFor } : {}),
+          version: crypto.randomUUID()
+        };
+      }
       if (hadSync) replacement.agentProfileSync = { version: crypto.randomUUID(), subject: null, checkpoint: null };
       return replacement;
     }, authorize, action);

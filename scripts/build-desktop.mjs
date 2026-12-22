@@ -11,6 +11,7 @@ import { extractFile } from '@electron/asar';
 import { prepareLocalRelease } from './prepare-local-release.mjs';
 import { trackWindowsStaging } from './build-staging.mjs';
 import { desktopNotices } from './build-dependency-notices.mjs';
+import { buildDeskDive, verifyDeskDive } from './build-deskdive.mjs';
 import { BRAND } from '../lib/brand.mjs';
 import { runtimeSourceDigest } from '../lib/runtime-source.mjs';
 import { agentLinkSkillBundle } from '../lib/agent-link-skill-bundle.mjs';
@@ -177,6 +178,9 @@ if (await runtimeSourceDigest(engineRoot) !== sourceDigest) {
   throw new Error('The staged desktop engine differs from the starting source. Rebuild after source edits are complete.');
 }
 
+console.log('Building the local DeskDive desktop helper.');
+const deskDive = await buildDeskDive(engineRoot);
+
 console.log('Building the self-contained browser-call companion.');
 const nativeOutput = path.join(engineRoot, 'integrations/call-browser/native-host');
 await promisify(execFile)('dotnet', ['publish', path.join(engineRoot, 'integrations/call-browser/native/CallChatHost.csproj'),
@@ -273,7 +277,7 @@ const artifacts = await build({ projectDir: shellRoot, targets: target, publish:
       artifactName: '${productName}-Setup-${version}-${arch}.${ext}' }
   } : {
     // Append to electron-builder's native dependencies. The shared library alone lacks secret-tool.
-    deb: { fpm: ['-d', 'libsecret-tools', '-d', 'gnome-keyring | org.freedesktop.secrets'] },
+    deb: { fpm: ['-d', 'libsecret-tools', '-d', 'gnome-keyring | org.freedesktop.secrets', '-d', 'libatspi2.0-0 | libatspi2.0-0t64', '-d', 'at-spi2-core'] },
     linux: { target: ['AppImage', 'deb'], icon: path.join(buildResources, 'linux-icons'), category: 'Utility', maintainer: 'Hexxis Studios', syncDesktopName: true,
       artifactName: '${productName}-${version}-${arch}.${ext}' }
   })
@@ -290,6 +294,7 @@ await promisify(execFile)(packagedNode, ['--input-type=module', '-e', "await imp
   { cwd: packagedEngineRoot, windowsHide: true, timeout: 30000 });
 
 const packagedSourceDigest = await runtimeSourceDigest(packagedEngineRoot);
+await verifyDeskDive(packagedEngineRoot, deskDive);
 await verifyLinkFiles(packagedEngineRoot);
 const dependencyNotices = await desktopNotices(packagedEngineRoot);
 for (const issue of dependencyNotices.review) console.warn('Notice review: ' + issue);
@@ -364,7 +369,7 @@ if (stagedImage) {
 }
 const report = { version: pkg.version, platform, arch: 'x64', electron: pkg.devDependencies.electron,
   node: NODE_VERSION, browserHelperRuntime: runtimeVersion, nodeArchive: nodeName, nodeArchiveSha256: expected,
-  sourceDigest, packagedSourceDigest, desktopInputHashes, dependencyNotices, publicGoogleDesktopRegistration: Boolean(googleRegistration),
+  sourceDigest, packagedSourceDigest, desktopInputHashes, dependencyNotices, deskDive, publicGoogleDesktopRegistration: Boolean(googleRegistration),
   ...(stagedImage ? { qemuVersions, qemuFileHashes, vmSourceCompanion } : {}),
   ...(hexosStorageStat ? { hexosStorageSeed: { file: 'resources/guests/hexos-storage.raw.gz',
     sha256: hexosStorageSha256, bytes: hexosStorageStat.size } } : {}),

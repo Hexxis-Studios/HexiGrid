@@ -1,4 +1,6 @@
 node_modules/
+integrations/deskdive/bin/
+integrations/deskdive/target/
 .hexigrid-ui-qa*/
 .qa-screen.png
 mobile-android/relay-worker/assets/

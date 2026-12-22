@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { readFile, writeFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { evaluatePolicy } from '../public/policy.mjs';
+import { hasDeskDive } from '../lib/deskdive.mjs';
 import {
   captureDesktopFrame,
   coordinateDesktopRequest,
@@ -113,7 +114,9 @@ test('desktop bridge starts with no computer permission', () => {
   const initial = defaultDesktopBridge();
   assert.equal(initial.enabled, false);
   assert.equal(initial.controlGranted, false);
-  assert.equal(publicDesktopBridge(initial, { platform: 'linux' }).supported, false);
+  for (const platform of ['linux', 'darwin', 'win32', 'android']) {
+    assert.equal(publicDesktopBridge(initial, { platform }).supported, platform === 'win32' || hasDeskDive(platform));
+  }
 });
 
 test('camera-only access survives normalization without granting screen view or control', () => {
@@ -144,9 +147,9 @@ test('saved media grants survive normalization but stop and owner-pause remain e
 });
 
 test('legacy media grants migrate only from the same connected owner-approved Link policy', () => {
-  const bridge = { enabled: true, ownerApproved: true, viewGranted: true, linkId: 'aster-link' };
+  const bridge = { enabled: true, ownerApproved: true, viewGranted: true, linkId: 'serenity-link' };
   const link = {
-    id: 'aster-link', status: 'connected', trustLevel: 'owner',
+    id: 'serenity-link', status: 'connected', trustLevel: 'owner',
     capabilities: ['desktop-view', 'camera-view', 'microphone-listen', 'speaker-output'],
     ownerGrantedCapabilities: ['desktop-view', 'camera-view', 'microphone-listen', 'speaker-output']
   };
@@ -193,8 +196,10 @@ test('desktop bridge requires the exact granted link and validates input kinds',
 });
 
 test('desktop native helpers expose honest platform boundaries', async () => {
-  await assert.rejects(() => captureDesktopFrame({ platform: 'linux' }), (error) => error.code === 'DESKTOP_PLATFORM_UNAVAILABLE');
-  await assert.rejects(() => dispatchDesktopInput({ kind: 'mouse.move', x: 0, y: 0 }, { platform: 'linux' }), (error) => error.code === 'DESKTOP_PLATFORM_UNAVAILABLE');
+  for (const platform of ['android', 'linux', 'darwin'].filter(p => !hasDeskDive(p))) {
+    await assert.rejects(() => captureDesktopFrame({ platform }), (error) => error.code === 'DESKTOP_PLATFORM_UNAVAILABLE');
+    await assert.rejects(() => dispatchDesktopInput({ kind: 'mouse.move', x: 0, y: 0 }, { platform }), (error) => error.code === 'DESKTOP_PLATFORM_UNAVAILABLE');
+  }
   const malformed = normalizeDesktopBridge({ enabled: true, linkId: 'link-1', viewGranted: true, controlGranted: true, agentControlActive: true });
   assert.equal(malformed.enabled, true);
   assert.equal(malformed.linkId, 'link-1');
@@ -568,6 +573,16 @@ test('desktop bridge rate limits frames and input bursts', () => {
   assert.throws(() => enforceDesktopRateLimit('link-rate-test', 'input'), /rate-limited/);
   enforceDesktopRateLimit('link-rate-test', 'uia-inspect');
   assert.throws(() => enforceDesktopRateLimit('link-rate-test', 'uia-inspect'), /rate-limited/);
+});
+
+test('native input waits once for the next safe slot and rejects a burst', {skip: !hasDeskDive()}, async () => {
+  const next = () => enforceDesktopRateLimit('native-input-pace', 'input', {pace: true});
+  next();
+  const pending = next();
+  assert.ok(pending instanceof Promise);
+  assert.throws(next, {code: 'DESKTOP_RATE_LIMIT'});
+  await pending;
+  assert.throws(() => enforceDesktopRateLimit('native-input-pace','input'), {code:'DESKTOP_RATE_LIMIT'});
 });
 
 test('desktop view falls back to the owner browser when Windows native capture is unavailable', async () => {

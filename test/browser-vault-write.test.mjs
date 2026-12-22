@@ -691,8 +691,8 @@ test('standalone memory checks follow this chat and agent during a pending read'
 });
 
 test('Android backup restore atomically keeps an encrypted undo point across app restarts', async () => {
-  const { app, records, fail } = fixture();
-  let runtime = await app();
+  const { appContext, records, fail } = fixture();
+  let { HexiGridBrowserVault: vault, HexiGridStandalone: runtime, HexiGridBrowserCrypto: encryption } = await appContext();
   const passcode = 'public-disposable-QA-fixture-only';
   const passphrase = 'synthetic-android-backup-passphrase';
   const send = (route, body, method = 'POST') => runtime.request(route, { method, body: JSON.stringify(body) });
@@ -703,7 +703,13 @@ test('Android backup restore atomically keeps an encrypted undo point across app
   const { room: other } = await send('/api/rooms', { name: 'QA other chat by Codex', agentIds: [agent.id] });
   await send(`/api/rooms/${room.id}/work-mode`, { mode: 'plan', expectedMode: 'converse' }, 'PATCH');
   await send(`/api/rooms/${room.id}/approval-policy`, { approvalPolicy: 'full', expectedApprovalPolicy: 'review', expectedOverride: '' }, 'PATCH');
+  const link = { id: 'link-return', agentId: agent.id, tokenHash: 'K'.repeat(43), status: 'connected',
+    purpose: 'profile-return', capabilities: ['own-profile-sync'], nonces: ['seen'] };
+  await vault.writeProjection(state => ({ ...state, agentLinks: [link] }));
   const { envelope } = await send('/api/backup/export', { passphrase });
+  const manual = await encryption.decryptWithPassphrase(envelope, passphrase);
+  assert.equal('tokenHash' in manual.state.agentLinks[0], false);
+  assert.equal(manual.state.agentLinks[0].status, 'revoked');
   await send(`/api/agents/${agent.id}`, { name: 'QA local change before restore by Codex' }, 'PATCH');
   const confirmed = { envelope, passphrase, confirmReplace: true, approved: true };
   await send('/api/settings', { approvalPolicy: 'ask' }, 'PATCH');
@@ -717,6 +723,7 @@ test('Android backup restore atomically keeps an encrypted undo point across app
 
   await send('/api/backup/import', confirmed);
   const restored = await snapshot();
+  assert.equal(vault.read().agentLinks[0].restoreLinkSyncPending, true);
   assert.equal(restored.agents[0].name, 'QA Android backup fixture by Codex');
   assert.equal(restored.backupRecovery.localRollbackAvailable, true);
   const planning = restored.rooms.find(item => item.id === room.id);
@@ -731,7 +738,7 @@ test('Android backup restore atomically keeps an encrypted undo point across app
   assert.doesNotMatch(JSON.stringify(recovery), /QA local change/);
   await send(`/api/agents/${agent.id}`, { name: 'QA edit after restore by Codex' }, 'PATCH');
   await send('/api/auth/logout', {});
-  runtime = await app();
+  ({ HexiGridBrowserVault: vault, HexiGridStandalone: runtime } = await appContext());
   await send('/api/auth/login', { password: passcode });
   assert.equal((await snapshot()).backupRecovery.localRollbackAvailable, true);
   fail();
@@ -740,6 +747,7 @@ test('Android backup restore atomically keeps an encrypted undo point across app
   assert.equal(records.size, 2);
 
   await send('/api/backup/rollback', { approved: true });
+  assert.deepEqual(vault.read().agentLinks, [link], 'a local encrypted Undo recovers the original restricted pairing');
   assert.equal((await snapshot()).agents[0].name, 'QA local change before restore by Codex');
   assert.equal((await snapshot()).backupRecovery.localRollbackAvailable, false);
   assert.equal(records.size, 1);
@@ -810,4 +818,27 @@ test('an older chat write cannot erase a committed Google workspace revision', a
   vault.lock();
   await vault.unlock('fixture');
   assert.deepEqual(vault.read(), { rooms: ['late reply'], googleWorkspaceSync });
+});
+
+test('manual import never enrolls a Drive account and encrypted Undo respects a later opt-out', async () => {
+  const { appContext } = fixture();
+  const { HexiGridBrowserVault: vault } = await appContext();
+  const sync = { subject: 'original', version: 'old', checkpoint: { revision: 'base' } };
+  await vault.setup('public-disposable-QA-fixture-only', { agents: [], rooms: [], workspaceAgentProfileSync: sync });
+  const restore = () => vault.replaceFromBackup({ agents: [], rooms: [],
+    workspaceAgentProfileSync: { subject: 'other', version: 'foreign' } }, () => {});
+  await restore();
+  assert.equal(vault.read().workspaceAgentProfileSync.subject, null);
+  await vault.undoBackupRestore(() => {});
+  const restored = vault.read().workspaceAgentProfileSync;
+  assert.equal(restored.subject, 'original');
+  assert.equal(restored.checkpoint.revision, 'base');
+  assert.notEqual(restored.version, sync.version);
+  await restore();
+  await vault.writeProjection(current => ({ ...current, workspaceAgentProfileSync: { subject: null, disabledFor: 'original' } }));
+  await vault.undoBackupRestore(() => {});
+  const off = vault.read().workspaceAgentProfileSync;
+  assert.equal(off.disabledFor, 'original');
+  assert.equal(off.subject, null);
+  assert.equal(off.checkpoint, null);
 });

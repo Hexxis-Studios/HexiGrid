@@ -492,7 +492,7 @@ async function enableGoogleWorkspaceSync() {
     workspaceProfileRecord = { uid: account.uid, expires: Date.now() + 5 * 60_000, record: published };
     await api('/api/workspace-sync', { method: 'PUT', reportConnectivity: false,
       body: JSON.stringify({ fileId, fingerprint, expectedFileId: null }) });
-    await refresh();
+    await refresh({ afterWrite: true });
     checkAccount();
     const synced = await startGoogleAgentProfileSync(true, published);
     if (synced?.status === 'synced' && ['synced', 'in-sync'].includes(synced.workspaceRecordsStatus)) notify('Your workspace is synced.');
@@ -535,11 +535,13 @@ async function chooseBackup() {
   if (!passphrase) throw new Error('Enter the backup password used when this backup was created.');
   const fileId = choice[0].split(' — ')[0];
   const envelope = await window.HexiGridGoogle.downloadBackup(fileId);
+  checkManualBackup(envelope);
   await approvedRequest('/api/backup/import', { method: 'POST', body: JSON.stringify({ envelope, passphrase, confirmReplace: true,
     ...(isStandaloneBrowser() ? { approved: true } : {}),
   }) }, 'Restore this encrypted Google backup and pause imported automation for review?');
+  clearPreparedBackup();
   notify('Encrypted Google backup restored.');
-  await refresh();
+  await refresh({ afterWrite: true });
 }
 
 function workspaceCanSyncProfiles(settings) {
@@ -826,7 +828,7 @@ async function syncGoogleWorkspaceRecords({ account, google, checkAccount, drive
       cloud: googleWorkspaceRecordCloud({ keys, record: latest, drive, subject: account.uid, cache: workspaceRecordsCache, checkAccount }),
     });
     checkAccount();
-    if (partial.applied) await refresh();
+    if (partial.applied) await refresh({ afterWrite: true });
   };
   if (profilesPending) {
     await syncChatEdits();
@@ -967,7 +969,7 @@ async function syncGoogleAgentProfiles(interactive = true, workspaceRecord) {
         body: JSON.stringify({ expectedVersion: result.local.version, approved: true, passphrase }),
       }).then(() => true, () => false);
     }
-    if (interactive || result.local?.version !== current.version) await refresh();
+    if (interactive || result.local?.version !== current.version) await refresh({ afterWrite: true });
     checkAccount();
     feedback(managed ? 'Syncing workspace records…' : !saved ? 'Agent profiles synced. This device could not save the sync password for next time.'
       : result.status === 'local-edits-pending' ? 'Profiles synced. A local edit is still waiting to sync.' : 'Agent profiles synced.');
@@ -978,7 +980,7 @@ async function syncGoogleAgentProfiles(interactive = true, workspaceRecord) {
         const onCommit = count => { workspaceChanged ||= !google.native || count > 0; };
         const showChanges = async () => {
           if (!workspaceChanged) return;
-          await refresh();
+          await refresh({ afterWrite: true });
           checkAccount();
           if (state.activeView === 'neural') scheduleNeuralRecordRefresh();
           if (state.activeView === 'workspace') await loadWorkspace(state.workspaceFolder);
@@ -1126,8 +1128,8 @@ window.finishHexiGridGoogleSetup = async (account, options = {}) => {
     if (localWorkspace && (record?.fileId || state.data.settings.auth?.localPasscode)) {
       const destination = account.email || 'this Google account';
       const message = record?.fileId
-        ? `This computer has a separate workspace. Combine its changes with the encrypted workspace for ${destination}? You can review conflicting edits.`
-        : `This computer has a local workspace. Sync its contents to ${destination} using encrypted Google Drive storage?`;
+        ? `This device has a separate workspace. Combine its changes with the encrypted workspace for ${destination}? You can review conflicting edits.`
+        : `This device has a local workspace. Sync its contents to ${destination} using encrypted Google Drive storage?`;
       if (!await userConfirm('Sync this local workspace?', message, 'Sync workspace') || !sameAccount()) return false;
     }
     if (!record?.fileId) {
@@ -1149,7 +1151,7 @@ window.finishHexiGridGoogleSetup = async (account, options = {}) => {
         // separate unless the owner explicitly chooses to combine the copies.
         if (error.body?.code !== 'WORKSPACE_HAS_LOCAL_DATA') throw error;
         if (!options.enableSync || !await userConfirm('Sync this local workspace?',
-          'Local files were found on this computer. Combine changes with your encrypted Google workspace?', 'Sync workspace')) {
+          'Local files were found on this device. Combine changes with your encrypted Google workspace?', 'Sync workspace')) {
           workspaceRecoveryIssue = 'Local files were kept separate. Review workspace sync to combine your changes.';
           renderGoogleSummary();
           return false;
@@ -1162,7 +1164,7 @@ window.finishHexiGridGoogleSetup = async (account, options = {}) => {
     workspaceRecoveryIssue = '';
     if (restored) {
       if (record) workspaceProfileRecord = { uid: account.uid, expires: Date.now() + 5 * 60_000, record };
-      if (await refresh() === false) throw new Error('Your backup opened, but the workspace could not load. Please retry.');
+      if (await refresh({ afterWrite: true }) === false) throw new Error('Your backup opened, but the workspace could not load. Please retry.');
     }
     else renderGoogleSummary();
     if (!sameAccount()) return false;
@@ -1208,7 +1210,7 @@ window.finishHexiGridGoogleSetup = async (account, options = {}) => {
       // A declined Drive grant must not prevent opening a persistent local
       // workspace. A temporary session still needs its saved workspace.
       if (workspaceSignIn && !window.HexiGridStandalone?.isTemporarySession?.() &&
-          (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/popup-blocked' ||
+          (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request' || error.code === 'auth/popup-blocked' ||
            error.code === 'auth/user-cancelled' || error.body?.code === 'GOOGLE_DRIVE_CONSENT' ||
            error.code === 'GOOGLE_DRIVE_CONSENT' || error.code === 'GOOGLE_DRIVE_CONSENT_REQUIRED' ||
            /Google Drive (?:access|authorization|consent|permission|needs approval)/i.test(error.message))) return false;
@@ -1252,7 +1254,7 @@ document.addEventListener('click', async (event) => {
     if (action === 'connect') {
       const account = await connectGoogle({ force: Boolean(googleAccount) });
       if (account) {
-        await refresh();
+        await refresh({ afterWrite: true });
         await window.finishHexiGridGoogleSetup(account, { workspaceSignIn: true });
       }
     }
@@ -1262,7 +1264,7 @@ document.addEventListener('click', async (event) => {
       button.disabled = true;
       try {
         const account = await connectGoogle({ force: true, openWorkspace: true });
-        if (account && await openGoogleWorkspace(account)) await refresh();
+        if (account && await openGoogleWorkspace(account)) await refresh({ afterWrite: true });
       } finally { button.disabled = false; }
     }
     if (action === 'push') await backupToGoogle();
@@ -1275,7 +1277,7 @@ document.addEventListener('click', async (event) => {
       await api('/api/agent-profile-sync', { method: 'DELETE', headers, reportConnectivity: false });
       window.HexiGridWorkspaceComputers.clear();
       agentProfileSyncNeedsReview = false;
-      await refresh();
+      await refresh({ afterWrite: true });
       const currentFeedback = document.querySelector('#syncFeedback');
       if (currentFeedback) currentFeedback.textContent = 'Agent sync is off. Your local profiles are still available.';
     }
@@ -1302,7 +1304,7 @@ document.addEventListener('click', async (event) => {
           const result = await api('/api/auth/setup', { method: 'POST', body: JSON.stringify({ password: answer[0] }) });
           const saved = await window.hexigridModal({ title: 'Save your recovery code',
             message: 'Store this somewhere private. It is shown once and can reset the local passcode.\n\n' + result.recoveryCode, accept: 'I saved it' });
-          await refresh();
+          await refresh({ afterWrite: true });
           if (!saved || original !== googleAccount) return;
         }
         if (workspaceSyncInFlight || agentProfileSyncInFlight) throw new Error('Sync is still running. Try again when it finishes.');
@@ -1311,11 +1313,11 @@ document.addEventListener('click', async (event) => {
       else if (window.HexiGridGoogle.current()?.uid) await api('/api/agent-profile-sync', { method: 'DELETE' });
       setGoogleAccount(null);
       try { await window.HexiGridGoogle?.disconnect(); }
-      finally { await refresh(); renderSync(); }
+      finally { await refresh({ afterWrite: true }); renderSync(); }
       if (switching) {
         const account = await connectGoogle({ force: true });
         if (!account) return;
-        await refresh();
+        await refresh({ afterWrite: true });
         await window.finishHexiGridGoogleSetup(account, { workspaceSignIn: true });
       }
     }

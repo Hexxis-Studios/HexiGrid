@@ -65,6 +65,36 @@ function account(result) {
   return selected;
 }
 
+function googlePopupError(error, action) {
+  // The workspace uses the original code to distinguish declined Drive consent.
+  const code = error?.code;
+  let message;
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+    case 'auth/user-cancelled':
+      message = `${action} was canceled. You can try again.`;
+      break;
+    case 'auth/popup-blocked':
+      message = `Your browser blocked ${action}. Allow pop-ups for HexiGrid and try again.`;
+      break;
+    case 'auth/network-request-failed':
+      message = `The connection was interrupted during ${action}. Check your connection and try again.`;
+      break;
+    default:
+      return error;
+  }
+  return Object.assign(new Error(message), { code });
+}
+
+async function googlePopup(requestedProvider, action) {
+  try {
+    return await signInWithPopup(auth, requestedProvider);
+  } catch (error) {
+    throw googlePopupError(error, action);
+  }
+}
+
 async function prepare() {
   await setPersistence(auth, authPersistence);
   await auth.authStateReady();
@@ -78,7 +108,7 @@ async function connect({ force = false, openWorkspace = false, temporary } = {})
     if (temporary !== undefined) selectBrowserSession(temporary);
     await setPersistence(auth, authPersistence);
     if (auth.currentUser && !force && !openWorkspace) return account(null);
-    const result = await signInWithPopup(auth, openWorkspace ? driveProvider : provider);
+    const result = await googlePopup(openWorkspace ? driveProvider : provider, 'Google sign-in');
     const selected = account(result);
     if (openWorkspace && selected) {
       driveToken = GoogleAuthProvider.credentialFromResult(result)?.accessToken || '';
@@ -103,7 +133,7 @@ async function requireDriveToken() {
   driveConnectionPromise = (async () => {
     const expectedUid = auth.currentUser?.uid;
     if (!expectedUid) throw new Error('Sign in to Google before using Drive backup.');
-    const result = await signInWithPopup(auth, driveProvider);
+    const result = await googlePopup(driveProvider, 'Google Drive authorization');
     account(result);
     if (result.user?.uid !== expectedUid) throw new Error('Choose the same Google account for Drive backup, or switch your Google identity first.');
     const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -192,7 +222,7 @@ async function gmailRequest(path, options = {}) {
 
 async function connectMail() {
   await setPersistence(auth, authPersistence);
-  const result = await signInWithPopup(auth, mailProvider);
+  const result = await googlePopup(mailProvider, 'Gmail authorization');
   const credential = GoogleAuthProvider.credentialFromResult(result);
   mailToken = credential?.accessToken || '';
   if (!mailToken) throw new Error('Google did not grant Mail permission.');

@@ -18,6 +18,17 @@ for (const file of files) {
   await fs.mkdir(path.dirname(target), { recursive: true });
   await fs.copyFile(source, target);
 }
+// Standalone browsers have no desktop host or Android bootstrap to supply
+// the installed version. Include it in the offline shell and refresh that
+// shell even when the release only changes the package version.
+const standalone = path.join(stage, 'standalone-runtime.js');
+const runtimeSource = await fs.readFile(standalone, 'utf8');
+await fs.writeFile(standalone, `window.HexiGridAppVersion = ${JSON.stringify(pkg.version)};\n${runtimeSource}`);
+const policy = path.join(stage, 'pwa-policy.js');
+const policySource = await fs.readFile(policy, 'utf8');
+const versionedPolicy = policySource.replace(/'hexigrid-shell-v\d+'/, name => JSON.stringify(name.slice(1, -1) + '-' + pkg.version));
+if (policySource === versionedPolicy) throw new Error('Browser cache version was not found.');
+await fs.writeFile(policy, versionedPolicy);
 // The static archive has no host to discover. Mark it at build time so a
 // cached offline launch can unlock the same vault without probing /api.
 const runtime = '<script src="/standalone-runtime.js" defer';

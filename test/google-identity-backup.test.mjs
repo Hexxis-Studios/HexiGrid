@@ -1629,6 +1629,22 @@ test('Google identity login leaves an existing Drive backup opt-in intact', asyn
   assert.deepEqual(sync, originalSync);
 });
 
+test('Google popup guidance preserves cancellation codes and distinguishes blocked and interrupted requests', () => {
+  const source = between(readSource('../client/firebase-google.js'), 'function googlePopupError(', 'async function googlePopup(');
+  const guidance = runInNewContext(source + '\ngooglePopupError');
+  for (const action of ['Google sign-in', 'Google Drive authorization', 'Gmail authorization']) {
+    for (const code of ['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/user-cancelled']) {
+      const error = guidance({ code }, action);
+      assert.equal(error.code, code);
+      assert.equal(error.message, `${action} was canceled. You can try again.`);
+    }
+    assert.match(guidance({ code: 'auth/popup-blocked' }, action).message, /Allow pop-ups/);
+    assert.match(guidance({ code: 'auth/network-request-failed' }, action).message, /Check your connection/);
+  }
+  const unknown = new Error('Other sign-in failure');
+  assert.strictEqual(guidance(unknown, 'Google sign-in'), unknown);
+});
+
 test('identity OAuth token does not satisfy Drive consent; Drive popup token does', async () => {
   const clientSource = readSource('../client/firebase-google.js');
   const clientFunctions = between(clientSource, 'function publicAccount(', 'async function driveRequest(');
