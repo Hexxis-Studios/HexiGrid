@@ -6,6 +6,7 @@
   const TEMPORARY = 'temporary';
   let memoryKey = null;
   let sessionSalt;
+  let sessionIv;
   let changingPasscode = false;
   let unlockedWithPin = false;
   let pinSalt;
@@ -172,9 +173,19 @@
     });
   }
 
-  async function record(mode, value, authorize, { name = RECORD, recovery, scope = workspaceScope, keyOnly, expectedSalt, expectedIv } = {}) {
-    if (scope === TEMPORARY) {
+  async function record(mode, value, authorize, { name = RECORD, recovery, scope = workspaceScope, keyOnly, expectedSalt, expectedIv, expectedNonce } = {}) {
+    const checkPrevious = Boolean(expectedSalt) || expectedNonce !== undefined;
+    function checkVersion(previous) {
       authorize?.();
+      if (expectedNonce !== undefined && (expectedNonce === null ? previous !== undefined : previous?.nonce !== expectedNonce)) {
+        throw new Error('HexiKeys changed in another session. Lock and reopen the vault before saving.');
+      }
+      if (expectedSalt && (previous?.salt !== expectedSalt || (expectedIv && previous.iv !== expectedIv))) {
+        throw new Error('This workspace changed in another tab. Reopen it before saving.');
+      }
+    }
+    if (scope === TEMPORARY) {
+      checkVersion(temporaryRecords.get(name));
       if (mode === 'readonly') return temporaryRecords.get(name);
       temporaryRecords.set(name, value);
       if (recovery === null) temporaryRecords.delete(RECOVERY);
@@ -196,15 +207,16 @@
         return request;
       }
       const request = mode === 'readonly' ? (keyOnly && store.getKey ? store.getKey(recordName) : store.get(recordName))
-        : expectedSalt ? store.get(recordName) : put();
+        : checkPrevious ? store.get(recordName) : put();
       let result;
       request.onsuccess = () => {
         result = request.result;
         if (mode === 'readonly') { db.close(); resolve(result); }
-        else if (expectedSalt) {
+        else if (checkPrevious) {
           // Compare and commit together so an older tab cannot undo a passcode change.
-          if (result?.salt !== expectedSalt || (expectedIv && result.iv !== expectedIv)) {
-            reject(new Error('This workspace changed in another tab. Reopen it before saving.'));
+          try { checkVersion(result); }
+          catch (error) {
+            reject(error);
             transaction.abort();
             return;
           }
@@ -214,6 +226,24 @@
       request.onerror = () => { db.close(); reject(new Error('This browser could not access its encrypted storage.')); };
       transaction.oncomplete = () => { if (mode === 'readwrite') { db.close(); resolve(result); } };
       transaction.onabort = () => { db.close(); reject(new Error('This browser could not save its encrypted storage.')); };
+    });
+  }
+
+  // Keep the password vault independent of workspace backups, Drive and projections.
+  function keysStorage(guard) {
+    const epoch = generation, scope = workspaceScope, name = 'hexikeys-v2';
+    function current() {
+      if (!memoryKey || !memoryState || epoch !== generation || scope !== workspaceScope) throw new Error('Reopen the workspace first.');
+      guard();
+    }
+    current();
+    return Object.freeze({
+      current, temporary: scope === TEMPORARY,
+      read: () => record('readonly', undefined, current, { scope, name }),
+      save: (envelope, expectedNonce, active) => {
+        if (!envelope?.nonce || expectedNonce === undefined) throw new Error('Invalid HexiKeys save.');
+        return record('readwrite', envelope, () => { current(); active(); }, { scope, name, expectedNonce });
+      },
     });
   }
 
@@ -249,6 +279,7 @@
     generation++;
     memoryKey = key;
     sessionSalt = envelope.salt;
+    sessionIv = envelope.iv;
     unlockedWithPin = pinProtected;
     pinSalt = pinProtected || (scope && scope !== TEMPORARY) ? envelope.salt : undefined;
     replaceMemoryState(initial);
@@ -266,6 +297,7 @@
     clearMediaUrls();
     memoryKey = key;
     sessionSalt = envelope.salt;
+    sessionIv = envelope.iv;
     unlockedWithPin = envelope.pinProtected === true;
     pinSalt = unlockedWithPin || (workspaceScope && workspaceScope !== TEMPORARY) ? envelope.salt : undefined;
     replaceMemoryState(value.state);
@@ -277,6 +309,8 @@
   }
 
   function lock() {
+    if (typeof Event === 'function') window.dispatchEvent?.(new Event('hexigrid:keys-lock'));
+    window.HexiGridEmbeddedBrowser?.endSession?.();
     window.HexiGridAndroidAgentLink?.clearUploads?.();
     clearMediaUrls();
     temporaryRecords.clear();
@@ -284,6 +318,7 @@
     resetHistoryCache();
     memoryKey = null;
     sessionSalt = undefined;
+    sessionIv = undefined;
     unlockedWithPin = false;
     pinSalt = undefined;
     replaceMemoryState(null);
@@ -310,7 +345,10 @@
       'workspaceDocuments', 'syncedFolderReviews', 'syncedFolderDecisions', 'googleWorkspaceRecords',
       'agentFiles', 'mediaFiles', 'dimensionFiles']],
     ['syncCheckpoint', ['googleWorkspaceSync']],
-    ['bootstrap', ['settings', 'agents', 'rooms', 'activity', 'usage', 'providers', 'receipts', 'media', 'memories',
+    ['mcp', ['settings', 'mcpServers', 'mcpTaskHistory']],
+    ['destinations', ['settings', 'agents', 'agentDestinations']],
+    ['games', ['deviceGames']],
+    ['bootstrap', ['settings', 'agents', 'rooms', 'activity', 'usage', 'providers', 'receipts', 'media', 'memories', 'tasks', 'taskRuns', 'taskBoardRevision', 'mcpServers', 'mcpTaskHistory',
       'liveTranscripts', 'syncedFolderReviews', 'syncedFolderDecisions']],
   ]);
 
@@ -507,6 +545,7 @@
       if (generation === start) {
         memoryKey = key;
         sessionSalt = salt;
+        sessionIv = next.iv;
         if (pinSalt) pinSalt = salt;
       }
     }).finally(() => { changingPasscode = false; });
@@ -518,7 +557,9 @@
     if (changingPasscode) return Promise.reject(new Error('Wait for the passcode change before saving.'));
     if (!memoryKey) return Promise.reject(new Error('Unlock this browser first.'));
     if (projecting || nextState.localRestoreVersion !== memoryState.localRestoreVersion || nextState.ownerMemoryVersion !== memoryState.ownerMemoryVersion ||
-        nextState.chatModeRevision !== memoryState.chatModeRevision ||
+        nextState.chatModeRevision !== memoryState.chatModeRevision || nextState.taskBoardRevision !== memoryState.taskBoardRevision ||
+        JSON.stringify(nextState.agentDestinations) !== JSON.stringify(memoryState.agentDestinations) ||
+        JSON.stringify(nextState.deviceGames) !== JSON.stringify(memoryState.deviceGames) ||
         nextState.googleWorkspaceSync?.fileId !== memoryState.googleWorkspaceSync?.fileId ||
         nextState.googleWorkspaceSync?.fingerprint !== memoryState.googleWorkspaceSync?.fingerprint ||
         nextState.googleWorkspaceRecords?.fileId !== memoryState.googleWorkspaceRecords?.fileId ||
@@ -542,8 +583,8 @@
       const current = header || (expectedSalt ? { salt: expectedSalt, recoveryAvailable } : await record('readonly', undefined, guard, { scope }));
       const envelope = await window.HexiGridBrowserCrypto.seal({ marker: 'hexigrid-standalone-state', state: snapshot }, key,
         { salt: current.salt, recoveryAvailable: current.recoveryAvailable === true, ...(current.pinProtected ? { pinProtected: true } : {}) });
-      await record('readwrite', envelope, guard, { scope, expectedSalt });
-      if (generation === activeGeneration) committedState = snapshot;
+      await record('readwrite', envelope, guard, { scope, expectedSalt, expectedIv: sessionIv });
+      if (generation === activeGeneration) { committedState = snapshot; sessionIv = envelope.iv; }
     }).catch(error => {
       if (generation === activeGeneration && sequence === writeSequence) {
         clearMediaUrls(committedState);
@@ -591,8 +632,10 @@
       const envelope = await window.HexiGridBrowserCrypto.seal({ marker: 'hexigrid-standalone-state', state: next }, key,
         { salt: current.salt, recoveryAvailable: hasRecovery, ...(current.pinProtected ? { pinProtected: true } : {}) });
       const recovery = restoreAction === 'restore' ? current : restoreAction === 'undo' ? null : undefined;
-      await record('readwrite', envelope, guard, { recovery, expectedSalt, expectedIv:restoreAction && current.iv });
+      // Two open tabs must not both claim the same scheduled run.
+      await record('readwrite', envelope, guard, { recovery, expectedSalt, expectedIv: sessionIv });
       if (generation === activeGeneration) {
+        sessionIv = envelope.iv;
         clearMediaUrls(restoreAction ? undefined : next);
         committedState = next;
         replaceMemoryState(next);
@@ -608,6 +651,11 @@
   function restoreWorkspace(state, authorize, action) {
     return writeProjection((source, current) => {
       const replacement = state ? { ...state } : source;
+      // Servers, their credentials and live task handles belong to this device.
+      replacement.mcpServers = current.mcpServers || [];
+      replacement.mcpTaskHistory = current.mcpTaskHistory || [];
+      replacement.deviceGames = current.deviceGames || [];
+      replacement.agentDestinations = current.agentDestinations || [];
       replacement.localRestoreVersion = crypto.randomUUID();
       const hadSync = Boolean(replacement.agentProfileSync || current.agentProfileSync);
       delete replacement.agentProfileSync;
@@ -628,7 +676,7 @@
   }
 
   window.HexiGridBrowserVault = Object.freeze({ status, setup, unlock, lock, read, readView, readAgentRecords, readDesktopFacts, readDatedEvents, mediaUrl, attachmentUrl, chatAttachmentUrl, downloadChunk, write, writeProjection, selectWorkspace,
-    changePasscode,
+    changePasscode, keysStorage,
     hasLocalWorkspace: async () => Boolean(await record('readonly', undefined, undefined, { scope: '', keyOnly: true })),
     hasRestorePoint: () => recoveryAvailable,
     pendingProjection: () => projecting ? queue : null,

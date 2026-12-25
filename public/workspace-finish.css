@@ -3,6 +3,9 @@
 .main-content > #view-overview {
   padding:clamp(12px,2.2cqi,32px);
 }
+@container workspace (max-width:650px) {
+  .main-content > #view-overview { padding:0; }
+}
 #view-overview #overviewCommand {
   background:
     radial-gradient(ellipse at 2% 0%,color-mix(in srgb,var(--mint) 10%,transparent),transparent 43%),

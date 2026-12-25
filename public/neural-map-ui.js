@@ -474,6 +474,10 @@ window.addEventListener('message', async (event) => {
   if (event.source !== frame?.contentWindow || event.origin !== window.location.origin) return;
   const message = event.data;
   if (!message || typeof message !== 'object') return;
+  if (message.type === 'buddies-inited') {
+    frame.dataset.initialized = 'true';
+    return;
+  }
   if (message.type === 'neural-map-save-types') {
     const respond = (saved, error = '') => frame.contentWindow.postMessage({ type:'neural-map-types-result', saved, error }, window.location.origin);
     try {

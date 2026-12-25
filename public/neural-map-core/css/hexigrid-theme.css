@@ -300,8 +300,12 @@ html[data-theme-mode="light"] :is(.leg-dot,.sr-dot,.conn-dot) { box-shadow:none!
 }
 @media(max-width:700px) {
   #shape-controls { top:112px; right:10px; max-width:calc(100% - 116px); gap:2px; padding:1px; }
-  #shape-controls button,#shape-controls select { min-height:40px; min-width:0; padding-inline:8px; }
-  #shape-controls button { min-width:40px; flex-shrink:0; }
+  #shape-controls button,#shape-controls select { min-height:44px; min-width:0; padding-inline:8px; }
+  #shape-controls button { min-width:44px; flex-shrink:0; }
+  #legend>summary, .map-action-details>summary { min-height:44px; font-size:13px; }
+  #legend-content .leg-lbl { font-size:12px; }
+  #buddy-bar .buddy-chip { min-height:40px; font-size:13px; }
+  #btn-new-buddy { min-width:40px; min-height:40px; }
   #shape-controls select { flex:1 1 138px; text-overflow:ellipsis; }
   #wrap:has(#search-wrap:focus-within) #shape-controls,
   #wrap:has(#map-empty-state:not([hidden])) #shape-controls { display:none; }

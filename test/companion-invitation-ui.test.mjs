@@ -203,17 +203,20 @@ test('phone invitations require a selected Link platform, use it once and withho
     copyPlainText: async text => { copies.push(text); return true; },
     modalRequest: async dialog => { if (dialog.fields) shared.push(dialog.fields[0].value); return true; },
     refreshPhoneAgentLinkStatus: async () => {}, window: {dispatchEvent() {}}, Event, CustomEvent };
-  const update = source.slice(source.indexOf('async function updatePhoneInvitationButton()'), source.indexOf("document.querySelector('#phoneAgentLinkAgent').addEventListener"));
+  const update = source.slice(source.indexOf('async function updatePhoneInvitationButton('), source.indexOf("document.querySelector('#phoneAgentLinkAgent').addEventListener"));
   vm.runInNewContext(update + handler, context);
   await context.updatePhoneInvitationButton();
   assert.equal(button.disabled, true);
   context.phoneLinkConnected = true;
-  await context.updatePhoneInvitationButton();
+  await context.updatePhoneInvitationButton(true);
   assert.equal(button.disabled, true, 'a profile must be selected');
+  assert.match(status.textContent, /Choose the profile/);
   profile.value = 'qa';
-  await context.updatePhoneInvitationButton();
+  await context.updatePhoneInvitationButton(true);
   assert.equal(button.disabled, false);
+  assert.match(status.textContent, /Keep HexiGrid unlocked/);
   await invite();
+  await context.updatePhoneInvitationButton();
   assert.match(status.textContent, /incomplete/);
   assert.equal(copies.length, 0);
   assert.equal(control.value, 'connect-ilanders');
@@ -384,6 +387,15 @@ test('iLands reconnect defaults to records only and requires an explicit choice 
     await assert.rejects(context.reconnect(link.id), /Permissions/);
     assert.equal(calls.length, 1);
     context.window.HexiGridAndroidAgentLink = {};
+    context.phoneLinkReadyForInvitation = async action => {
+      assert.equal(action, 'Reconnect profile');
+      return false;
+    };
+    context.modalRequest = async () => assert.fail('An offline phone cannot create an invitation');
+    await context.reconnect(link.id);
+    assert.equal(context.replacingConnection, false);
+    assert.equal(calls.length, 1);
+    context.phoneLinkReadyForInvitation = async () => true;
     for (const enabled of [true, false]) {
       link.capabilities = enabled ? ['messages'] : ['status'];
       context.modalRequest = async dialog => {

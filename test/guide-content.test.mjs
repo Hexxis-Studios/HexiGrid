@@ -7,12 +7,12 @@ import { serveStaticAsset } from '../lib/static-assets.mjs';
 import { connectionProviderGroups, navigationGroups } from '../public/workspace-navigation.mjs';
 import { APPROVAL_PROFILES } from '../public/policy.mjs';
 
-async function loadGuides() {
+async function loadGuides(window = {}) {
   const [prompts, source] = await Promise.all([
     readFile(new URL('../public/setup-prompts.js', import.meta.url), 'utf8'),
     readFile(new URL('../public/guide-content.js', import.meta.url), 'utf8')
   ]);
-  const context = { window: {}, location: { origin: 'https://hexigrid.test' } };
+  const context = { window, location: { origin: 'https://hexigrid.test' } };
   vm.runInNewContext(prompts, context, { filename: 'setup-prompts.js' });
   vm.runInNewContext(source, context, { filename: 'guide-content.js' });
   return context.window.HEXIGRID_GUIDES;
@@ -63,9 +63,9 @@ test('quick search applies early navigation only to the current query and drops 
 });
 
 test('Help starts with the whole workspace and finds user questions in plain language', async () => {
-  const guides = await loadGuides();
-  const source = await readFile(new URL('../public/guide-ui.js',import.meta.url),'utf8');
   const ctx = {};
+  const guides = await loadGuides(ctx);
+  const source = await readFile(new URL('../public/guide-ui.js',import.meta.url),'utf8');
   vm.runInNewContext(source.slice(0,source.indexOf('function renderGuide(')),ctx);
   const search = phrase => ctx.matchingGuides(guides,phrase).map(row=>row.key);
   const overview = guides.overview;
@@ -82,6 +82,15 @@ test('Help starts with the whole workspace and finds user questions in plain lan
     ['How do I port my Ilander?', 'ilands'],['start a group chat', 'rooms'],
     ['Connect a Muse agent','muse'],['agent already use', 'existingAgent']
   ]) assert.equal(search(phrase)[0],expected,phrase);
+  for (const [phrase, answer] of [
+    ['music generator', /Music under Output.*Lyria/],
+    ['how do I make a video?', /Video under Output.*Grok Imagine Video/],
+    ['image provider', /Image generator.*ChatGPT/],
+    ['3 records are waiting for their original agent profiles', /original profile returns/]
+  ]) {
+    const [match] = ctx.matchingGuides(guides, phrase);
+    assert.match(match.answer.answer, answer, phrase);
+  }
   for(const topic of Object.values(guides)) {
     for(const key of topic.related || []) assert.ok(Object.hasOwn(guides,key),key);
     assert.equal(search(topic.title)[0],Object.keys(guides).find(key=>guides[key]===topic),topic.title);

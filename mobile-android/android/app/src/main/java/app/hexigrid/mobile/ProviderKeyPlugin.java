@@ -23,7 +23,8 @@ public class ProviderKeyPlugin extends Plugin {
     private static final String ALIAS = "hexigrid-provider-keys-v1";
     private static SharedPreferences prefs(Context context) { return context.getSharedPreferences("hexigrid-provider-keys", 0); }
     private boolean valid(String ref) {
-        return ref.matches("provider-[a-zA-Z0-9-]{1,80}") || ref.matches("agent-sync-[a-zA-Z0-9-]{8,64}");
+        return ref.matches("provider-[a-zA-Z0-9-]{1,80}") || ref.matches("agent-sync-[a-zA-Z0-9-]{8,64}")
+            || ref.matches("mcp-[a-f0-9-]{36}");
     }
 
     private static synchronized SecretKey key() throws Exception {

@@ -30,6 +30,8 @@ export const connectionProviderGroups = [
     { view: 'ilands-runner', label: 'iLands Runner', mark: 'ilands', icon: 'runner' }
   ] },
   { id: 'destinations', label: 'Tools & destinations', icon: 'tools', views: [
+    { view: 'github', label: 'GitHub', icon: 'workspace' },
+    { view: 'discord', label: 'Discord', icon: 'chat' },
     { view: 'mcp-servers', label: 'MCP servers', mark: 'mcp', icon: 'server' },
     { view: 'plugins', label: 'Plugins', icon: 'plugin' },
     { view: 'connected-browsers', label: 'Connected browsers', icon: 'browser' },

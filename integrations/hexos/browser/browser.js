@@ -17,12 +17,23 @@
     'sakura-light': ['Sakura', '#fbeff3', '#fef4f8', '#fff7fa', '#33202b', '#6e4e5d', '#a61e5d', '#7435a7'],
     'moss-light': ['Moss', '#edf1e7', '#f2f5ec', '#f6f8f1', '#222b1f', '#535f4b', '#3f6b3a', '#0f6b60'],
     'storybook-light': ['Storybook', '#eee3c9', '#f8eed8', '#fff8e9', '#442c1d', '#6e5039', '#895519', '#774637'],
+    'christmas-dark': ['Christmas', '#081918', '#0c2421', '#102c28', '#fffaf0', '#bfd2c8', '#ffcf79', '#7de3b5'],
   };
   let workspaceTheme;
   const SYSTEM_THEME_TOKENS = { aTop: 'at', aMid: 'am', aRim: 'ar', btn: 'btn', accent: 'acc',
     text: 'tx', mist: 'ms', bgEdge: 'bg-e', bgMid: 'bg-m', bgCore: 'bg-c' };
   const query = new URLSearchParams(location.search);
   const embedded = query.get('embedded') === '1';
+  const phone = window.HexOSAndroid;
+  if (phone) {
+    document.documentElement.dataset.android = 'true';
+    workspaceTheme = query.get('theme');
+    $('#closeWindow').setAttribute('aria-label', 'Close browser');
+    $('#closeWindow').title = 'Close browser';
+    $('#newTabQuery').enterKeyHint = $('#urlbar').enterKeyHint = 'go';
+    $('#urlbar').autocapitalize = $('#newTabQuery').autocapitalize = 'none';
+    $('#urlbar').addEventListener('focus', () => elements.urlbar.select());
+  }
   const PARTITION = (embedded && query.get('partition')) || `persist:hexos-${query.get('profile') || 'default'}`;
   if (embedded) document.documentElement.dataset.embedded = 'true';
   const KEYS = {
@@ -31,6 +42,11 @@
     tabs: 'hexos-browser.tabs.v1', closed: 'hexos-browser.closed.v1', downloads: 'hexos-browser.downloads.v1',
     bookmarkTombstones: 'hexos-browser.bookmark-tombstones.v1',
   };
+  if (phone) {
+    // Keep personal and in-chat tabs distinct within an Android workspace.
+    const scope = query.get('window') === 'work' ? 'work' : 'chat.' + query.get('room');
+    for (const key of ['tabs', 'closed', 'history']) KEYS[key] += '.' + scope;
+  }
   const LEGACY_DEMO_LINKS = [
     { title: 'Gmail', url: 'https://mail.google.com', icon: 'M', color: '#ea4335' },
     { title: 'Google', url: 'https://www.google.com', icon: 'G', color: '#4285f4' },
@@ -94,7 +110,89 @@
     return url === 'hexos://history' ? 'history' : url === 'hexos://downloads' ? 'downloads' : url === 'hexos://bookmarks' ? 'bookmarks' : url === 'hexos://passwords' ? 'passwords' : url === 'hexos://settings' ? 'settings' : url === 'hexos://newtab' ? 'newtab' : 'site';
   }
   function currentTab() { return state.tabs.find(tab => tab.id === state.active) || null; }
+  // Android renders each website in its own native WebView behind this trusted
+  // interface. Only the bundled browser can send navigation and layout events.
+  function phoneCommand(action, args) {
+    phone.postMessage(JSON.stringify({ action, ...args }));
+  }
+  let lastLayout;
+  function updatePhonePage() {
+    const tab = currentTab();
+    const rect = elements.webviews.getBoundingClientRect();
+    const popup = document.querySelector('.pop.open,dialog[open],#addressSuggestions:not([hidden])');
+    const find = $('#findBar');
+    const offset = find.hidden ? 0 : find.offsetHeight;
+    const layout = { id: tab?.native ? tab.id : '', blocked: !!popup, viewport: [innerWidth, innerHeight],
+      left: rect.left, top: rect.top + offset, width: rect.width, height: Math.max(0, rect.height - offset), scale: devicePixelRatio };
+    const key = JSON.stringify(layout);
+    if (lastLayout !== key) { lastLayout = key; phoneCommand('layout', layout); }
+    $('#menuFind').hidden = !tab?.native;
+    $('.zoom-row').hidden = !tab?.native;
+  }
+  function phoneBack() {
+    const dialog = $('dialog[open]');
+    if (dialog) dialog.querySelector('button[type="button"]')?.click();
+    else if ($('.pop.open')) hidePopups();
+    else if (!$('#findBar').hidden) toggleFind();
+    else if (!suggestions.hidden) { clearSuggestions(); elements.urlbar.blur(); }
+    else if (currentTab()?.native?.back) phoneCommand('back', { id: state.active });
+    else if (currentTab()?.native) navigate('hexos://newtab');
+    else if (currentTab()?.url !== 'hexos://newtab' && state.tabs.length > 1) closeTab(state.active);
+    else closeBrowserWindow();
+  }
+  function setupPhone() {
+    const find = el('button', 'pi', 'Find in page');
+    find.id = 'menuFind';
+    find.onclick = () => { hidePopups(); toggleFind(); };
+    $('#menuBookmark').after(find);
+    new ResizeObserver(updatePhonePage).observe(elements.webviews);
+    const popupChange = new MutationObserver(updatePhonePage);
+    for (const popup of [elements.menu, elements.profileMenu, elements.tabMenu, suggestions, $('#findBar')]) {
+      popupChange.observe(popup, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    popupChange.observe(document.body, { childList: true });
+    window.addEventListener('resize', updatePhonePage);
+    window.addEventListener('storage', ({ key, newValue }) => {
+      if (!newValue) return;
+      if (key === KEYS.bookmarks) { state.bookmarks = userLinks('bookmarks'); paintBookmarks(); }
+      if (key === KEYS.shortcuts) { state.shortcuts = userLinks('shortcuts'); paintShortcuts(); }
+      if (key === KEYS.settings) { Object.assign(state.settings, read('settings', {})); applyAppearance(); }
+    });
+    phone.onmessage = event => {
+      const info = JSON.parse(event.data);
+      if (info.action === 'back') return phoneBack();
+      if (info.action === 'theme') { workspaceTheme = info.theme; applyAppearance(); return; }
+      if (info.action === 'error') { toast(info.text); return; }
+      const tab = state.tabs.find(row => row.id === info.id);
+      if (!tab?.native) return;
+      if (info.action === 'open') {
+        const target = webAddress(info.url);
+        if (target && tab.id === state.active) openTab(target);
+        return;
+      }
+      if (info.action === 'find') {
+        if (tab.id === state.active && !findTimer && $('#findQuery').value && !$('#findBar').hidden)
+          $('#findCount').textContent = info.count ? (info.match + 1) + ' of ' + info.count : 'No matches';
+        return;
+      }
+      if (info.action !== 'page') return;
+      tab.ready = true;
+      tab.native = { back: info.back, forward: info.forward };
+      tab.url = webAddress(info.url) || tab.url;
+      tab.title = info.title || new URL(tab.url).hostname;
+      tab.loading = info.loading;
+      tab.failed = info.failed;
+      if (!tab.loading) {
+        if (!tab.failed && !tab.restoring && info.visit) addHistory(tab.url, tab.title);
+        tab.restoring = false;
+        persistTabs();
+      }
+      if (tab.id === state.active) syncActive();
+      else paintTabs();
+    };
+  }
   function publishGuest() {
+    if (phone) return updatePhonePage();
     if (!state.profile?.offscreen) return;
     const tab = currentTab();
     if (!tab?.ready || !tab.webview) { window.hexosBrowser.embeddedGuest(null); return; }
@@ -104,15 +202,30 @@
   function webAddress(value) {
     try {
       const url = new URL(value);
+      if (typeof phone !== 'undefined' && phone && (url.protocol !== 'https:' || !url.hostname.replace(/\.+$/, '').includes('.')
+        || /(?:^|\.)(?:local|localhost|invalid)\.*$|^[0-9.]+$|^\[/i.test(url.hostname))) return '';
       return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
     } catch { return ''; }
   }
   function externalUrl(input) {
     const value = String(input || '').trim();
     if (!value) return '';
-    if (/^https?:\/\//i.test(value)) return webAddress(value);
+    const mobile = typeof phone !== 'undefined' && phone;
+    if (mobile) {
+      const domainWithPort = /^[\w.-]+\.[\w-]+:\d+(?:\/|$)/.test(value);
+      const scheme = /^[a-z][\w+.-]*:/i.test(value) && !/^https:\/\//i.test(value);
+      if ((scheme && !domainWithPort) || /^[/\\]|^[^/]*@|\\|^localhost(?:[/:]|$)/i.test(value)) {
+        toast('Enter an HTTPS website or search words.');
+        return '';
+      }
+    }
+    const explicit = /^https?:\/\//i.test(value);
     if (/^(localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?(?:\/|$)/i.test(value)) return webAddress(`http://${value}`);
-    if (/^[^\s/]+\.[^\s/]+(?::\d+)?(?:\/.*)?$/.test(value)) return webAddress(`https://${value}`);
+    if (explicit || /^[^\s/]+\.[^\s/]+(?::\d+)?(?:\/.*)?$/.test(value)) {
+      const address = webAddress(explicit ? value : 'https://' + value);
+      if (!address && mobile) toast('Enter a public HTTPS website.');
+      return address;
+    }
     const engine = state.settings.search || 'Google';
     const base = engine === 'Bing' ? 'https://www.bing.com/search?q=' : engine === 'DuckDuckGo' ? 'https://duckduckgo.com/?q=' : 'https://www.google.com/search?q=';
     return base + encodeURIComponent(value);
@@ -122,6 +235,12 @@
   }
   function createWebview(tab) {
     if (tab.webview || pageNameFor(tab.url) !== 'site') return;
+    if (phone) {
+      tab.native ||= {};
+      tab.loading = true;
+      phoneCommand('load', { id: tab.id, url: tab.url });
+      return;
+    }
     const webview = document.createElement('webview');
     webview.className = 'browser-webview';
     webview.setAttribute('partition', tab.partition || PARTITION);
@@ -208,6 +327,7 @@
       write('history', state.history);
     } else if (!tab.partition) state.closed.unshift({ url: tab.url, title: tab.title, pinned: tab.pinned });
     state.closed = state.closed.slice(0, 20); write('closed', state.closed);
+    if (phone) phoneCommand('discard', { id: tab.id });
     if (tab.webview) { try { tab.webview.remove(); } catch { /* Chromium may already have destroyed it. */ } }
     if (state.active === id) {
       state.active = state.tabs[Math.max(0, index - 1)]?.id || state.tabs[0]?.id || null;
@@ -241,6 +361,10 @@
       node.setAttribute('aria-selected', String(tab.id === state.active)); node.tabIndex = 0;
       if (tab.partition) { node.dataset.agentTab = ''; node.setAttribute('aria-label', `Agent tab: ${tab.title}`); }
       const icon = document.createElement('span'); icon.className = `fav${tab.loading ? ' spin' : ''}`;
+      if (phone && !tab.loading && !tab.fav && (tab.pinned || state.settings.compactTabs)) {
+        icon.textContent = Array.from(tab.title || 'H')[0].toUpperCase();
+        icon.setAttribute('aria-hidden', 'true');
+      }
       if (tab.fav && !tab.loading) { const img = document.createElement('img'); img.alt = ''; img.src = tab.fav; img.onerror = () => { img.remove(); }; icon.appendChild(img); }
       const title = document.createElement('span'); title.className = 't'; title.textContent = tab.title || 'New tab';
       const close = document.createElement('button'); close.className = 'x'; close.type = 'button'; close.textContent = '×'; close.setAttribute('aria-label', `Close ${tab.title || 'tab'}`); close.hidden = tab.pinned;
@@ -258,6 +382,7 @@
       node.addEventListener('drop', event => { event.preventDefault(); moveTab(Number(event.dataTransfer.getData('text/plain')), index); });
       elements.tabs.appendChild(node);
     }
+    if (phone) $('.tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
   function selectTab(id) {
     state.active = id;
@@ -267,19 +392,23 @@
   function syncActive(forceAddress = false) {
     const tab = currentTab(); if (!tab) return;
     const page = pageNameFor(tab.url);
-    if (page === 'site') { state.lastSite = tab.id; createWebview(tab); }
+    if (page === 'site') { state.lastSite = tab.id; if (!phone || !tab.native) createWebview(tab); }
     for (const view of elements.views) view.classList.toggle('on', view.dataset.view === page);
     for (const item of state.tabs) if (item.webview) item.webview.classList.toggle('active', item.id === state.active && page === 'site');
     publishGuest();
     const shownUrl = page === 'site' ? tab.url : '';
     if (forceAddress || document.activeElement !== elements.urlbar) elements.urlbar.value = shownUrl;
     $('#statusUrl').textContent = shownUrl;
-    elements.back.disabled = !tab.ready || !tab.webview.canGoBack();
-    elements.forward.disabled = !tab.ready || !tab.webview.canGoForward();
+    elements.back.disabled = phone ? !tab.native : !tab.ready || !tab.webview.canGoBack();
+    elements.forward.disabled = phone ? !tab.native?.forward : !tab.ready || !tab.webview.canGoForward();
     elements.reload.disabled = !tab.ready;
     elements.reload.title = tab.loading ? 'Stop loading · Esc' : 'Reload · Ctrl+R';
     $('#reload').dataset.stop = String(tab.loading);
     elements.loading.classList.toggle('on', !!tab.loading);
+    if (phone) {
+      document.documentElement.classList.toggle('showing-site', page === 'site');
+      if (tab.failed) toast('This page could not load. Check the address and try Reload.');
+    }
     if (page === 'newtab') paintShortcuts();
     if (page === 'history') paintHistory();
     if (page === 'downloads') paintDownloads();
@@ -289,8 +418,14 @@
   }
   function navigate(url, tab = currentTab()) {
     if (!tab || !url) return;
+    if (phone) document.activeElement?.blur();
     tab.restoring = false;
     if (pageNameFor(url) !== 'site') {
+      if (phone && tab.native) {
+        phoneCommand('discard', { id: tab.id });
+        tab.native = null;
+        tab.ready = false;
+      }
       if (tab.webview) { tab.ready = false; tab.webview.remove(); tab.webview = null; }
       tab.url = url; tab.title = ({ 'hexos://newtab': 'New tab', 'hexos://history': 'History', 'hexos://downloads': 'Downloads', 'hexos://bookmarks': 'Bookmarks', 'hexos://passwords': 'Saved logins', 'hexos://settings': 'Settings' })[url] || 'HexOS Browser';
       tab.loading = false; syncActive(true); persistTabs(); return;
@@ -353,18 +488,24 @@
     return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
   }
   function el(tag, cls, text) { const node = document.createElement(tag); if (cls) node.className = cls; if (text != null) node.textContent = String(text); return node; }
-  function editFields(title, fields, submitText = 'Save') {
+  function editFields(title, fields, submitText = 'Save', detail = '') {
     return new Promise(resolve => {
       const dialog = el('dialog', 'browser-dialog');
       dialog.setAttribute('aria-label', title);
       const form = el('form', 'browser-edit');
       form.method = 'dialog';
       form.appendChild(el('h2', '', title));
+      if (detail) form.appendChild(el('p', '', detail));
       for (const field of fields) {
         const label = el('label', '', field.label);
         const control = el(field.options ? 'select' : 'input');
         control.name = field.name;
-        control.required = true;
+        control.required = !field.optional;
+        if (field.name === 'url') {
+          control.inputMode = 'url';
+          control.autocapitalize = 'none';
+          control.spellcheck = false;
+        }
         if (field.options) {
           for (const choice of field.options) control.appendChild(new Option(choice, choice));
         } else {
@@ -373,12 +514,23 @@
         }
         control.value = field.value || '';
         label.appendChild(control);
+        if (field.validate) {
+          const hint = el('small');
+          hint.id = 'browser-error-' + field.name;
+          hint.setAttribute('role', 'alert');
+          control.setAttribute('aria-describedby', hint.id);
+          control.addEventListener('input', () => {
+            control.removeAttribute('aria-invalid');
+            hint.textContent = '';
+          });
+          label.appendChild(hint);
+        }
         form.appendChild(label);
       }
       const actions = el('div', 'browser-edit-actions');
       const cancel = el('button', 'btn', 'Cancel');
       cancel.type = 'button';
-      cancel.addEventListener('click', () => dialog.close());
+      cancel.addEventListener('click', () => finish(null));
       const save = el('button', 'btn p', submitText);
       save.type = 'submit';
       save.value = 'save';
@@ -386,11 +538,29 @@
       form.appendChild(actions);
       dialog.appendChild(form);
       document.body.appendChild(dialog);
-      dialog.addEventListener('close', () => {
-        const value = dialog.returnValue === 'save' ? Object.fromEntries(new FormData(form)) : null;
+      function finish(value) {
+        if (!dialog.open) return;
+        dialog.close();
         dialog.remove();
         resolve(value);
-      }, { once: true });
+      }
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        const values = Object.fromEntries(new FormData(form));
+        for (const field of fields) {
+          if (!field.validate) continue;
+          const error = field.validate(values[field.name]);
+          if (error) {
+            const input = form.elements.namedItem(field.name);
+            input.setAttribute('aria-invalid', 'true');
+            input.nextElementSibling.textContent = error;
+            input.focus();
+            return;
+          }
+        }
+        finish(values);
+      });
+      dialog.addEventListener('cancel', event => { event.preventDefault(); finish(null); });
       dialog.showModal();
       form.elements[0]?.select?.();
     });
@@ -470,7 +640,10 @@
       });
       row.append(info, open, edit, remove); $('#bookmarkList').appendChild(row);
     }
-    if (state.bookmarks.length === 0) bar.append(el('span', 'bm-empty', 'Bookmarks you add will appear here.'));
+    if (state.bookmarks.length === 0) {
+      bar.append(el('span', 'bm-empty', 'Bookmarks you add will appear here.'));
+      $('#bookmarkList').append(el('div', 'empty-state', 'Select the star beside a website’s address to save it here.'));
+    }
   }
   let passwordRender = 0;
   async function paintPasswords() {
@@ -542,22 +715,30 @@
       toast(filled ? 'Saved login filled on this website.' : 'No visible password field was found on this page.');
     } catch { toast('HexOS could not fill this login on the current page.'); }
   }
-  function editLink(action, title, url) {
-    return editFields(action, [
-      { label: 'Name', name: 'title', value: title, maxLength: 80 },
-      { label: 'Website address', name: 'url', value: url, maxLength: 2048 },
+  async function editLink(action, title, url, bookmarks = false) {
+    const input = await editFields(action, [
+      { label: 'Name (optional)', name: 'title', value: title, maxLength: 80, optional: true },
+      { label: 'Website address', name: 'url', value: url, maxLength: 2048, validate(value) {
+        const address = bookmarkAddress(value);
+        if (!address) return phone ? 'Enter a public HTTPS address, such as example.org.' : 'Enter a website address, such as example.org.';
+        if (bookmarks && address !== bookmarkAddress(url) && state.bookmarks.some(item => webAddress(item.url) === address)) return 'That website is already bookmarked.';
+      } },
     ]);
+    if (input) input.url = bookmarkAddress(input.url);
+    return input;
   }
   function bookmarkAddress(input) {
     const address = input.trim();
+    // Chromium can accept a space in the host. Paths may still contain spaces.
+    const host = address.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/, 1)[0];
+    if (!host || /\s|%20/i.test(host)) return '';
     return webAddress(/^[a-z][a-z0-9+.-]*:\/\//i.test(address) ? address : `https://${address}`);
   }
   async function editBookmark(index) {
     const mark = state.bookmarks[index]; if (!mark) return;
-    const input = await editLink('Edit bookmark', mark.title, mark.url);
+    const input = await editLink('Edit bookmark', mark.title, mark.url, true);
     if (!input) return;
-    const nextUrl = bookmarkAddress(input.url);
-    if (!nextUrl) { toast('Enter a valid website address.'); return; }
+    const nextUrl = input.url;
     const oldId = mark.id || await bookmarkId(mark.url), nextId = await bookmarkId(nextUrl);
     if (oldId !== nextId) state.bookmarkTombstones = [...state.bookmarkTombstones.filter(item => item.id !== oldId), { id: oldId, deletedAt: new Date().toISOString() }].slice(-5000);
     state.bookmarkTombstones = state.bookmarkTombstones.filter(item => item.id !== nextId);
@@ -571,15 +752,13 @@
     const currentUrl = webAddress(tab?.url);
     const existing = state.bookmarks.findIndex(item => webAddress(item.url) === currentUrl);
     if (existing >= 0) { editBookmark(existing); return; }
-    const input = await editLink('Add bookmark', currentUrl ? tab.title : '', currentUrl);
+    const input = await editLink('Add bookmark', currentUrl ? tab.title : '', currentUrl, true);
     if (!input) return;
-    const url = bookmarkAddress(input.url);
-    if (!url) { toast('Enter a valid website address.'); return; }
-    if (state.bookmarks.some(item => webAddress(item.url) === url)) { toast('That website is already bookmarked.'); return; }
-    const title = input.title.trim();
+    const url = input.url;
+    const title = input.title.trim() || new URL(url).hostname;
     const id = await bookmarkId(url);
     state.bookmarkTombstones = state.bookmarkTombstones.filter(item => item.id !== id);
-    state.bookmarks.push({ id, updatedAt: new Date().toISOString(), title: title.trim().slice(0, 80) || url, url, icon: title.trim().slice(0, 1) || '•', color: '#9670ff' });
+    state.bookmarks.push({ id, updatedAt: new Date().toISOString(), title: title.slice(0, 80), url, icon: title[0].toUpperCase(), color: '#9670ff' });
     write('bookmarkTombstones', state.bookmarkTombstones); write('bookmarks', state.bookmarks); paintBookmarks(); toast('Bookmark added to this profile.');
   }
   function paintShortcuts() {
@@ -615,7 +794,7 @@
       menu.appendChild(button);
     }
     if (!embedded) {
-      const add = el('button', 'pi', '＋ Add profile'); add.addEventListener('click', addProfile); menu.appendChild(add);
+      const add = el('button', 'pi', '+ Add profile'); add.addEventListener('click', addProfile); menu.appendChild(add);
     }
     $('#profileAvatar').textContent = state.profile.name.slice(0, 1).toUpperCase();
     $('#profileAvatar').style.setProperty('--ring', THEME[state.profile.color] || THEME.Aurora);
@@ -730,9 +909,9 @@
       if (!themes.value) themes.value = follow.value;
       themes.addEventListener('change', () => saveSetting('theme', themes.value));
       preferenceRow(block, 'Browser theme', 'Match the app or choose a theme for this browser.', themes);
-      addSettingRow(block, 'Toolbar position', 'Follow the HexOS taskbar or place the toolbar above or below the page.', 'barPosition', ['Follow HexOS', 'Top', 'Bottom']);
+      addSettingRow(block, 'Toolbar position', phone ? 'Place the address bar above or below the page.' : 'Follow the HexOS taskbar or place the toolbar above or below the page.', 'barPosition', ['Follow HexOS', 'Top', 'Bottom']);
       for (const [field, label, detail] of [
-        ['addressPill', 'Show address bar', 'When hidden, open it with Ctrl+L or from the browser menu.'],
+        ['addressPill', 'Show address bar', phone ? 'When hidden, select Search or enter an address in the browser menu.' : 'When hidden, open it with Ctrl+L or from the browser menu.'],
         ['newTabSearch', 'Show new-tab search', 'Show the centered search pill on the new tab page.'],
         ['showBookmarks', 'Show bookmarks bar', 'Your bookmarks are always available in Bookmark manager.'],
         ['showHome', 'Show Home button', 'Add a button that opens the new tab page.'],
@@ -776,6 +955,12 @@
     restore.addEventListener('change', () => saveSetting('restoreSession', restore.checked));
     preferenceRow(block, 'Restore tabs on launch', 'Reopen the previous window’s unpinned tabs.', restore);
     content.appendChild(block);
+    if (phone) {
+      const about = el('div', 'set-sec');
+      about.append(el('div', 'set-hd', 'About'), el('div', 'note-box', 'HexOS Browser uses Android System WebView. Pages open on this device.'));
+      content.appendChild(about);
+      return;
+    }
     const sync = el('div', 'set-sec'); sync.append(el('div', 'set-hd', 'Sync and protected media'));
     const note = el('div', 'note-box', 'Google sync is inactive until Google API keys and OAuth client IDs are configured. Widevine is not included. Google controls whether it accepts web sign-in from this browser.'); sync.appendChild(note); content.appendChild(sync);
     const about = el('div', 'set-sec'); about.append(el('div', 'set-hd', 'About')); about.append(el('div', 'note-box', 'HexOS Browser · Electron and Chromium. Electron is MIT licensed; Chromium and its bundled components carry the licenses included with the runtime. HexOS Browser is not affiliated with Google LLC.')); content.appendChild(about);
@@ -786,7 +971,11 @@
   }
   function addSettingRow(parent, label, description, field, values) {
     const select = el('select', 'sel');
-    for (const value of values) { const option = el('option', '', value); option.value = value; select.appendChild(option); }
+    for (const value of values) {
+      const option = el('option', '', phone && value === 'Follow HexOS' ? 'Default (top)' : value);
+      option.value = value;
+      select.appendChild(option);
+    }
     const stored = state.settings[field] || values[0];
     select.value = field === 'startPage' ? (stored === 'google' ? 'Google' : 'HexOS new tab') : field === 'barPosition' ? (stored === 'follow' ? 'Follow HexOS' : stored[0].toUpperCase() + stored.slice(1)) : stored;
     select.addEventListener('change', () => {
@@ -799,7 +988,15 @@
     state.settings[field] = value;
     write('settings', state.settings);
     applyAppearance();
+    if (phone && field === 'compactTabs') { paintedTabs = ''; paintTabs(); }
   }
+  const narrowBrowser = matchMedia('(max-width: 560px)');
+  function updateSearchHints() {
+    const search = state.settings.search || 'Google';
+    $('#newTabQuery').placeholder = 'Search ' + search + ' or type a URL';
+    elements.urlbar.placeholder = narrowBrowser.matches ? 'Search or URL' : phone ? 'Search or type URL' : $('#newTabQuery').placeholder;
+  }
+  narrowBrowser.addEventListener('change', updateSearchHints);
   function applyAppearance() {
     const stored = state.settings.barPosition;
     const position = stored === 'follow' ? (state.profile?.systemBar === 'bottom' ? 'bottom' : 'top') : stored;
@@ -809,6 +1006,7 @@
     $('#addressPill').hidden = !state.settings.addressPill && !elements.win.classList.contains('address-active');
     $('#bookmarkBar').hidden = !state.settings.showBookmarks;
     $('#newTabSearch').hidden = !state.settings.newTabSearch;
+    updateSearchHints();
     $('#browserHome').hidden = !state.settings.showHome;
     $('#shortcuts').hidden = $('#addShortcut').hidden = !state.settings.showShortcuts;
     const root = document.documentElement;
@@ -839,6 +1037,7 @@
     if (hasWallpaper) root.style.setProperty('--browser-wallpaper', `url("${wallpaper}")`);
     else root.style.removeProperty('--browser-wallpaper');
     paintShortcuts();
+    if (phone) requestAnimationFrame(updatePhonePage);
   }
   function showTabMenu(x, y, id) {
     state.tabContext = id;
@@ -851,8 +1050,11 @@
       ...(index > 0 ? [['Move tab left', () => moveTab(index, index - 1)]] : []),
       ...(index >= 0 && index < state.tabs.length - 1 ? [['Move tab right', () => moveTab(index, index + 1)]] : []),
       ['Restore closed tab', () => restoreClosed()], ['Close tab', () => closeTab(id)],
-      ...(pageNameFor(tab.url) === 'site' ? [['Close and forget this page', () => {
-        if (confirm('Close this tab and remove this address from this profile’s history and recently closed tabs?')) closeTab(id, { forget: true });
+      ...(pageNameFor(tab.url) === 'site' ? [['Close and forget this page', async () => {
+        const url = tab.url;
+        const forget = await editFields('Close and forget this page?', [], 'Close and forget',
+          'This removes the address from history and recently closed tabs.');
+        if (forget && tab.url === url) closeTab(id, { forget: true });
       }]] : []),
     ];
     for (const [label, run] of items) { const button = el('button', 'pi', label); button.type = 'button'; button.addEventListener('click', () => { hidePopups(); run(); }); menu.appendChild(button); }
@@ -884,19 +1086,33 @@
   }
   function activeWebview() {
     const tab = currentTab();
+    if (phone && tab?.native) {
+      const send = (action, args) => phoneCommand(action, { id: tab.id, ...args });
+      return {
+        goBack: phoneBack, goForward: () => send('forward'), reload: () => send('reload'), stop: () => send('stop'),
+        findInPage: (text, options) => send('find', { text, ...options }),
+        stopFindInPage: () => send('clearFind')
+      };
+    }
     return tab?.ready ? tab.webview : null;
   }
   function applyZoom(value) {
     state.zoom = Math.min(2, Math.max(.5, value));
     $('#zoomLabel').textContent = `${Math.round(state.zoom * 100)}%`;
+    if (phone) return phoneCommand('zoom', { value: state.zoom });
     for (const tab of state.tabs) if (tab.ready) tab.webview.setZoomFactor(state.zoom);
   }
+  let findTimer;
   function runFind(backward = false) {
+    clearTimeout(findTimer);
+    findTimer = null;
     const webview = activeWebview(); const text = $('#findQuery').value;
-    if (!webview || !text) { $('#findCount').textContent = ''; return; }
+    if (!webview || !text) { webview?.stopFindInPage('clearSelection'); $('#findCount').textContent = ''; return; }
     webview.findInPage(text, { forward: !backward, findNext: state.findOrdinal > 0 }); state.findOrdinal++;
   }
   function toggleFind() {
+    clearTimeout(findTimer);
+    findTimer = null;
     const bar = $('#findBar');
     bar.hidden = !bar.hidden;
     if (!bar.hidden) {
@@ -962,13 +1178,19 @@
       $('#passwordValue').value = ''; toast('Login saved in this profile’s system keyring.'); paintPasswords();
     } catch (error) { toast(error.message || 'This login could not be saved.'); }
   });
-  $('#clearHistory').addEventListener('click', () => { if (!confirm('Clear history for this profile?')) return; state.history = []; write('history', state.history); paintHistory(); paintShortcuts(); });
+  $('#clearHistory').addEventListener('click', async () => {
+    if (!await editFields('Clear browsing history?', [], 'Clear history',
+      'This removes recent pages from this browser. Your open tabs and bookmarks stay.')) return;
+    state.history = [];
+    write('history', state.history);
+    paintHistory();
+    paintShortcuts();
+  });
   $('#clearRecent').addEventListener('click', () => saveSetting('showRecents', false));
   $('#addShortcut').addEventListener('click', async () => {
     const input = await editLink('Add shortcut', '', '');
     if (!input) return;
-    const url = bookmarkAddress(input.url);
-    if (!url) { toast('Enter a valid website address.'); return; }
+    const url = input.url;
     const title = input.title.trim() || new URL(url).hostname;
     state.shortcuts.push({ title: title.slice(0, 48), url, icon: title.slice(0, 1).toUpperCase(), color: '#9670ff' });
     write('shortcuts', state.shortcuts);
@@ -978,7 +1200,16 @@
   $('#findClose').addEventListener('click', toggleFind);
   $('#findNext').addEventListener('click', () => runFind(false));
   $('#findPrev').addEventListener('click', () => runFind(true));
-  $('#findQuery').addEventListener('input', () => { state.findOrdinal = 0; runFind(); });
+  $('#findQuery').addEventListener('input', () => {
+    state.findOrdinal = 0;
+    if (!phone || !$('#findQuery').value) return runFind();
+    clearTimeout(findTimer);
+    $('#findCount').textContent = '';
+    findTimer = setTimeout(runFind, 150);
+  });
+  $('#findQuery').addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); runFind(event.shiftKey); }
+  });
   $('#profileButton').addEventListener('click', toggleProfileMenu);
   $('#menuButton').addEventListener('click', () => showPopup(elements.menu, $('#menuButton')));
   $('#menuAddress').addEventListener('click', () => { hidePopups(); focusAddress(); });
@@ -1006,12 +1237,12 @@
     else if (key === 'w') { event.preventDefault(); if (!event.shiftKey) closeTab(state.active); else if (!embedded) void closeBrowserWindow(); }
     else if (key === 't' && event.shiftKey) { event.preventDefault(); restoreClosed(); }
     else if (key === 'l') { event.preventDefault(); focusAddress(); }
-    else if (key === 'm' && event.shiftKey) { event.preventDefault(); toggleProfileMenu(); }
+    else if (key === 'm' && event.shiftKey && !phone) { event.preventDefault(); toggleProfileMenu(); }
     else if (key === 'r') { event.preventDefault(); webview?.reload(); }
-    else if (key === 'j') { event.preventDefault(); setPage('hexos://downloads'); }
+    else if (key === 'j' && !phone) { event.preventDefault(); setPage('hexos://downloads'); }
     else if (key === 'h') { event.preventDefault(); setPage('hexos://history'); }
     else if (key === 'd') { event.preventDefault(); addBookmark(); }
-    else if (key === 'f') { event.preventDefault(); toggleFind(); }
+    else if (key === 'f' && (!phone || currentTab()?.native)) { event.preventDefault(); toggleFind(); }
     else if (key === 'tab' && state.tabs.length) { event.preventDefault(); const i = state.tabs.findIndex(tab => tab.id === state.active); const next = (i + (event.shiftKey ? state.tabs.length - 1 : 1)) % state.tabs.length; selectTab(state.tabs[next].id); }
     else if (key === '+' || key === '=') { event.preventDefault(); applyZoom(state.zoom + .1); }
     else if (key === '-') { event.preventDefault(); applyZoom(state.zoom - .1); }
@@ -1023,25 +1254,26 @@
   async function closeBrowserWindow() {
     hidePopups();
     persistTabs();
+    if (phone) return phoneCommand('close');
     try { await window.hexosBrowser.closeWindow(); }
     catch { toast('Could not close this window. Use Alt+F4 to close it.'); }
   }
   $('#closeWindow').addEventListener('click', closeBrowserWindow);
   $('#closeWindowMenu').addEventListener('click', closeBrowserWindow);
-  window.hexosBrowser.onOpenUrl(url => { if (/^https?:\/\//i.test(url)) openTab(url); });
-  window.hexosBrowser.onGuestShortcut(input => handleShortcut({ ...input, preventDefault() {} }));
-  window.hexosBrowser.onSystemAppearance(({ bar, theme, workspaceTheme: selected }) => {
+  window.hexosBrowser?.onOpenUrl(url => { if (/^https?:\/\//i.test(url)) openTab(url); });
+  window.hexosBrowser?.onGuestShortcut(input => handleShortcut({ ...input, preventDefault() {} }));
+  window.hexosBrowser?.onSystemAppearance(({ bar, theme, workspaceTheme: selected }) => {
     if (embedded && Object.hasOwn(WORKSPACE_THEMES, selected)) workspaceTheme = selected;
     else if (!embedded && state.profile) Object.assign(state.profile, { systemBar: bar, systemTheme: theme });
     applyAppearance();
   });
-  window.hexosBrowser.onDownload(update => {
+  window.hexosBrowser?.onDownload(update => {
     const index = state.downloads.findIndex(item => item.id === update.id);
     if (index >= 0) state.downloads[index] = update; else state.downloads.push(update);
     state.downloads = state.downloads.slice(-200); write('downloads', state.downloads); paintDownloads();
     if (update.state === 'completed') toast(`Downloaded ${update.filename}`);
   });
-  window.hexosBrowser.onWindowState(({ maximized }) => {
+  window.hexosBrowser?.onWindowState(({ maximized }) => {
     const label = maximized ? 'Restore' : 'Maximize';
     $('#maximize').title = label;
     $('#maximize').setAttribute('aria-label', label);
@@ -1068,7 +1300,7 @@
     if (!tab.ready || tab.loading || !tab.webview) throw new Error('The page is still loading. Check browser.tabs before reading it.');
     return window.hexosBrowser.pageAction(tab.webview.getWebContentsId(), partition, operation, input.snapshot, input.ref);
   }
-  window.hexosBrowser.onAgentRequest(async ({ id, operation, tabId, input }) => {
+  window.hexosBrowser?.onAgentRequest(async ({ id, operation, tabId, input }) => {
     if (!state.profile || !currentTab()) { window.hexosBrowser.replyToAgent(id, { error: 'The browser is starting.' }); return; }
     if (embedded) {
       try { window.hexosBrowser.replyToAgent(id, await embeddedAgentAction(operation, input)); }
@@ -1085,8 +1317,14 @@
   });
 
   async function start() {
-    state.profile = await window.hexosBrowser.currentProfile();
-    state.profileList = await window.hexosBrowser.profiles();
+    if (phone) {
+      setupPhone();
+      state.profile = { name: query.get('window') === 'work' ? 'Work' : 'Chat', color: 'Aurora' };
+      state.profileList = [state.profile];
+    } else {
+      state.profile = await window.hexosBrowser.currentProfile();
+      state.profileList = await window.hexosBrowser.profiles();
+    }
     if (state.profile.offscreen) {
       $('#openDownloads').hidden = true;
       new ResizeObserver(publishGuest).observe(elements.webviews);
@@ -1095,7 +1333,7 @@
     const now = new Date(); $('#clock').textContent = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     $('#date').textContent = now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
     setInterval(() => { const date = new Date(); $('#clock').textContent = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }, 60_000);
-    window.hexosBrowser.downloads().then(items => { if (Array.isArray(items)) { for (const item of items) { const index = state.downloads.findIndex(old => old.id === item.id); if (index < 0) state.downloads.push(item); else state.downloads[index] = item; } paintDownloads(); } });
+    window.hexosBrowser?.downloads().then(items => { if (Array.isArray(items)) { for (const item of items) { const index = state.downloads.findIndex(old => old.id === item.id); if (index < 0) state.downloads.push(item); else state.downloads[index] = item; } paintDownloads(); } });
     const saved = userVisits('tabs').filter(tab => state.settings.restoreSession || tab.pinned);
     if (saved.length) {
       const tabs = saved.slice(-30);
@@ -1111,9 +1349,13 @@
     const openDownloads = $('#openDownloads'); openDownloads.title = embedded ? 'Open the desktop Downloads folder' : 'Downloads for this browser profile';
   }
   window.addEventListener('beforeunload', () => { if (state.tabs.length) persistTabs(); });
-  start().then(() => { if (embedded) window.hexosBrowser.embeddedReady(); }).catch(error => {
+  start().then(() => {
+    if (phone) phoneCommand('ready');
+    else if (embedded) window.hexosBrowser.embeddedReady();
+  }).catch(error => {
     const message = error.message || 'HexOS Browser could not start.';
-    if (embedded) window.hexosBrowser.embeddedReady(message);
+    if (phone) phoneCommand('failed');
+    else if (embedded) window.hexosBrowser.embeddedReady(message);
     else toast(message);
   });
 })();

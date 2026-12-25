@@ -20,8 +20,17 @@
   const routeStatus = document.getElementById('vmRouteStatus');
   const androidRemote = document.getElementById('vmAndroidRemote');
   const androidNative = window.Capacitor?.getPlatform?.() === 'android';
+  function showSteamOsRequirements() {
+    if (!steamOsHostStatus) return;
+    steamOsHostStatus.textContent = 'SteamOS needs a Windows host to run the virtual machine. Game files and disk images stay on that host.';
+    const instructions = steamOsHostStatus.nextElementSibling;
+    if (instructions?.tagName === 'P') instructions.hidden = true;
+    if (!steamOsPanel.querySelector('[data-guide="games"]')) {
+      steamOsHostStatus.insertAdjacentHTML('afterend', '<button type="button" class="secondary-button" data-action="open-guide-topic" data-guide="games">SteamOS setup guide</button>');
+    }
+  }
   if (androidNative) {
-    steamOsHostStatus.textContent = 'Open SteamOS on your HexiGrid Windows host to use SteamOS VMs.';
+    showSteamOsRequirements();
     start.hidden = stop.hidden = true;
     document.getElementById('vmImportControls').hidden = true;
     document.getElementById('vmLibraryPanel').hidden = true;
@@ -46,13 +55,13 @@
       try {
         const host = await plugin.localVmStatus();
         local.hidden = !host.available;
-        heading.textContent = host.available ? 'Linux on this phone' : 'Your PC-hosted virtual machine';
+        heading.textContent = host.available ? 'Linux on this phone' : 'Virtual machines';
         heading.nextElementSibling.textContent = host.available
           ? 'Android opens its Linux environment and guides the first download. HexOS is available on your PC.'
-          : 'Open a saved PC workspace below to manage its virtual machines.';
+          : 'You can also manage a virtual machine on a connected computer.';
         status.textContent = host.available ? 'On-device Linux VM available' : host.avf
           ? 'If your device offers Linux development environment in Developer options, enable it for local Linux.'
-          : 'Use a PC on your tailnet for VM hosting.';
+          : 'This device does not offer Android’s Linux VM.';
       } catch {
         local.hidden = true;
         status.textContent = 'Local VM support could not be checked. You can still use a PC on your tailnet.';
@@ -428,10 +437,22 @@
   if (!picker) steamOsFile.hidden = false;
   function currentVmPage() {
     if (document.hidden) return null;
-    if (page.getClientRects().length) return page;
+    if (page.getClientRects().length) {
+      if (!isStandaloneBrowser()) return page;
+      // A standalone PWA has no VM server. Do not poll a nonexistent endpoint or offer dead import buttons.
+      status.textContent = 'Computer required';
+      document.getElementById('vmIntegrationHeading').textContent = 'Open HexOS on your computer';
+      document.querySelector('#vmIntegrationHeading + p').textContent =
+        'On your Windows computer, open HexiGrid → Work → HexOS. This browser workspace cannot run virtual machines.';
+      for (const section of [page.querySelector('.vm-integration-details'), document.getElementById('hexosResourceSettings'),
+        document.getElementById('vmLibraryPanel'), requirementForm.closest('section'), document.getElementById('vmGuestTools')]) {
+        if (section) section.hidden = true;
+      }
+      return null;
+    }
     if (steamOsPage.getClientRects().length) {
       if (!isStandaloneBrowser()) return steamOsPage;
-      steamOsHostStatus.textContent = 'Open SteamOS on your HexiGrid Windows host to use SteamOS VMs.';
+      showSteamOsRequirements();
     }
     return null;
   }

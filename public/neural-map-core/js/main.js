@@ -11,6 +11,15 @@
     const W = window.innerWidth, H = window.innerHeight;
     if (!W || !H) return;
     cam.resize(W, H);
+    // Center the projection (including hit tests) in the space between the phone toolbars.
+    if (W <= 700) {
+      const top = document.querySelector('#legend > summary')?.getBoundingClientRect().bottom;
+      const bottom = document.querySelector('#hud-bl summary')?.getBoundingClientRect().top;
+      if (bottom > top + 90) {
+        cam.CY = (top + bottom) / 2;
+        cam.viewportScale = Math.min(cam.viewportScale, Math.max(0.5, (bottom - top) / 310));
+      }
+    }
     renderer.resize(W, H);
     slime.resize(W, H);
   }

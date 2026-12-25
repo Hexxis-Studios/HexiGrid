@@ -261,12 +261,19 @@ function agentListLabel(item, nameCounts) {
 function providerUsesAccountSignIn(item) {
   return ['chatgpt-plan', 'grok-oauth', 'huggingface-oauth'].includes(item.apiStyle);
 }
+function providerKeyRequired(address, invalidAddress = false) {
+  try { return ['opencode.ai', 'api.openai.com', 'api.anthropic.com', 'generativelanguage.googleapis.com', 'router.huggingface.co', 'api.deepseek.com', 'api.z.ai', 'api.x.ai'].includes(new URL(address).hostname.toLowerCase()); }
+  catch { return invalidAddress; }
+}
+function providerNeedsKey(item) {
+  return !item.invalid && !item.local && item.kind !== 'browser-webllm' && !item.hasKey &&
+    !providerUsesAccountSignIn(item) && providerKeyRequired(item.baseUrl);
+}
 function providerCanAnswer(item) {
   if (item.invalid || item.requiresLocalApproval) return false;
   if (providerUsesAccountSignIn(item)) return item.hasKey === true;
   if (item.kind === 'browser-webllm' || item.local || item.hasKey) return true;
-  try { return !['opencode.ai', 'api.openai.com', 'api.anthropic.com', 'generativelanguage.googleapis.com', 'router.huggingface.co', 'api.deepseek.com', 'api.z.ai', 'api.x.ai'].includes(new URL(item.baseUrl).hostname.toLowerCase()); }
-  catch { return false; }
+  return !providerKeyRequired(item.baseUrl, true);
 }
 function activeRoom() { return state.data.rooms.find((room) => room.id === state.activeRoomId && !room.archived) || state.data.rooms.find((room) => !room.archived); }
 function approvalProfile(profileId) { return state.data.policyCatalog.approvalProfiles.find((profile) => profile.id === profileId); }
@@ -598,9 +605,14 @@ function renderDeviceNotice() {
   const isPhone = document.body.classList.contains("mobile-device");
   const notice = $("#deviceNotice");
   if (!isPhone || sessionStorage.getItem("hexigrid-device-notice") === "hidden") return notice.classList.add("hidden");
+  const local = isStandaloneBrowser();
   const messages = {
-    workspace: window.HexiGridAndroidWorkspace ? "Choose a text file on this device to edit it. Agent file access and commands are not yet available here." : "Files and commands run on the linked HexiGrid computer. Your phone safely controls them from here.",
-    models: window.HexiGridAndroidProviderHttp ? "Open Manage AI connections to sign in to a provider, add an API key or set up a local model." : "Local AI models run on the linked computer. Your phone can still choose and use them.",
+    workspace: window.HexiGridAndroidWorkspace ? "Choose a text file on this device to edit it. Agent file access and commands are not yet available here." : local
+      ? "Workspace files are saved in this browser. Choose New workspace file to start writing here."
+      : "Files and commands run on the linked HexiGrid computer. Your phone controls them from here.",
+    models: window.HexiGridAndroidProviderHttp ? "Open Manage AI connections to sign in to a provider, add an API key or set up a local model." : local
+      ? "Manage AI connections lets you connect a provider or choose an on-device model for this browser."
+      : "Local AI models run on the linked computer. Your phone can still choose and use them.",
     setup: "Use this device on its own or sign in with the same Google account to sync your workspace. Sign in to your AI providers on each device."
   };
   if (!messages[state.activeView]) return notice.classList.add('hidden');
@@ -811,6 +823,32 @@ function setMobileNavigation(open, { restoreFocus = true, trigger } = {}) {
 
 window.addEventListener('hexigrid:android-close-drawer', () => setMobileNavigation(false));
 
+// Android Back dismisses the foreground surface before stepping through view history.
+window.HexiGridAndroidBack = () => {
+  if (document.querySelector('#authGate:not(.hidden)')) return 'root';
+  const dialog = document.activeElement?.closest?.('dialog[open]') || document.querySelector('dialog[open]');
+  if (dialog) {
+    if (dialog.requestClose) dialog.requestClose();
+    else if (dialog.dispatchEvent(new Event('cancel', { cancelable:true }))) dialog.close();
+  } else if (document.querySelector('#guideDrawer:not(.hidden)')) closeGuideTopic();
+  else if (document.querySelector('#agentModal:not(.hidden)')) closeAgentModal();
+  else if (document.querySelector('#onboarding:not(.hidden)')) return 'root';
+  else {
+    const menu = document.querySelector('.active-view :is(#chatActions, #chatApprovals, #roomActions)[open]');
+    if (menu) {
+      menu.open = false;
+      menu.querySelector('summary')?.focus({ preventScroll:true });
+    } else if (document.querySelector('.active-view [data-agent-message-actions]:not([hidden])')) {
+      window.HexiGridChatActions.closeAgentMessageActions();
+    } else {
+      const list = document.querySelector('#view-room.active-view .mobile-show-chat [data-action="show-room-list"]');
+      if (!list?.getClientRects().length) return false;
+      list.click();
+    }
+  }
+  return true;
+};
+
 function setSidebarCollapsed(collapsed, { persist = true } = {}) {
   const mobile = window.matchMedia('(max-width: 900px)').matches;
   const compact = !mobile && Boolean(collapsed);
@@ -908,15 +946,16 @@ function showView(view, { updateHistory = true, refreshMapSnapshot = true, conne
     activity: 'Activity', usage: 'AI usage', providers: 'Add connection', tasks: 'Tasks',
     integrations: 'Paired agents', 'agent-records': 'Agent records', 'ilands-runner': 'iLands Runner', 'setup-prompts': 'Setup prompts',
     'connected-browsers': 'Connected browsers', 'device-sharing': 'Device sharing', tailscale: 'Tailscale', 'google-drive': 'Google Drive',
-    'image-generator': 'Image generator', 'mcp-servers': 'MCP servers', plugins: 'Plugins', hexikeys: 'HexiKeys',
+    'image-generator': 'Image generator', github: 'GitHub', discord: 'Discord', 'mcp-servers': 'MCP servers', plugins: 'Plugins', hexikeys: 'HexiKeys',
     guide: 'Help', settings: 'Settings'
   };
   const viewTitle = selectedMapType?.label || titles[view] || destination?.dataset.connectionTitle || PRODUCT.name;
   $("#viewTitle").textContent = viewTitle;
+  $("#mobileViewTitle").textContent = viewTitle === PRODUCT.name ? "" : viewTitle;
   if (view === 'guide') renderGuide();
   const refreshButton = $('#refreshBtn');
   if (refreshButton) {
-    refreshButton.hidden = view === 'browser' || (phone &&
+    refreshButton.hidden = view === 'browser' || (view === 'virtual-computer' && isStandaloneBrowser() && !window.HexiGridAndroidComputers) || (phone &&
       (view === 'steamos' || (view === 'games' && !window.hexigridDesktop?.games)));
     const refreshLabel = view === 'overview' ? 'Refresh dashboard'
       : view === 'neural' ? 'Refresh Neural Map and linked sources'
@@ -1106,8 +1145,13 @@ async function askAssistant(event) {
   const content = input.value.trim();
   if (!content) return;
   const messages = $("#assistantMessages");
+  messages.querySelector('.assistant-welcome')?.remove();
   messages.insertAdjacentHTML("beforeend", `<div class="assistant-message owner"><strong>You</strong><br>${escapeHtml(content)}</div>`);
   input.value = ""; input.disabled = true;
+  const submit = event.currentTarget.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  messages.setAttribute('aria-busy', 'true');
+  messages.scrollTop = messages.scrollHeight;
   try {
     const modelId = state.data.settings.assistantModel ?? state.data.settings.model;
     const selected = modelInfo(modelId);
@@ -1129,7 +1173,11 @@ async function askAssistant(event) {
       : 'Check the connection or choose another available model below, then retry.';
     messages.insertAdjacentHTML("beforeend", `<div class="assistant-message error-message"><strong>Unavailable</strong><br>${escapeHtml(error.message)}<br>${retryAdvice} Your request is kept in the input.</div>`);
   }
-  finally { input.disabled = false; messages.scrollTop = messages.scrollHeight; }
+  finally {
+    input.disabled = submit.disabled = false;
+    messages.removeAttribute('aria-busy');
+    messages.scrollTop = messages.scrollHeight;
+  }
 }
 
 
@@ -1344,8 +1392,6 @@ async function refreshWorkspace() {
     if (!memoryLearningResumePending) memoryLearningResumeMessage = '';
     window.HexiGridConnectivity?.markOnline();
     document.body.classList.toggle('standalone-browser', isStandaloneBrowser());
-    const taskDraft = document.querySelector('#chatActions [data-task-from-chat]');
-    if (taskDraft) taskDraft.hidden = isStandaloneBrowser();
     if (!activeRoom()) state.activeRoomId = state.data.rooms[0]?.id;
     renderAll();
     startIncomingVoiceCallMonitor();
@@ -1919,6 +1965,23 @@ $("#chatForm").addEventListener("submit", sendChat);
 $("#chatInput").addEventListener("keydown", handleChatComposerKeydown);
 $("#chatInput").addEventListener("input", rememberChatDraftProject);
 let mobileEditorFrame = 0;
+// Remember the position before the keyboard or a split pane takes space.
+// Reading an older reply must not cause a jump to the newest message.
+const editorMessages = $('#messageList');
+let followingLatest = true;
+function rememberChatPosition() {
+  if (editorMessages.clientHeight) {
+    followingLatest = editorMessages.scrollHeight - editorMessages.scrollTop - editorMessages.clientHeight <= 8;
+  }
+}
+function keepLatestVisible() {
+  if (followingLatest && editorMessages.clientHeight && window.matchMedia('(max-width:900px)').matches) {
+    editorMessages.scrollTop = editorMessages.scrollHeight;
+  }
+}
+editorMessages.addEventListener('scroll', rememberChatPosition, { passive:true });
+$('#chatInput').addEventListener('focus', rememberChatPosition);
+if (typeof ResizeObserver === 'function') new ResizeObserver(keepLatestVisible).observe(editorMessages);
 function syncMobileEditorViewport() {
   if (mobileEditorFrame) return;
   mobileEditorFrame = requestAnimationFrame(() => {
@@ -1941,6 +2004,14 @@ function syncMobileEditorViewport() {
       root.style.removeProperty('--mobile-editor-top');
     }
     const field = document.activeElement;
+    if (mobile && unzoomed && field?.id === 'chatInput') keepLatestVisible();
+    const keyEditor = field?.closest('.provider-key-editor');
+    if (mobile && unzoomed && keyEditor) {
+      const bounds = keyEditor.getBoundingClientRect();
+      const footer = document.querySelector('.mobile-bottom-nav')?.getBoundingClientRect();
+      const bottom = Math.min((viewport?.offsetTop || 0) + height, footer?.height ? footer.top : Infinity);
+      if (bounds.bottom > bottom && bounds.height + 80 < height) keyEditor.scrollIntoView({ block: 'start' });
+    }
     const scrollPane = field?.closest('#agentModal:not(.hidden) .agent-profile-body');
     if (!mobile || !unzoomed || height > 550 || !scrollPane) return;
     const bounds = field.getBoundingClientRect();
@@ -2055,6 +2126,12 @@ function refreshChangedMemory(preserveStatus = false) {
   refreshChangedMemoryList('memory', preserveStatus);
 }
 let linkedKnowledgeRefreshTimer;
+window.addEventListener('hexigrid:tasks-changed', event => {
+  if (!state.workspaceLoaded) return;
+  if (event.detail) return notify(event.detail, true);
+  refresh().catch(error => notify(error.message, true));
+});
+
 window.addEventListener('hexigrid:memory-changed', () => {
   scheduleNeuralRecordRefresh();
   if (state.workspaceLoaded) refreshLinkedWorkspaceFiles(true);

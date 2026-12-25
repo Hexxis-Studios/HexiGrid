@@ -94,7 +94,7 @@ function updateTaskSchedule() {
   if (deliveryControl) deliveryControl.disabled = taskFormSaving || taskChatDeliveryAvailable !== true;
   const conversation = document.querySelector('#taskConversationField');
   const destination = state.data?.rooms?.find(room => room.id === deliveryControl?.value);
-  if (conversation) conversation.hidden = assignment || webhookMode || schedule !== 'initiative' || !(destination?.agentIds?.length > 1);
+  if (conversation) conversation.hidden = standaloneTaskView() || assignment || webhookMode || schedule !== 'initiative' || !(destination?.agentIds?.length > 1);
   const starting = conversation && !conversation.hidden && document.querySelector('#taskConversation')?.checked;
   const deliveryHelp = deliveryField?.querySelector('small');
   if (deliveryHelp) deliveryHelp.textContent = taskChatDeliveryAvailable === true
@@ -112,11 +112,11 @@ function updateTaskSchedule() {
   const reviewer = document.querySelector('#taskReviewer');
   const assignee = document.querySelector('#taskAgent');
   const webhookModeField = document.querySelector('#taskWebhookModeField');
-  if (webhookModeField) webhookModeField.hidden = assignment || Boolean(editingTaskId);
+  if (webhookModeField) webhookModeField.hidden = standaloneTaskView() || assignment || Boolean(editingTaskId);
   if (scheduleField) scheduleField.hidden = assignment || webhookMode;
   if (assigneeField) assigneeField.hidden = openBoard;
   if (assignee) assignee.required = !openBoard;
-  if (assignmentModeField) assignmentModeField.hidden = !assignment;
+  if (assignmentModeField) assignmentModeField.hidden = standaloneTaskView() || !assignment;
   if (specialtyField) specialtyField.hidden = !openBoard;
   if (reviewerField) reviewerField.hidden = !assignment;
   const acceptanceField = document.querySelector('#taskAcceptanceField');
@@ -360,10 +360,8 @@ function cancelTaskEdit({ saved = false } = {}) {
 function standaloneTaskView() {
   return typeof isStandaloneBrowser === 'function' && isStandaloneBrowser();
 }
-const taskHostHelp = 'Create and run tasks in Work → Tasks on a computer running HexiGrid. Keep that computer awake for scheduled runs. This device can still use Chat independently.';
 
 function draftTaskFromGoal() {
-  if (standaloneTaskView()) return notify(taskHostHelp);
   if (taskFormSaving) return;
   if (editingTaskId) { document.querySelector('#taskFeedback').textContent = 'Save or cancel editing before drafting another task.'; return; }
   const goal = state.data?.settings?.activeGoal;
@@ -406,7 +404,6 @@ function draftTaskFromGoal() {
 }
 
 function draftTaskFromChat() {
-  if (standaloneTaskView()) return notify(taskHostHelp);
   const text = document.querySelector('#chatInput').value.trim();
   if (!text) { notify('Write the task instructions in the chat box first.'); return; }
   if (text.length > 12000) { notify('Shorten the task instructions to 12,000 characters or fewer.'); return; }
@@ -447,7 +444,6 @@ document.addEventListener('focusout', () => { if (pendingTaskViewRefresh) setTim
 document.addEventListener('visibilitychange', refreshTaskViewAfterSync);
 
 function checkTaskScheduleCapabilities(force = false) {
-  if (standaloneTaskView()) return Promise.resolve();
   if (taskChatDeliveryCheck) return taskChatDeliveryCheck;
   if (force || taskChatDeliveryAvailable === null) {
     taskScheduleCheckFailed = false;
@@ -477,20 +473,13 @@ function renderTasks() {
   if (workbench) {
     const standalone = standaloneTaskView();
     const intro = document.querySelector('#view-tasks .page-intro');
-    workbench.hidden = standalone;
-    workbench.classList.toggle('hidden', standalone);
-    intro.querySelector('.status-badge').textContent = standalone ? 'DESKTOP' : 'TASK WORKBOARD';
-    intro.querySelector('[data-control-action="emergency-stop"]').classList.toggle('hidden', standalone);
-    let notice = document.querySelector('#taskHostHelp');
-    if (standalone && !notice) {
-      notice = document.createElement('p');
-      notice.id = 'taskHostHelp';
-      notice.className = 'panel';
-      notice.textContent = taskHostHelp;
-      intro.after(notice);
+    intro.querySelector('.status-badge').textContent = standalone ? 'THIS DEVICE' : 'TASK WORKBOARD';
+    if (standalone) {
+      const pause = intro.querySelector('[data-control-action="emergency-stop"]');
+      pause.textContent = 'Pause all tasks';
+      pause.title = 'Pause all tasks on this device';
+      pause.hidden = !state.data?.tasks?.some(task => ['running', 'waiting_approval'].includes(task.status) || task.active);
     }
-    if (notice) notice.hidden = !standalone;
-    if (standalone) return;
   }
   const quiet = document.querySelector('#taskQuietHours');
   if (quiet?.dataset && state.data?.settings) {
@@ -507,7 +496,8 @@ function renderTasks() {
   if (backgroundPolicy && state.data?.settings) {
     const settings = state.data.settings;
     const approvals = state.data.policyCatalog?.approvalProfiles.find(item => item.id === settings.approvalPolicy);
-    if (approvals) backgroundPolicy.textContent = `Tasks use each agent’s access. The workspace default is ${approvals.label}.`;
+    if (approvals) backgroundPolicy.textContent = `Tasks use each agent’s access. The workspace default is ${approvals.label}.` +
+      (standaloneTaskView() ? ' Schedules run here while HexiGrid is open and unlocked. Missed runs resume once when you return.' : '');
   }
   const activeGoal = state.data?.settings?.activeGoal;
   const goal = String(activeGoal?.title || '').trim();
@@ -1037,6 +1027,15 @@ document.addEventListener('click', async (event) => {
   const button = event.target.closest('[data-control-action="emergency-stop"]');
   if (!button) return;
   event.stopImmediatePropagation();
+  if (standaloneTaskView() && button.closest('#view-tasks')) {
+    const accepted = await window.hexigridModal?.({ title: 'Pause all tasks?', message: 'Stop current task runs and pause schedules on this device. You can resume them individually.', accept: 'Pause all tasks' });
+    if (accepted) try {
+      const { pausedTasks } = await api('/api/tasks/pause-all', { method:'POST', body:'{}' });
+      await refresh();
+      notify(pausedTasks ? `Paused ${pausedTasks} task${pausedTasks === 1 ? '' : 's'}.` : 'No active tasks.');
+    } catch (error) { notify(error.message, true); }
+    return;
+  }
   const accepted = window.hexigridModal && await window.hexigridModal({ title: 'Stop all autonomous work?', message: 'This pauses tasks and automatic memory learning, cancels active replies and tool jobs, stops managed Runners, and ends computer access and live calls. Nothing is deleted. Resume only the work and access you want afterward.', accept: 'Stop everything', danger: true });
   if (!accepted) return;
   try {

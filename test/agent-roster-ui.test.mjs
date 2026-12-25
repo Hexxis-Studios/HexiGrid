@@ -434,16 +434,24 @@ test('overview excludes pooled profiles with expired or unreported account statu
   assert.equal(nodes.get('#metricConnected').textContent, '1');
 });
 
-test('the shared status distinguishes a synced account, model policy, and a host-only agent', () => {
+test('the shared status distinguishes a synced account, model policy, and a host-only agent', async () => {
   const modelId = 'provider:grok-account:org/model:revision';
   const provider = { id: 'grok-account', apiStyle: 'grok-oauth', hasKey: false };
   const state = { data: { providers: [provider], agentLinks: [], bridge: { standaloneBrowser: true } } };
   let allowed = true;
   const context = { state, window: {}, modelInfo: () => provider.hasKey ? { id: modelId } : undefined,
-    modelAllowedByPreference: () => allowed, providerUsesAccountSignIn: item => item.apiStyle === 'grok-oauth' };
+    modelAllowedByPreference: () => allowed, URL };
+  const app = await fs.readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  vm.runInNewContext(await fs.readFile(new URL('../public/connection-diagnostics.js', import.meta.url), 'utf8') +
+    app.slice(app.indexOf('function providerUsesAccountSignIn('), app.indexOf('function activeRoom(')), context);
   const status = vm.runInNewContext(`${helpers}\nagentRosterConnectionState`, context);
   const agent = { id: 'qa', transport: 'browser', status: 'local_ready', model: modelId };
   assert.equal(status(agent).label, 'Sign-in needed');
+  Object.assign(provider, { apiStyle: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', requiresLocalApproval: true });
+  assert.equal(status(agent).label, 'Key needed');
+  provider.baseUrl = 'https://example.org';
+  assert.equal(status(agent).label, 'Confirm on device');
+  Object.assign(provider, { apiStyle: 'grok-oauth', requiresLocalApproval: false });
   provider.hasKey = true;
   assert.equal(status(agent).health, 'ready');
   allowed = false;

@@ -260,7 +260,7 @@ function renderGoogleSummary() {
       !enabled ? 'Off' : waiting ? `${waiting} pending` : lastWorkspaceSyncAt ? 'Synced' : 'On';
   }
   const summary = connected && enabled && waiting && !offline && !conflicting && !issue
-    ? `${waiting} saved ${waiting === 1 ? 'record is' : 'records are'} waiting for the matching agent profile. ${partialSyncDetail}HexiGrid will retry automatically when the original profile returns. A new profile with the same name cannot receive these records.`
+    ? `${waiting} ${waiting === 1 ? 'record is waiting for its original agent profile' : 'records are waiting for their original agent profiles'}. ${partialSyncDetail}HexiGrid will retry automatically. A new profile with the same name can’t receive these records.`
     : status;
   const message = connected && lastWorkspaceSyncAt
     ? `${summary} ${waiting ? 'Last complete sync' : 'Last successful sync'} on this device: ${new Date(lastWorkspaceSyncAt).toLocaleString()}.` : summary;
@@ -289,7 +289,7 @@ function renderGoogleSummary() {
   if (detail && detail.textContent !== message) detail.textContent = message;
   const progress = document.querySelector('#mobileWorkspaceProgress');
   if (progress) progress.hidden = !(connected && window.HexiGridGoogle?.native && busy && !offline &&
-    settings?.sync?.googleWorkspaceRestoreAvailable && !lastWorkspaceSyncAt && !issue && !conflicting);
+    settings?.sync?.googleWorkspaceRestoreAvailable && !lastWorkspaceSyncAt && !waiting && !issue && !conflicting);
   const review = document.querySelector('#googleWorkspaceReview');
   if (connected && review) setAction(review);
   const badge = document.querySelector('#googleSummaryBadge');
@@ -926,11 +926,10 @@ async function syncGoogleAgentProfiles(interactive = true, workspaceRecord) {
     }
     const approved = interactive || (managed && !current.enabled);
     checkAccount();
-    feedback('Syncing encrypted agent profiles…');
+    if (interactive || !managed) feedback('Syncing encrypted agent profiles…');
     const drive = await openWorkspaceProfileDrive({ account, google, headers, interactive, approved, checkAccount, managed });
     checkAccount();
     workspaceSyncIssue = '';
-    feedback('Syncing encrypted agent profiles…');
     const cloud = Object.fromEntries(['listRevisions', 'readRevision', 'reserveRevision', 'publishRevision'].map(method => [method, (...args) => {
       checkAccount();
       return drive[method](...args);
@@ -971,7 +970,7 @@ async function syncGoogleAgentProfiles(interactive = true, workspaceRecord) {
     }
     if (interactive || result.local?.version !== current.version) await refresh({ afterWrite: true });
     checkAccount();
-    feedback(managed ? 'Syncing workspace records…' : !saved ? 'Agent profiles synced. This device could not save the sync password for next time.'
+    if (interactive || !managed) feedback(managed ? 'Syncing workspace records…' : !saved ? 'Agent profiles synced. This device could not save the sync password for next time.'
       : result.status === 'local-edits-pending' ? 'Profiles synced. A local edit is still waiting to sync.' : 'Agent profiles synced.');
     let workspaceRecordsStatus;
     if (managed) {
@@ -1022,16 +1021,11 @@ async function syncGoogleAgentProfiles(interactive = true, workspaceRecord) {
         else if (result.status === 'local-edits-pending') feedback('A local profile edit is still waiting to sync.');
         else if (completed) {
           checkAccount();
-          const notes = [];
-          if (waiting) notes.push(waiting === 1 ? 'One saved record is waiting for its original agent profile.' :
-            `${waiting} saved records are waiting for their original agent profiles.`);
-          if (waiting && waitingTypes) notes.push(`Still in Drive — ${waitingTypes}. Other records can still sync.`);
+          // The Drive summary already shows the timestamp and any pending records.
           if (keptModels.length) {
             const label = keptModels.length === 1 ? state.data?.agents?.find(a => a.id === keptModels[0])?.name || 'One agent' : keptModels.length + ' agents';
-            notes.push(`${label} kept the connection on this device. Drive model settings are unchanged.`);
-          }
-          feedback(waiting ? notes.join(' ') + ' HexiGrid will retry automatically.' :
-            notes.length ? 'Workspace synced. ' + notes.join(' ') : 'Workspace records and agent profiles synced.');
+            feedback(`${label} kept the connection on this device. Drive model settings are unchanged.`);
+          } else feedback('');
         }
       } catch (error) {
         checkAccount();

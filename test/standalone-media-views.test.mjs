@@ -135,9 +135,21 @@ test('standalone creation cards, linked attachments and bounded downloads use on
     assert.equal(setupHelp('image', options).connectionKind, 'api');
   }
   assert.equal(setupHelp('video', { grok: true }).view, 'connect-grok');
+  assert.match(setupHelp('video', { grok: true }).text, /grok-imagine-video.*Gemini/);
+  assert.match(setupHelp('image', { grok: true }).text, /grok-imagine-image.*OpenAI and Gemini/);
+  assert.equal(setupHelp('music').label, 'Open Gemini API setup');
   assert.equal(setupHelp('video').connectionKind, 'api');
   assert.equal(setupHelp('music').connectionKind, 'api');
   assert.equal(setupHelp('image', { blocked: true }).view, 'models');
+  const setupViews = (kind, options) => Array.from(creations.setupOptions(kind, setupHelp(kind, options)),
+    item => [item.view, item.connectionKind]);
+  assert.deepEqual(setupViews('image', { standalone:true }), [
+    ['connect-openai','api'], ['connect-gemini','api'], ['connect-grok','api']
+  ]);
+  assert.deepEqual(setupViews('video', { grok:true }), [['connect-grok','api'], ['connect-gemini','api']]);
+  assert.deepEqual(setupViews('music', { grok:true }), [['connect-gemini','api']]);
+  assert.deepEqual(setupViews('image', { blocked:true }), [['models',undefined]]);
+  assert.deepEqual(setupViews('image', {})[0], ['connect-openai','harness']);
   await vault.selectWorkspace('temporary');
   t.after(() => vault.lock());
   const agentId = 'agent-a';

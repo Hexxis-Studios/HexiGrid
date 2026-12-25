@@ -2,7 +2,10 @@
   const byId = id => document.getElementById(id);
   const page = byId('view-games');
   if (!page) return;
-  const games = window.hexigridDesktop?.games;
+  const local = !window.hexigridDesktop?.games && window.HexiGridStandalone?.isActive?.();
+  const phone = local && (window.Capacitor?.Plugins?.HexiWorkspaceFile ||
+    (window.Capacitor?.isPluginAvailable?.('HexiWorkspaceFile') && window.Capacitor.registerPlugin('HexiWorkspaceFile')));
+  const games = window.hexigridDesktop?.games || (local ? deviceLibrary : null);
   const addForm = byId('gamesAddForm');
   const systemPicker = byId('gamesAddSystem');
   const rows = byId('gamesLibraryRows');
@@ -20,6 +23,69 @@
   let renderedLibrary;
   let lastMessage;
   let gameActive = false;
+
+  const formats = { gba:'gba,zip,7z', nds:'nds,zip,7z', gamecube:'iso,gcm,rvz,gcz,ciso,dol',
+    switch:'xci,nsp,nro,nsz,xcz', ps4:'bin,elf,self,pkg', xbox360:'xex,iso,xcp' };
+  async function deviceLibrary(action, input = {}) {
+    const workspace = window.HexiGridStandalone;
+    const snapshot = list => ({ games:list.map(({fileId,...entry}) => ({ ...entry, attached:Boolean(fileId && phone) })), engines:{} });
+    if (action === 'list') return snapshot(await workspace.gameLibrary());
+    let picked, released;
+    const forget = fileId => phone.forgetGame({ fileId });
+    let result;
+    try {
+      result = await workspace.gameLibrary(async (list, check) => {
+        const game = list.find(item => item.id === input.id);
+        if (action === 'import') {
+          const ids = new Set(list.map(item => item.id));
+          let added = 0;
+          for (const item of input.entries) {
+            const id = 'hexos-' + item.id;
+            const title = String(item.title || item.fileName || '').trim().slice(0, 180);
+            if (!title || ids.has(id) || !Object.hasOwn(systems, item.target)) continue;
+            list.push({ id, title, system:item.target });
+            ids.add(id);
+            added++;
+          }
+          return { added, changed:added > 0 };
+        }
+        if (action !== 'add' && !game) throw new Error('This game was removed. Choose a game from the current list.');
+        if (action === 'remove') {
+          list.splice(list.indexOf(game), 1);
+          released = game.fileId;
+          return { changed:true };
+        }
+        if (action === 'play' && game.fileId && phone) {
+          check();
+          await phone.openGame({ fileId:game.fileId });
+          return {};
+        }
+        if (!['add','attach'].includes(action)) throw new Error('Choose a file on this device first.');
+        const system = game?.system || input.system;
+        if (!Object.hasOwn(systems, system)) throw new Error('Choose a game system.');
+        if (phone) {
+          picked = await phone.chooseGame({ formats:formats[system], remember:!workspace.isTemporarySession() });
+          if (!picked.selected) return { canceled:true };
+          check();
+          if (list.some(item => item !== game && item.fileId === picked.fileId)) throw new Error('This file is already in your library.');
+        }
+        const title = game?.title || input.title?.trim().slice(0,180) || picked?.fileName?.replace(/\.[^.]+$/, '');
+        if (!title) throw new Error('Enter a title for this game.');
+        const entry = game || { id:crypto.randomUUID(), title, system };
+        if (picked) {
+          if (entry.fileId !== picked.fileId) released = entry.fileId;
+          Object.assign(entry, { fileId:picked.fileId, fileName:picked.fileName });
+        }
+        if (!game) list.push(entry);
+        return { changed:true };
+      });
+    } catch (error) {
+      if (picked?.fileId && !picked.known) await forget(picked.fileId);
+      throw error;
+    }
+    if (released && phone && !result.games.some(item => item.fileId === released)) await forget(released);
+    return { ...snapshot(result.games), canceled:result.canceled, added:result.added };
+  }
 
   function append(parent, tag, value, className) {
     const node = document.createElement(tag);
@@ -41,7 +107,7 @@
   function render(snapshot) {
     gameActive = Boolean(snapshot.active);
     const engineKey = JSON.stringify(snapshot.engines);
-    if (engineKey !== renderedEngines) {
+    if (!local && engineKey !== renderedEngines) {
       renderedEngines = engineKey;
       engines.replaceChildren();
       for (const [system, label] of Object.entries(systems)) {
@@ -74,8 +140,9 @@
         append(detail, 'strong', game.title);
         const engine = snapshot.engines[game.system] || {};
         const playing = snapshot.active?.gameId === game.id;
-        const needsSetup = !engine.executable || (engine.type === 'retroarch' && !engine.core);
-        const standing = playing ? 'Playing' : !game.attached ? 'Original file needed'
+        const needsSetup = !local && (!engine.executable || (engine.type === 'retroarch' && !engine.core));
+        const standing = local ? game.fileName || (phone ? 'Attach your game file' : 'Saved in this browser')
+          : playing ? 'Playing' : !game.attached ? 'Original file needed'
           : !engine.executable ? 'Emulator needed' : needsSetup ? 'RetroArch core needed' : game.fileName;
         append(detail, 'small', `${systems[game.system]} · ${standing}`);
         const actions = append(row, 'div', '', 'game-row-actions');
@@ -83,12 +150,12 @@
         else {
           if (game.attached && needsSetup) action(actions, 'Set up emulator', 'show-engine', game.system);
           else if (game.attached) action(actions, 'Play', 'play', game.id, Boolean(snapshot.active));
-          action(actions, game.attached ? 'Change file' : 'Attach file', 'attach', game.id);
+          if (!local || phone) action(actions, game.attached ? 'Change file' : 'Attach file', 'attach', game.id);
           action(actions, 'Remove', 'remove', game.id);
         }
         for (const button of actions.querySelectorAll('button')) button.setAttribute('aria-label', `${button.textContent} · ${game.title}`);
       }
-      if (!snapshot.games.length) append(rows, 'p', 'No games yet. Choose a system above and add your first game file.', 'media-library-empty');
+      if (!snapshot.games.length) append(rows, 'p', local && !phone ? 'Choose a system and enter a title, or import your game list.' : 'No games yet. Choose a system above and add your first game file.', 'media-library-empty');
     }
     if (snapshot.message && snapshot.message !== lastMessage) status.textContent = snapshot.message;
     lastMessage = snapshot.message;
@@ -154,6 +221,30 @@
   byId('gamesSupportedSystems').hidden = true;
   byId('gamesSetupHeading').textContent = 'Set up emulators';
   byId('gamesSetupInstructions').hidden = false;
+  if (local) {
+    note.textContent = phone ? 'Choose a game you own. Play opens the Android app chooser so you can select your emulator.'
+      : 'Keep your game list here. A web browser cannot launch installed emulators with local game files.';
+    byId('gamesSetupHeading').textContent = phone ? 'Play on Android' : 'Playing your games';
+    byId('gamesSetupInstructions').textContent = phone
+      ? 'Install an emulator that can open your game file from Android. If it only supports opening games from inside the emulator, select your file there.'
+      : 'To launch files, use the HexiGrid Android or desktop app with a compatible emulator.';
+    const copy = byId('gamesImport').querySelector('p');
+    if (copy) copy.textContent = 'Import titles from a HexOS library export. Files stay on their original device.';
+    if (!phone) {
+      const title = byId('gamesAddTitle');
+      title.required = true;
+      title.closest('label').firstChild.textContent = 'Title';
+      addForm.querySelector('button').textContent = 'Add game';
+    }
+    window.addEventListener('hexigrid:keys-lock', () => {
+      refreshVersion++;
+      renderedLibrary = undefined;
+      rows.replaceChildren();
+      addForm.reset();
+      status.textContent = '';
+      if (phone) void phone.clearSessionGames().catch(() => {});
+    });
+  }
   status.textContent = 'Loading game library…';
   retry.addEventListener('click', refresh);
   addForm.hidden = byId('gamesImport').hidden = false;
@@ -176,15 +267,15 @@
     }
     if (gameAction === 'save-core') return run(gameAction, { system: gameValue }, 'RetroArch core saved.');
     if (gameAction === 'stop') {
-      const confirmed = await ask({ title: 'Stop this game?', message: 'Save from the emulator first. Stopping can discard unsaved progress.', accept: 'Stop game', danger: true });
+      const confirmed = await modalRequest({ title: 'Stop this game?', message: 'Save from the emulator first. Stopping can discard unsaved progress.', accept: 'Stop game', danger: true });
       if (!confirmed) return;
     }
     if (gameAction === 'remove') {
-      const confirmed = await ask({ title: 'Remove this game from the library?', message: 'The original game files stay on this device.', accept: 'Remove game' });
+      const confirmed = await modalRequest({ title: 'Remove this game from the library?', message: 'The original game files stay on this device.', accept: 'Remove game' });
       if (!confirmed) return;
     }
     const message = { play: 'Game started.', stop: 'Stopping the emulator…', attach: 'Game file attached.', remove: 'Game removed from your library.' }[gameAction];
-    return run(gameAction, { id: gameValue }, message);
+    return run(gameAction, { id: gameValue }, phone && gameAction === 'play' ? 'Choose your emulator in Android.' : message);
   });
   const importFile = byId('gamesImportFile');
   byId('gamesImportChoose').addEventListener('click', () => importFile.click());
@@ -194,7 +285,7 @@
     if (!file) return;
     try {
       const { games: entries } = await window.HexiGridEntertainmentTransfer.readHexOSLibrary(file);
-      await run('import', { entries }, result => `${result.added} new ${result.added === 1 ? 'game' : 'games'} copied. Attach the original files to play.`);
+      await run('import', { entries }, result => `${result.added} new ${result.added === 1 ? 'game' : 'games'} copied.${local && !phone ? '' : ' Attach the original files to play.'}`);
     } catch (error) { status.textContent = error.message; }
   });
   window.addEventListener('hexigrid:view-change', () => { clearTimeout(timer); void refresh(); });

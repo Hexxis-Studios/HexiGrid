@@ -47,6 +47,7 @@
     <script src="/boot-loader.js" defer></script>
   </head>
   <body class="booting">
+    <div class="christmas-snow" aria-hidden="true"></div>
     <div
       id="bootLoader"
       class="boot-loader"
@@ -88,6 +89,7 @@
           <img src="/brand-icosahedron.svg" alt="" />
         </div>
         <strong>HexiGrid</strong>
+        <span id="mobileViewTitle" aria-hidden="true"></span>
         <small id="mobileWorkspaceProgress" role="status" hidden>Syncing changes…</small>
       </div>
       <button
@@ -731,13 +733,13 @@
                   <details id="chatActions" class="composer-actions-menu">
                     <summary aria-label="Chat actions" title="Chat actions · Attach files or images"><span class="composer-plus" aria-hidden="true"></span></summary>
                     <div class="composer-menu-items">
-                      <label class="composer-work-mode">Chat mode<select id="chatWorkModeSelect" aria-label="Chat work mode"></select></label>
-                      <button type="button" id="chatAttachFiles" title="Choose up to 8 files from this device, 6 MiB total">Attach file or image</button>
-                      <button type="button" id="createInChat" title="Ask an agent to generate an image, video or music">Create media</button>
-                      <button type="button" data-action="manage-room-members">Manage responders</button>
+                      <button type="button" id="chatAttachFiles" title="Choose up to 8 files from this device, 6 MiB total"><span data-icon="file" aria-hidden="true"></span>Attach file or image</button>
+                      <button type="button" id="createInChat" title="Ask an agent to generate an image, video or music"><span data-icon="image" aria-hidden="true"></span>Create media</button>
+                      <button type="button" data-action="manage-room-members"><span data-icon="agents" aria-hidden="true"></span>Manage responders</button>
                       <div id="chatComputerSharing" hidden></div>
-                      <button type="button" data-view-target="workspace" title="Search workspace files, then choose Use in chat to add a text excerpt to your draft">Use text from Workspace files</button>
-                      <button type="button" data-task-from-chat>Draft a task</button>
+                      <button type="button" data-view-target="workspace" title="Search workspace files, then choose Use in chat to add a text excerpt to your draft"><span data-icon="workspace" aria-hidden="true"></span>Use text from Workspace files</button>
+                      <button type="button" data-task-from-chat><span data-icon="tasks" aria-hidden="true"></span>Draft a task</button>
+                      <label class="composer-work-mode">Chat mode<select id="chatWorkModeSelect" aria-label="Chat work mode"></select></label>
                     </div>
                   </details>
                   <details id="chatApprovals" class="composer-actions-menu">
@@ -751,8 +753,8 @@
                       <summary aria-label="Insert emoji or emote" title="Insert emoji or emote"><span aria-hidden="true">☺</span></summary>
                       <div class="chat-reaction-picker" popover="manual"></div>
                     </details>
-                    <button class="primary-button" type="submit">
-                      Send message <span aria-hidden="true">↗</span>
+                    <button class="primary-button" type="submit" aria-label="Send message">
+                      <span>Send<span class="send-label-detail"> message</span></span> <span aria-hidden="true">↗</span>
                     </button>
                   </div>
                 </div>
@@ -953,6 +955,7 @@
                 </button>
               </div>
               <p id="workspaceDraftStatus" class="workspace-draft-status" role="status" aria-live="polite">Open a file or enter a new path</p>
+              <button type="button" class="text-button" id="workspacePublishGitHub">Publish to GitHub</button>
               <textarea
                 id="workspaceEditor"
                 spellcheck="false"
@@ -1464,6 +1467,15 @@ HexiGrid safe terminal. Type help to see available commands.</pre
                 <button class="theme-card" data-theme-choice="storybook-light" aria-label="Use Storybook theme">
                   <span class="theme-swatch swatch-storybook-light"></span><strong>Storybook</strong>
                 </button>
+                <button class="theme-card" data-theme-choice="christmas-dark" aria-label="Use Christmas theme with snowfall and sleigh bells">
+                  <span class="theme-swatch swatch-christmas-dark" aria-hidden="true">
+                    <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+                      <path id="christmasBranch" d="M32 5v54M25 11l7 7 7-7M25 53l7-7 7 7M28 23l4 4 4-4M28 41l4-4 4 4"/>
+                      <use href="#christmasBranch" transform="rotate(60 32 32)"/>
+                      <use href="#christmasBranch" transform="rotate(120 32 32)"/>
+                    </svg>
+                  </span><strong>Christmas</strong>
+                </button>
               </div>
             </div>
             <div id="settingsFeel" class="panel">
@@ -1480,7 +1492,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
                 ><span
                   ><strong>Button sounds</strong
                   ><small
-                    >Play a soft click when you press a button.</small
+                    >Play a soft click, or sleigh bells with the Christmas theme.</small
                   ></span
                 ><input
                   id="buttonSoundsEnabled"
@@ -2252,6 +2264,7 @@ HexiGrid safe terminal. Type help to see available commands.</pre
     <script src="/desktop-media.js" defer></script>
     <script src="/incoming-voice-call.js" defer></script>
     <script src="/integrations.js" defer></script>
+    <script src="/destinations-ui.js" defer></script>
     <script src="/setup-prompt-ui.js" defer></script>
     <script src="/live-voice.js" defer></script>
     <script src="/expressive-voice.mjs" type="module"></script>

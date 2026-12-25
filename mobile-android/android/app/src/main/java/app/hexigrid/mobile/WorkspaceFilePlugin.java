@@ -15,6 +15,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -23,7 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 
-/** The bridge can access only the one document selected through Android's picker. */
+/** File access is limited to documents explicitly selected through Android's picker. */
 @CapacitorPlugin(name = "HexiWorkspaceFile")
 public class WorkspaceFilePlugin extends Plugin {
     private static final int MAX_BYTES = 2_000_000;
@@ -36,6 +37,89 @@ public class WorkspaceFilePlugin extends Plugin {
     private String downloadId;
     private int downloadSize;
     private int written;
+
+    // Pass a read grant to a compatible Android app. Game images can be several GB,
+    // so only an opaque file ID and display name cross the WebView boundary.
+    private final java.util.Map<String, Uri> sessionGames = new java.util.HashMap<>();
+    private static final String GAME_TYPES = "(?i).+\\.(gba|nds|zip|7z|iso|gcm|rvz|gcz|ciso|dol|xci|nsp|nro|nsz|xcz|bin|elf|self|pkg|xex|xcp)";
+
+    @PluginMethod public synchronized void chooseGame(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        openPicker(call, intent, "gameChosen");
+    }
+
+    private Uri gameUri(String id) throws Exception {
+        if (!id.matches("[a-f0-9]{64}")) return null;
+        Uri session = sessionGames.get(id);
+        if (session != null) return session;
+        for (android.content.UriPermission grant : getContext().getContentResolver().getPersistedUriPermissions()) {
+            Uri uri = grant.getUri();
+            if (grant.isReadPermission() && id.equals(hash(("game:" + uri).getBytes(StandardCharsets.UTF_8)))) return uri;
+        }
+        return null;
+    }
+
+    @ActivityCallback private void gameChosen(PluginCall call, ActivityResult result) {
+        getBridge().execute(() -> finishGameChoice(call, result));
+    }
+
+    private synchronized void finishGameChoice(PluginCall call, ActivityResult result) {
+        pending = false;
+        if (call == null) return;
+        Uri uri = pickedUri(result);
+        JSObject response = new JSObject();
+        if (uri == null) { response.put("selected", false); call.resolve(response); return; }
+        if (!"content".equals(uri.getScheme())) { call.reject("Select a game file from your device."); return; }
+        try {
+            String fileName = "";
+            try (Cursor c = getContext().getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && !c.isNull(0)) fileName = c.getString(0);
+            }
+            String ext = fileName.substring(fileName.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT);
+            if (!fileName.matches(GAME_TYPES) || !Arrays.asList(call.getString("formats", "").split(",")).contains(ext)) {
+                call.reject("Choose a file for the selected game system."); return;
+            }
+            boolean remember = Boolean.TRUE.equals(call.getBoolean("remember", false));
+            String key = remember ? hash(("game:" + uri).getBytes(StandardCharsets.UTF_8))
+                : hash(java.util.UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8));
+            boolean known = gameUri(key) != null;
+            if (remember) getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            else sessionGames.put(key, uri);
+            response.put("selected", true);
+            response.put("known", known);
+            response.put("fileName", fileName.replace('/', '_').replace('\\', '_'));
+            response.put("fileId", key);
+            call.resolve(response);
+        } catch (Exception error) { call.reject("Select a local game file that Android can keep available."); }
+    }
+
+    @PluginMethod public synchronized void openGame(PluginCall call) {
+        try {
+            Uri uri = gameUri(call.getString("fileId", ""));
+            if (uri == null) { call.reject("Choose Change file to reconnect this game."); return; }
+            String type = getContext().getContentResolver().getType(uri);
+            Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, type == null ? "application/octet-stream" : type)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            getActivity().startActivity(Intent.createChooser(view, "Open with your emulator"));
+            call.resolve();
+        } catch (Exception error) { call.reject("Check the original file and choose an installed emulator that can open it."); }
+    }
+
+    @PluginMethod public synchronized void forgetGame(PluginCall call) {
+        String key = call.getString("fileId", "");
+        try {
+            Uri uri = gameUri(key);
+            if (sessionGames.remove(key) == null && uri != null)
+                getContext().getContentResolver().releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            call.resolve();
+        } catch (Exception error) { call.reject("Could not release this game’s Android file permission."); }
+    }
+
+    @PluginMethod public synchronized void clearSessionGames(PluginCall call) {
+        sessionGames.clear();
+        call.resolve();
+    }
 
     @PluginMethod
     public synchronized void choose(PluginCall call) {
@@ -90,12 +174,17 @@ public class WorkspaceFilePlugin extends Plugin {
             response.put("selected", true);
             response.put("selectionId", selectionId);
             call.resolve(response);
-        } catch (Exception error) { call.reject("Cannot read this file as UTF-8 text, or it is larger than 2 MB."); }
+        } catch (FileNotFoundException | SecurityException error) { unavailable(call); }
+        catch (Exception error) { call.reject("Cannot read this file as UTF-8 text, or it is larger than 2 MB."); }
+    }
+
+    private void unavailable(PluginCall call) {
+        call.reject("Android can no longer open this file. Choose it again if it moved or access changed.", "workspace_file_unavailable");
     }
 
     private byte[] readBytes(Uri uri) throws Exception {
         try (InputStream input = getContext().getContentResolver().openInputStream(uri); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            if (input == null) throw new Exception();
+            if (input == null) throw new FileNotFoundException();
             byte[] buffer = new byte[8192]; int count;
             while ((count = input.read(buffer)) != -1) { if (output.size() + count > MAX_BYTES) throw new Exception("File is larger than 2 MB."); output.write(buffer, 0, count); }
             return output.toByteArray();
@@ -125,6 +214,7 @@ public class WorkspaceFilePlugin extends Plugin {
     public synchronized void read(PluginCall call) {
         if (selected == null || !selectionId.equals(call.getString("selectionId", ""))) { call.reject("Choose the file again."); return; }
         try { byte[] bytes = readBytes(selected); call.resolve(document(text(bytes), hash(bytes))); }
+        catch (FileNotFoundException | SecurityException error) { unavailable(call); }
         catch (Exception error) { call.reject("Cannot read this file as UTF-8 text, or it is larger than 2 MB."); }
     }
 
@@ -137,6 +227,9 @@ public class WorkspaceFilePlugin extends Plugin {
         String expected = call.getString("expectedSha256", "");
         try {
             if (expected.isEmpty() || !hash(readBytes(selected)).equals(expected)) { call.reject("The file changed outside HexiGrid. Save a copy or reload it.", "workspace_file_changed"); return; }
+        } catch (FileNotFoundException | SecurityException error) {
+            unavailable(call);
+            return;
         } catch (Exception error) {
             call.reject("Android could not check the current file. Your draft is still open.", "workspace_file_changed");
             return;

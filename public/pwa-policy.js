@@ -1,7 +1,10 @@
 (function installHexiGridPwaPolicy(scope) {
-  const CACHE_NAME = 'hexigrid-shell-v667';
+  const CACHE_NAME = 'hexigrid-shell-v676';
   const SHELL_ASSETS = Object.freeze([
     '/workspace-computers.mjs', '/standalone-memory.js',
+    '/device-hexikeys.mjs', '/hexikeys-schema.mjs', '/vendor/hexikeys-scrypt.mjs',
+    '/device-mcp.mjs', '/vendor/mcp-protocol.mjs',
+    '/agent-destinations.mjs', '/destination-http.mjs', '/github-publish.mjs', '/discord-bot.mjs', '/destinations-ui.js',
     '/xai-creation.mjs',
     '/', '/agent-interface.html', '/offline-help.html', '/brand.js', '/themes.css', '/styles.css', '/identity.css', '/entertainment.css',
     '/neural-map-core/index.html', '/neural-map-core/css/style.css', '/neural-map-core/css/hexigrid-theme.css',
@@ -25,7 +28,7 @@
     '/neural-map-types.mjs', '/workspace-agent-files.mjs', '/workspace-dimension-files.mjs', '/standalone-dimensions.mjs',
     '/setup-prompt-ui.js', '/auth-ui.js', '/live-voice.js', '/live-recording.js',
     '/expressive-voice.mjs', '/expressive-voice-model.mjs', '/expressive-voice-worker.mjs', '/expressive-voice-notices.txt',
-    '/chat-work.js', '/chat-intent.mjs', '/task-output-checks.mjs', '/evaluation-fingerprints.mjs',
+    '/chat-work.js', '/chat-intent.mjs', '/task-output-checks.mjs', '/task-workboard.mjs', '/standalone-tasks.mjs', '/evaluation-fingerprints.mjs',
     '/policy.mjs', '/chat-work-mode.mjs', '/call-history.mjs', '/chat-reactions.mjs', '/chat-emoji-data.mjs', '/chat-reactions-ui.js', '/dimension-cover.js', '/custom-voice-provider.mjs',
     '/dated-memory-schema.mjs', '/dated-memory-history.mjs', '/memory-entities.mjs', '/memory-fact-browser.mjs', '/local-memory-facts.mjs',
     '/live-call.js', '/agent-link.js', '/agent-link-browser-client.js',

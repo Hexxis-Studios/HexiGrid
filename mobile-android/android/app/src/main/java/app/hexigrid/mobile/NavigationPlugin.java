@@ -12,28 +12,40 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 public final class NavigationPlugin extends Plugin {
     private boolean drawerOpen;
     private boolean modalOpen;
-    private final OnBackPressedCallback closeOverlay = new OnBackPressedCallback(false) {
+    private final OnBackPressedCallback back = new OnBackPressedCallback(true) {
         @Override public void handleOnBackPressed() {
-            getBridge().triggerWindowJSEvent(modalOpen ? "hexigrid:android-close-modal" : "hexigrid:android-close-drawer");
+            if (modalOpen || drawerOpen) {
+                getBridge().triggerWindowJSEvent(modalOpen ? "hexigrid:android-close-modal" : "hexigrid:android-close-drawer");
+                return;
+            }
+            WebView view = getBridge().getWebView();
+            view.evaluateJavascript("window.HexiGridAndroidBack?.()", handled -> {
+                if ("true".equals(handled) || !isEnabled() || !view.isAttachedToWindow()) return;
+                if ("false".equals(handled) && view.canGoBack()) {
+                    view.goBack();
+                    return;
+                }
+                // At the root, let Android handle Back as usual.
+                setEnabled(false);
+                try { getActivity().getOnBackPressedDispatcher().onBackPressed(); }
+                finally { setEnabled(true); }
+            });
         }
     };
-    private final WebViewListener page = new WebViewListener() {
+    final WebViewListener page = new WebViewListener() {
         @Override public void onPageStarted(WebView webView) {
             drawerOpen = false;
             modalOpen = false;
-            closeOverlay.setEnabled(false);
         }
     };
 
     @Override public void load() {
-        getActivity().getOnBackPressedDispatcher().addCallback(getActivity(), closeOverlay);
-        getBridge().addWebViewListener(page);
+        getActivity().getOnBackPressedDispatcher().addCallback(getActivity(), back);
     }
 
     @PluginMethod public void setDrawerOpen(PluginCall call) {
         getActivity().runOnUiThread(() -> {
             drawerOpen = call.getBoolean("open", false);
-            closeOverlay.setEnabled(drawerOpen || modalOpen);
             call.resolve();
         });
     }
@@ -41,13 +53,12 @@ public final class NavigationPlugin extends Plugin {
     @PluginMethod public void setModalOpen(PluginCall call) {
         getActivity().runOnUiThread(() -> {
             modalOpen = call.getBoolean("open", false);
-            closeOverlay.setEnabled(drawerOpen || modalOpen);
             call.resolve();
         });
     }
 
     @Override protected void handleOnDestroy() {
         getBridge().removeWebViewListener(page);
-        closeOverlay.remove();
+        back.remove();
     }
 }

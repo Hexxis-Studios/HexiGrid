@@ -135,18 +135,26 @@ function isLinkedRoomAgent(agentOrId) {
     || (state.data?.agentLinks || []).some(link => link.agentId === participant.id && link.purpose !== 'profile-return' && (link.authorizationStatus || link.status) === 'connected' && (link.capabilities || []).includes('messages'))));
 }
 function deviceReplyHint(participants) {
-  if (!state.data.bridge?.standaloneBrowser) return '';
+  if (!state.data.bridge?.standaloneBrowser) return;
   for (const person of participants) {
     if (!person || isLinkedRoomAgent(person) || !['browser', 'local-opencode'].includes(person.transport)) continue;
     const model = String(person.model || '');
-    if (model.startsWith('harness:')) return `${person.name} uses a computer app. For replies while the computer sleeps, connect a model here under Connections and choose it in Agents → Edit profile.`;
+    if (model && !model.startsWith('harness:') && (!model.startsWith('provider:') || modelInfo(model))) continue;
     const provider = model.startsWith('provider:') && savedAgentProvider(model);
-    if (!model || (model.startsWith('provider:') && (!provider || provider.enabled === false ||
-        !providerCanAnswer(provider) || !provider.modelIds?.some(id => model === `provider:${provider.id}:${id}`)))) {
-      return `${person.name} needs a model on this device. Open Connections to connect one, then choose it in Agents → Edit profile. Your chat stays here.`;
+    if (provider && (!provider.enabled || !providerCanAnswer(provider))) {
+      const issue = window.HexiGridConnections.provider(provider, {
+        account: providerUsesAccountSignIn(provider), needsKey: providerNeedsKey(provider), models: [], allowed: modelAllowedByPreference
+      });
+      const text = issue.action === 'signin' ? `Sign in on this device for ${person.name} to reply.`
+        : issue.action === 'key' ? `Add the API key on this device for ${person.name} to reply.`
+        : issue.action === 'refresh' && provider.requiresLocalApproval ? `Refresh models on this device for ${person.name} to reply.`
+        : `Check ${person.name}’s connection on this device.`;
+      return { text, label: 'Open connection', open: () => openSavedProviderConnection(provider) };
     }
+    const text = model.startsWith('harness:') ? `${person.name} uses a computer app.` : `${person.name} needs a model on this device.`;
+    if (availableModels().length) return { text, label: 'Choose model', open: () => openAgentModal(person.id, { section: 'model' }) };
+    return { text, label: 'Connect a model', open: () => showView('providers') };
   }
-  return '';
 }
 function chatAgentNameCounts(profiles) {
   const counts = new Map();
@@ -1096,6 +1104,7 @@ function renderRooms() {
   archive.disabled = !room || replyingHere || Boolean(syncedReply) || Boolean(transferWaiting);
   if (!room) {
     $("#roomTitle").textContent = "No chat yet";
+    window.HexiGridEmbeddedBrowser?.roomChanged('');
     $("#roomDescription").textContent = "Create a chat, then choose who joins.";
     $("#participantChips").innerHTML = '<div class="participant-empty"><span>Add an agent to start a conversation.</span><button type="button" class="text-button" data-action="open-add-agent">Add an agent</button></div>';
     $("#roomResponderSummary").textContent = 'No room selected';
@@ -1178,7 +1187,15 @@ function renderRooms() {
   if (requestPending) $('#composerHint').textContent = 'The current reply can finish on the phone before the remaining agents move here.';
   if (transferWaiting) $('#composerHint').textContent = transfer ? 'Ready to continue on this device.' : 'Ready to continue on the requested device.';
   if (!busy && !$('#composerHint').textContent && state.data.bridge?.standaloneBrowser) {
-    $('#composerHint').textContent = deviceReplyHint([...participants].map(id => profiles.get(id)));
+    const hint = deviceReplyHint([...participants].map(id => profiles.get(id)));
+    if (hint) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'text-button';
+      button.textContent = hint.label;
+      button.addEventListener('click', hint.open);
+      $('#composerHint').append(hint.text + ' ', button);
+    }
   }
   let previousDayKey = '';
   let previousConversationMessage = null;
@@ -1261,7 +1278,7 @@ function renderRooms() {
     const notice = linkedPhase === 'expired' && message.linkedTurn?.status === 'queued' ? 'This request expired. Send a new message to ask again.' : message.content;
     const profileAction = systemNotice ? { content: notice, button: '' } : chatProfileAction(message, participant, room);
     const memoryReview = message.localMemoryProposalId ? '<button type="button" class="text-button" data-view-target="memory">Review memory proposals</button>' : '';
-    messageMarkup.push(`<article class="message ${message.role}${failed ? ' reply-failed' : ''}${messageContinuation ? ' message-continuation' : ''}${message.linkedTurn ? ' link-status' : ''}${checked ? ' selected-for-organization' : ''}" aria-label="${escapeHtml(`${accessibleSpeaker}${continuationLabel}, ${timeVerb.toLowerCase()} ${exactTime}`)}"${message.id ? ` data-message-id="${escapeHtml(message.id)}"` : ''}>${selectable ? `<label class="message-select-control"${messageSelectionMode ? '' : ' hidden'}><input type="checkbox" data-message-select="${escapeHtml(message.id)}" aria-label="Select ${escapeHtml(message.role === 'user' ? 'your' : speakerName)} message" ${checked ? 'checked' : ''}><span aria-hidden="true"></span></label>` : ''}${avatar}<div class="message-body"><div class="message-meta"><span>${escapeHtml(speakerName)}</span>${timeMarkup}${showsModel ? `<span class="room-delivery-badge" title="${escapeHtml(recordedModel?.label || modelRouteLabel)}">${escapeHtml(modelRouteLabel)}</span>` : ''}${delivery ? `<span class="room-delivery-badge${message.delivery === 'signed-link' ? ' verified' : ''}">${delivery.slice(3)}</span>` : ''}</div><div class="message-content">${window.HexiGridDimensions?.renderMessage(profileAction.content, message.role) ?? escapeHtml(profileAction.content)}</div>${chatFileDownloads(room, message)}${window.HexiGridCreations?.attachment(message,room) || ''}${profileAction.button}${memoryReview}${renderChatApproval(message.chatApproval)}${window.HexiGridChatReactionUI?.markup(message, room) || ""}</div></article>`);
+    messageMarkup.push(`<article class="message ${message.role}${failed ? ' reply-failed' : ''}${messageContinuation ? ' message-continuation' : ''}${message.linkedTurn ? ' link-status' : ''}${checked ? ' selected-for-organization' : ''}" aria-label="${escapeHtml(`${accessibleSpeaker}${continuationLabel}, ${timeVerb.toLowerCase()} ${exactTime}`)}"${message.id ? ` data-message-id="${escapeHtml(message.id)}"` : ''}>${selectable ? `<label class="message-select-control"${messageSelectionMode ? '' : ' hidden'}><input type="checkbox" data-message-select="${escapeHtml(message.id)}" aria-label="Select ${escapeHtml(message.role === 'user' ? 'your' : speakerName)} message" ${checked ? 'checked' : ''}><span aria-hidden="true"></span></label>` : ''}${avatar}<div class="message-body"><div class="message-meta"><span>${escapeHtml(speakerName)}</span>${timeMarkup}${showsModel ? `<span class="room-delivery-badge" title="${escapeHtml(recordedModel?.label || modelRouteLabel)}">${escapeHtml(modelRouteLabel)}</span>` : ''}${delivery ? `<span class="room-delivery-badge${message.delivery === 'signed-link' ? ' verified' : ''}">${delivery.slice(3)}</span>` : ''}</div><div class="message-content">${window.HexiGridDimensions?.renderMessage(profileAction.content, message.role) ?? escapeHtml(profileAction.content)}</div>${chatFileDownloads(room, message)}${window.HexiGridCreations?.attachment(message,room) || ''}${profileAction.button}${memoryReview}${!failed ? window.HexiGridDestinations?.chatButton(message, room) || "" : ""}${renderChatApproval(message.chatApproval)}${window.HexiGridChatReactionUI?.markup(message, room) || ""}</div></article>`);
     previousConversationMessage = isConversationMessage && hasTimestamp ? { role: message.role, speakerKey, dayKey, timestamp: timestampValue } : null;
   }
   if (roomMessages.length > visibleMessages.length) {
@@ -1282,6 +1299,15 @@ function renderRooms() {
   if (roomChanged) {
     window.HexiGridDimensions?.roomChanged(renderedRoomId);
     window.HexiGridEmbeddedBrowser?.roomChanged(renderedRoomId);
+  }
+  const browserCard = window.HexiGridEmbeddedBrowser?.cardFor?.(renderedRoomId);
+  if (browserCard) {
+    const after = messageMarkup.findIndex(row => row.includes(` data-message-id="${escapeHtml(browserCard.after)}"`));
+    if (after >= 0) messageMarkup.splice(after + 1, 0, browserCard.html);
+    else if (!browserCard.after || visibleCount === roomMessages.length) {
+      if (!roomMessages.length) messageMarkup.length = 0;
+      messageMarkup.push(browserCard.html);
+    }
   }
   const wasNearBottom = roomChanged || list.scrollHeight === 0 || list.scrollHeight - list.scrollTop - list.clientHeight <= 64;
   const previousLastMessageId = list.dataset.lastMessageId || '';
@@ -1326,6 +1352,7 @@ function renderRooms() {
     messageMarkup.push(`<div class="message system"><div class="message-body"><div class="message-meta">Local reply · save not confirmed</div><div class="message-content">${escapeHtml(pending.body.content || pending.body.error)}</div><p>This reply is kept in this tab. Keep it open until saving succeeds.</p><button type="button" class="ghost-button" data-action="save-local-reply" data-reply-id="${escapeHtml(pending.body.replyId)}" ${pending.saving ? 'disabled' : ''}>${pending.saving ? 'Saving…' : 'Retry save'}</button></div></div>`);
   }
   updateMessageRows(list, messageMarkup, roomChanged);
+  if (browserCard) window.HexiGridEmbeddedBrowser.mountCard(list);
   if (!attachPhoto) {
     const images = document.querySelectorAll('#view-room img.avatar-photo[data-avatar-agent]');
     updateChatPortraits(images, profiles, state.data.settings?.owner);
@@ -1692,6 +1719,18 @@ function initializeChatControls() {
   setChatListCollapsed(window.HexiGridPreferences.getItem('hexigrid-chat-list-collapsed') === 'on');
   initializeChatFiles();
   const composer = document.querySelector('#chatForm');
+  // A WebView can move the toolbar between press and click as the keyboard closes.
+  // Keep the focused editor in place until the tapped control receives its click.
+  composer.addEventListener('pointerdown', event => {
+    if (event.pointerType === 'touch' && document.activeElement?.id === 'chatInput' &&
+        event.target.closest('.composer-foot > button, .composer-foot summary, .composer-send-actions > button')) {
+      event.preventDefault();
+    }
+  });
+  composer.addEventListener('click', event => {
+    const trigger = event.target.closest('.composer-actions-menu > summary');
+    if (trigger && document.activeElement?.id === 'chatInput') trigger.focus({ preventScroll:true });
+  });
   for (const type of ['paste', 'dragover', 'drop']) {
     composer.addEventListener(type, event => {
       const data = event.clipboardData || event.dataTransfer;
@@ -1835,6 +1874,9 @@ async function sendChat(event, reactionInvite, textOnly = false) {
       }
       Object.assign(room, result.room);
       turn.saved = true;
+      if (!reactionInvite && !files) {
+        return window.HexiGridEmbeddedBrowser?.ownerRequest?.(room, content, result.ownerMessageId);
+      }
     }
     if ((window.HexiGridAndroidProviderHttp && linkedOnly) || (typeof isStandaloneBrowser==='function' && !isStandaloneBrowser() && hostParticipants.every(participant=>isLinkedRoomAgent(participant) || !modelInfo(participant.model)?.browser))) {
       const accepted=await api(`/api/rooms/${room.id}/turns`,{method:'POST',body:JSON.stringify({content,agentIds:responderIds,requestId:turn.requestId,expectedMemoryProjectId,attachments})});
@@ -1843,7 +1885,8 @@ async function sendChat(event, reactionInvite, textOnly = false) {
       return;
     }
     let response = await api(`/api/rooms/${room.id}/messages/user`, { method: "POST", body: JSON.stringify({ content, agentIds: responderIds, expectedMemoryProjectId, attachments }) });
-    saveSentDraft(response);
+    // The phone can acknowledge its local browser only after Android opens it.
+    await saveSentDraft(response);
     turn.respondingId = responderIds[0];
     const latestOwnerId = room.messages?.findLast(message => message.role === 'user')?.id;
     turn.parentMessageId = response.ownerMessageId || latestOwnerId || null;

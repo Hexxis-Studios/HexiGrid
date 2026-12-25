@@ -38,7 +38,7 @@
 
     existingAgent: topic('Connect an agent you already use', 'Pair once and resume the saved connection on later turns.', '5 minutes', 'agents', 'The agent keeps its original service and model. Pairing lets it work with you here. It does not copy private chats or install a new model. The agent must be able to run the Link client and reach the address in its invitation.', [
       ['Open pairing', 'Open Agents → Agent profiles → Connect or create → Pair an existing agent. On Paired agents, choose the agent’s platform and select Pair Link. View connection options opens setup information for platforms that cannot issue an invitation here.'],
-      ['Send the complete instructions', 'On Android, choose Keep phone online, authorize the phone if asked, select a profile and choose Create invitation. On a computer, if HexiGrid opens Tailscale setup, choose Continue to pairing once the private link is ready. Confirm the invitation and paste the complete instructions into the agent’s private chat.'],
+      ['Send the complete instructions', 'On Android, choose Keep phone online. If you see Authorize this phone, sign in to Tailscale, connect the phone and return to HexiGrid. When the badge says Online, choose the existing profile for this agent and Create invitation. On a computer, if HexiGrid opens Tailscale setup, choose Continue to pairing once the private link is ready. Confirm the invitation and paste the complete instructions into the agent’s private chat.'],
       ['What transfers with pairing?', 'A chat reply confirms that messages work. On a computer or Android, the agent can also send its profile, memories and original files. If records are missing, open the existing agent’s Permissions and check “Keep its own profile, knowledge and files current”. Ask the agent to send the missing items. Check Neural Map → Source coverage before disconnecting.'],
       ['Use another device', 'Sign in to the same Google workspace on both devices to sync saved records. Keep the device hosting the Link awake and connected for live replies. Copying records does not move the running Link.'],
       ['Check durable saving', 'The agent must verify that both its credential and connection details were saved. Hosted agents whose files reset between turns need protected storage. A spent invitation alone does not prove a successful save.'],
@@ -81,10 +81,12 @@
       ['Reopen after a reload', 'Choose Load recent jobs, select the job, and Open selected job. Opening a saved job does not run it again; check progress manually.']
     ], [['A job vanished after a long gap', 'Recent jobs have a limited recovery window. Save useful results into your workspace or notes while they are available.']], 'A retry or reopened result never grants more permissions.'),
 
-    images: topic('Generate and keep an image', 'Use the image tools with a compatible local or cloud model.', '3 minutes', 'models', 'Image generation is optional. A local image-capable service provides a path without per-request cloud charges; cloud providers have their own prices.', [
+    images: topic('Generate images, video or music', 'Choose an output, account and model in Image generator.', '3 minutes', 'models', 'Open Tools & integrations → Image generator and choose Image, Video or Music under Output. Only accounts that can create that kind of media appear. A chat subscription alone may not include generation. Check the cost before generating.', [
       ['Connect the provider', 'Open Connections → Add connection. In Connection details, select This service can also generate images only for a service that supports it, then connect/refresh its models. A text model or a local chat server alone is not an image generator.'],
       ['Open the image form', 'Open Tools & integrations → Image generator. ChatGPT sign-in and Claude Code alone do not provide images here. On desktop, open Connections → Models & providers → ChatGPT / OpenAI → Direct Codex CLI and sign in with ChatGPT for plan-based images. Video needs a separate compatible video model. API usage may cost extra.'],
       ['Choose an API account', 'Connect an API key in Connections, then refresh models. Choose Image for GPT Image, Gemini image models or Grok Imagine. Choose Video for Gemini Omni or Grok Imagine Video, or Music for Lyria. Only models available to that key appear. API charges may apply. A browser may require the provider to allow direct requests.'],
+      ['Generate music', 'Open Tools & integrations → Image generator. Choose Music under Output. Select a Google account with Lyria API access and choose a model. If no account appears, tap Open Gemini API setup. After connecting, return to your draft. API charges may apply.'],
+      ['Generate video', 'Open Tools & integrations → Image generator. Choose Video under Output. Select a Gemini Omni or Grok Imagine Video API account and model. If no account appears, use the Gemini or Grok / xAI setup link. API charges may apply.'],
       ['Use Grok Imagine', 'Connect Grok / xAI with an API key. Refresh models, then select Image or Video in Image generator. Choose an Imagine model for that output. This uses API credits. If model settings exclude paid APIs, review Models to allow. Grok chat sign-in alone cannot generate media here.'],
       ['Control a creation in desktop chat', 'Hide keeps generation running. Open Create media again to see progress or choose Stop generation. Once saving starts, the result stays in Media. The provider may count a stopped request.'],
       ['Choose the result', 'Choose Image, Video or Music under Output, then select the account and model. For images, choose a size or aspect ratio. Codex treats size as a preference. Enter a description, check the cost and choose Generate.'],
@@ -178,8 +180,9 @@
     vault: topic('Save passwords, keys, and PINs', 'Manage your encrypted HexiKeys vault inside HexiGrid.', '4 minutes', 'key', 'HexiKeys is the private vault page inside HexiGrid. Scoped references let approved connectors use selected fields without giving their values to agents.', [
       ['Open the vault', 'Open Tools & integrations → HexiKeys. Create a vault or unlock the existing one in this page.'],
       ['Save an item', 'Choose New item, enter a name and fields, then save. Secret values stay in the encrypted local vault.'],
-      ['Share one field', 'Open an item, choose Share a field, paste the plugin scope recipe, set its use and expiry limits, then review and create the reference.'],
-      ['Control access', 'Review or revoke field references on the item. Lock the vault when you want HexiGrid and its approved connectors to stop using saved values.']
+      ['Use another device', 'Select Encrypted backup. On the other device, open HexiKeys, create or unlock its vault, then choose Restore backup. Restore replaces that vault. Use the backup’s master password. A Shared session keeps its vault only until the workspace closes.'],
+      ['Share one field with an installed plugin', 'On the host running the plugin, open an item, choose Share a field, paste the plugin scope recipe, set its use and expiry limits, then review and create the reference.'],
+      ['Control access', 'Use Lock vault to hide saved values. The phone and standalone browser lock the vault when you leave the page. Review or revoke plugin references on their host.']
     ], [['HexiKeys is unavailable', 'Check that the existing local vault file is available, then unlock it in the HexiKeys page. Restore an encrypted backup if the file was moved. Do not paste a secret into chat as a workaround.']], 'Keep the vault recovery information safely. A HexiGrid conversation transcript is not a password backup.'),
 
     usage: topic('Track usage and set a token budget', 'Read estimates, provider limits, and your workspace budget.', '4 minutes', 'usage', 'AI usage shows the requests recorded by this workspace. Provider subscription limits and purchased credits are separate balances and may not be available to HexiGrid.', [
@@ -260,7 +263,7 @@
 
     chatgpt: topic('Connect a ChatGPT account', 'Sign in to an account and use its available workspaces in HexiGrid.', '', 'link', 'In the desktop or Android app, open Connections → Models & providers → ChatGPT / OpenAI and select Account sign-in. A standalone browser can use an OpenAI API key with separate billing.', [
       ['Authorize in your browser', 'Choose Continue with ChatGPT and follow the provider’s prompts for the account and workspace you want to use. On Android, switch back to HexiGrid when the browser asks. Wait for the account to show Connected. A personal device keeps the sign-in in protected storage. On a shared device it lasts for the session.'],
-      ['Check the saved connection', 'Review the accounts and workspaces shown on the provider page. Repeat Continue with ChatGPT for another account or workspace you want to connect.'],
+      ['Check the saved connection', 'Expand the row marked Connected and check the available models. If two workspaces share an email and have the same or unknown plan, look for the assigned agent’s name or Unassigned. Refresh account checks the model list. Use Continue with ChatGPT to add another workspace.'],
       ['Plan and model access', 'Plan label names an account when ChatGPT does not report the plan. The authorized workspace supplies its models. To use a different account or workspace, choose Continue with ChatGPT and authorize it, then select one of its models on the agent profile. Choose Manage usage for that workspace’s allowance.'],
       ['Reconnect or remove an account', 'Expand its row. Choose Sign in again when it says Sign-in needed, or Reconnect if it is already connected. Choose the same account and workspace in your browser. Use Remove connection to clear a saved row. Agent profiles and chats stay, and affected agents can be assigned another model.'],
       ['Assign a HexiGrid profile', 'In Agents → Agent profiles, create or edit a profile. Choose the connected account and workspace, then a model it offers. Save the profile. You can assign that connection to more than one agent.']
@@ -460,11 +463,11 @@
       ['Does a chat mode affect other work?', 'Other chats, background tasks, actions you take yourself and independent profile sync do not use this chat’s mode.']
     ], 'Emergency stop remains available even in Full access.'),
 
-    tasks: topic('Autonomous tasks', 'Schedule work and turn it off when you want.', '7 minutes', 'tasks', 'On desktop, ask your agent in chat or use Work → Tasks. Keep HexiGrid running and the computer awake. Standalone mobile cannot run scheduled tasks. Saving a schedule turns it on. Each run follows the agent’s permissions.', [
+    tasks: topic('Autonomous tasks', 'Schedule work and turn it off when you want.', '7 minutes', 'tasks', 'Open Work → Tasks, or choose Draft a task in chat. Saving a schedule turns it on. Each run follows the agent’s permissions. On a standalone phone, tablet or browser, keep HexiGrid open and unlocked. Missed runs resume once when you return. On desktop, keep HexiGrid running and the computer awake.', [
       ['Set an assignment outcome', 'For an Agent assignment, use What counts as done to describe the deliverable and the evidence you expect. Both the assigned agent and the reviewer use it. Open Outcome & review on the task to see the submission and any requested changes.'],
       ['Create a narrow task', 'Open Work → Tasks, choose New task, and select Scheduled automation under Work type. Write one measurable outcome.'],
       ['Ask in chat', 'Try “Remind me tomorrow at 9 AM to call the office” or “Set a shared goal to finish the website.” Check the time the agent confirms. A goal tracks an outcome across the workspace. Ask separately to start ongoing work. Scheduled runs need HexiGrid open and can wait for quiet hours or approval.'],
-      ['Quiet hours', 'In Work → Tasks, expand Quiet hours. Enable it, choose From and Until using this computer’s local time, then save. Overnight ranges work. New background runs wait until the end. Existing runs finish and manual runs remain available.'],
+      ['Quiet hours', 'In Work → Tasks, expand Quiet hours. Enable it, choose From and Until using the device’s local time, then save. Overnight ranges work. New background runs wait until the end. Existing runs finish and manual runs remain available.'],
       ['Agent initiative', 'An agent can choose its next check. Repeating the same result without a new action pauses the task. After an interruption, check recorded actions before resuming. Results that fail your reply checks stay in Tasks for review and are held out of chat. If an independent review stops, review the saved submission again.'],
       ['Choose hard limits', 'Set maximum runs and retries. Use a repeat interval only when the task truly needs a schedule.'],
       ['Check before resuming', 'If a run stops after a recorded action or during a tool call with an unknown outcome, HexiGrid pauses the task. Check Activity and the destination before resuming. For webhooks, later events stay queued. The interrupted event is skipped, so check whether its work still needs doing.'],
@@ -473,11 +476,20 @@
       ['Pause or stop', 'Turn off pauses future runs. Turn on resumes the task. For a fixed interval, the next run waits one interval after you resume. Check the next run time. Stop ends the task. Emergency stop pauses all running tasks and managed Runners.']
     ], [['A task keeps failing', 'Pause it, read the last error, test the agent in a normal chat, then fix the connection or permission before restarting.']], 'A retry is never permission to ignore an approval or expand access.'),
 
+    destinations: topic('GitHub and Discord', 'Publish a project or bring your agent to your own server.', '3 minutes', 'connections', 'Find both under Connections → Tools & destinations. Set them up on the device you want to use. Tokens stay off Drive and out of chat.', [
+      ['Publish to GitHub', 'Open GitHub, select your agent and paste a repository URL. Create a fine-grained GitHub token for just that repository with Contents set to Read and write. Enter it in the token field and connect.'],
+      ['Send your work', 'Ask your agent in Build mode to prepare files for GitHub or open a text file in Workspace. Choose Publish to GitHub, review the repository, paths and contents, and publish. A link opens the verified commit on the default branch. Existing files with those paths are replaced.'],
+      ['Give an agent a Discord bot', 'Create an application in the Discord Developer Portal. Open Bot and copy its token. In HexiGrid open Discord, choose an agent with a working chat model, and connect the bot. Use one bot per agent.'],
+      ['Choose where to reply', 'Invite the bot to your server, then refresh servers. Turn DMs on or off, choose channels for direct @mentions and select Start replies. Give the bot permission to see and send messages and read channel history there.'],
+      ['While you are away', 'Keep HexiGrid open and unlocked on one device with the bot running. Phones and browsers may suspend background apps. Replies use your agent’s selected chat model and quota. Only the public bot description and that sender’s Discord conversation are used.'],
+      ['Turn it off', 'Pause replies or disconnect the account on that device. To invalidate a key everywhere, revoke it in GitHub or reset the bot token in Discord.']
+    ], [['A push was declined', 'Review the latest version and check repository permissions or branch protection. HexiGrid never force-pushes.'], ['No channels appear', 'Invite the bot to your own server and refresh servers. Only text and announcement channels are listed.']]),
+
     tools: topic('Plugins, MCP, and images', 'Add tools with reviewed access and isolated execution.', '8 minutes', 'plugin', 'Providers create model replies. Plugins and MCP servers add actions. They are separate so a model key never becomes a tool permission.', [
       ['Plugins', 'Install a complete plugin folder. HexiGrid verifies its manifest and digest, shows every capability, and keeps it disabled until approved.'],
       ['Plugin credentials', 'Add required secrets from the plugin Credentials button. They go to the OS vault and are not shown to plugin code.'],
       ['Local MCP servers', 'Use a digest-pinned container image. HexiGrid requires rootless Podman isolation and refuses to run the server if isolation is unavailable.'],
-      ['Web MCP servers', 'Use an HTTPS address. Review the tools it reports before enabling them.'],
+      ['Web MCP servers', 'Open Connections → Tools & destinations → MCP servers. Add the HTTPS address and choose Check & discover tools. Review each tool, then enable only servers you trust. On a phone the server connects directly. Browser servers must allow requests from this site. Browser and Shared sessions forget bearer tokens when the workspace locks.'],
       ['Images', 'Choose an image-capable model in Tools & integrations → Image generator. Local image services avoid cloud model charges.'],
       ['Receipts', 'Open Dashboard → Activity after a tool action to see what ran, its risk, and whether it succeeded.']
     ], [['A plugin is quarantined', 'Do not bypass it. Reinstall an unchanged package from the trusted publisher or review your own unsigned local source carefully.'], ['Podman is missing', 'Install Podman from its official source or use a secure HTTPS MCP server. HexiGrid will not run an unisolated local MCP command.']], 'Only grant the smallest file, network, account, and device access the tool needs.', { officialLinks: [['MCP documentation', 'https://modelcontextprotocol.io/docs/getting-started/intro'], ['Official MCP examples', 'https://modelcontextprotocol.io/examples'], ['Install Podman', 'https://podman.io/docs/installation']] }),
@@ -497,7 +509,7 @@
       ['Undo a restore', 'If the restore was wrong, use Undo last restore in Settings. HexiGrid keeps a protected pre-restore snapshot.']
     ], [['The Google popup does not open', 'Allow popups for HexiGrid, then choose Continue with Google again. On browsers that cannot use a popup, HexiGrid switches to Google’s redirect flow.'], ['The backup phrase is rejected', 'Check spelling, spaces, and capitalization. HexiGrid cannot reset an encryption phrase.']], 'Provider keys remain device-specific and are not included as readable values in backup files.', { officialLinks: [['Firebase Google sign-in', 'https://firebase.google.com/docs/auth/web/google-signin'], ['Drive app-data folder', 'https://developers.google.com/drive/api/guides/appdata']] }),
 
-    mobile: topic('Phone, tablet, and install', 'Use HexiGrid standalone or pair it when a host-only feature is needed.', '6 minutes', 'phone', 'Use HexiGrid from a browser on your phone or tablet. A standalone browser can keep an encrypted local workspace, call providers that permit browser CORS directly, and run supported WebGPU models. Pairing is an optional fallback for desktop files, CLIs, long-running tasks, isolated plugins/MCP, or a provider that blocks direct browser calls.', [
+    mobile: topic('Phone, tablet, and install', 'Use HexiGrid standalone or pair it when a host-only feature is needed.', '6 minutes', 'phone', 'Use HexiGrid from a browser on your phone or tablet. A standalone browser can keep an encrypted local workspace, call providers that permit browser CORS directly, and run supported WebGPU models. Pairing is an optional fallback for desktop files, CLIs, unattended work while this device sleeps, isolated plugins/MCP, or a provider that blocks direct browser calls.', [
       ['Sign in', 'Choose Continue with Google and use the same account as on your other devices to return to that workspace. If you choose a device-local browser workspace, create its local passcode.'],
       ['Agent interface tabs', 'A new Agent interface tab asks for the same local passcode because the usable encryption key is held only in each unlocked tab. The passcode stays on this device.'],
       ['Try the cloud provider directly', 'Paste the key in Connections → Add connection and choose Connect and find models. HexiGrid makes the HTTPS request from the phone. It does not start Node.js or require a desktop.'],
@@ -524,14 +536,14 @@
       ["Keep your work together","When saving a revised artifact to a project, review which existing entry page the change will replace."]
     ], [["A project has no preview","Check that it has an index.html entry. Native project files can live in Workspace and use their own runtime."]], "Previews run in a sandbox."),
 
-    browser: topic("Use HexOS Browser", "Browse inside HexiGrid and help agents with their pages.", "", "browser", "On a computer, open Work → HexOS Browser. The standalone phone app cannot host this browser. The browser works without starting HexOS.", [
-      ["Open a site","Type an address or search term in the browser toolbar. Use the tab bar to switch between pages."],
+    browser: topic("Use HexOS Browser", "Open a page from Chat or browse separately from Work.", "", "browser", "In Chat, tap the browser icon beside the conversation name. On your phone you can also ask “Can you open your browser?” In the Android app, tap Open browser on the preview. On a computer with HexiGrid, the page opens beside your chat. In the standalone web app, choose Open new tab.", [
+      ["Open a site","On Android, use the search box under HEXOS or the address bar. Tap + for another tab. The × at the top left returns to the chat with your tabs and draft intact. Work → HexOS Browser has its own tabs. In the standalone web app, your chat stays open in the original tab."],
       ["Set agent access","On desktop, go to Agents → Agent profiles → Edit profile → Permissions → Devices & system → Choose individually. Check “Read its HexOS Browser tabs and page text” and “Open, click in, and close its HexOS Browser tabs”. A tick means that permission is selected. To allow browsing, select both and choose Save permissions. Leave the whole Devices & system group unchecked unless you want all its other permissions too. Chat approvals still apply."],
-      ["Follow an agent’s work","In Chat, choose Chat browser beside Conversation options. An agent can share its current tab in this panel for you to use. Show artifact returns to an open artifact."],
+      ["Follow an agent’s work","When an agent shares a tab from a connected computer, it appears in chat. On Android without a computer the page runs locally. Opening it does not share the page with the agent."],
       ["Choose a theme","Open the browser menu, then Settings → Appearance → Browser theme. Follow HexiGrid matches the app. Choose Parchment or another theme to save a separate browser preference. The browser in the VM offers Follow HexOS."],
-      ["Manage the browser panel","Use Minimize, Full screen, or Close above the browser. Press Escape to exit full screen. Choose Restore HexOS Browser after minimizing the owner view, or reopen the Chat browser from its button."],
+      ["Manage the browser panel","On Android, tap the … menu beside the address bar for Find in page, History, Bookmark manager or Settings. On a computer, use Minimize, Full screen or Close above the browser. Press Escape to exit full screen. Choose Restore HexOS Browser after minimizing the owner view, or reopen the Chat browser from its button."],
       ["Review a request","When an approval card appears in Chat, read the proposed browser action and its target before deciding."]
-    ], [["The browser is unavailable","Open the local HexiGrid workspace on its host and sign in as the workspace owner."]], "Your bookmarks, history and site sessions belong to the local owner browser profile."),
+    ], [["The browser is unavailable","On Android, check Android System WebView for updates. For a paired browser, check that the computer is awake and the workspace is unlocked."]], "Browser previews stay on this device."),
 
     hexos: topic("Set up HexOS and other VMs", "Configure resources, open a guest and shut it down.", "", "vm", "Open Work → HexOS from a supported Windows desktop setup. Use the status and setup controls to see what the host provides.", [
       ["Set resources","Open Configure HexOS resources. Choose values the host can support and save."],
@@ -541,9 +553,9 @@
     ], [["The start button is unavailable","Read the host status and check the image, runtime, storage and memory."]], "See Terminal and agent access for guest-specific permissions."),
 
     mediaLibrary: topic("Add and play media", "Use the local library, audio controls and recently removed list.", "", "media", "Open Entertainment → Media.", [
-      ["Create in chat","In Chat actions (+), choose Sketch or Build and select Create media. Choose the agent, output, account and model. Only your description is sent. Generate uses that connection once. For a normal conversation choose Send as text when prompted."],
+      ["Create in chat","Choose + → Create media. On Android or in a standalone browser this opens the generator. It keeps your chat draft and can use it as the description. Choose the output, account and model, then check the cost before generating. In a computer-hosted chat, choose Sketch or Build and select the agent. Choose Send as text to keep a request in the conversation."],
       ["Paired agents","In Sketch or Build, ask your paired agent in chat or select Ask agent in Create media in a one-to-one chat. It needs its own generation tool and permission to sync its media. A file returned for the current turn appears in chat. An agent that can only send text cannot generate files here."],
-      ["Where creations go","Find the result in chat, Media → Creations and the agent profile. An open chat Dimension links to its creations. Neural Map shows a reference. No new memory fact is taught automatically."],
+      ["Where creations go","Look in the generator and Media → Creations. If you generated with an agent in chat, the result also appears in that conversation and the agent profile. An open chat Dimension links to its creations. Neural Map shows a reference. No new memory fact is taught automatically."],
       ["Check costs first","Direct ChatGPT sign-in excludes image generation. For images with a ChatGPT plan, connect Codex CLI and select its signed-in account in Create media. Verify the account before generating. Pool pins are separate. No automatic API fallback. Google image, Omni video and Lyria music models require separate API access. No local GPU is required for hosted tools."],
       ["Add your media","Choose Add files for local audio or video, or Add supported link for a direct HTTPS media URL or a supported official embed."],
       ["Play and adjust","Choose a library item. Use the player controls, or open Audio settings for local-file sound processing."],
@@ -552,8 +564,8 @@
       ["Find media saved by an agent","Expand Agent media and choose the agent. Use Play on supported audio and video, Download file on saved attachments, or Open source for linked material."]
     ], [["A link will not play","Check that the source permits its official embed or direct playback. Local audio processing is available for supported files."]], "Optional metadata lookups use the provider you choose."),
 
-    games: topic("Set up the games library", "Choose an installed emulator and launch your own files.", "", "gamepad", "Open Entertainment → Games in the desktop app on the device where you play.", [
-      ["Choose an emulator","In Set up emulators, select the game system and point HexiGrid to its installed emulator."],
+    games: topic("Set up the games library", "Keep a game list and play your own files in a compatible emulator.", "", "gamepad", "Open Entertainment → Games on the device where you play.", [
+      ["Choose an emulator","Android lets you pick a compatible installed app when you press Play. On desktop, choose an emulator for each system in Set up emulators. Browser workspaces can keep or import a list."],
       ["Choose a core if required","For RetroArch, select the core for that game system. Get game software links to official downloads."],
       ["Add a game","Use Choose game file to add one you own."],
       ["Launch from the library","Select the title and launch it with its configured emulator."],
@@ -562,7 +574,7 @@
 
     appearance: topic("Change your theme and profile", "Update your photo, theme, motion or sound.", "", "settings", "Open Configure → Settings and use its section menu.", [
       ["Edit your profile","Choose Profile. Adjust your photo and save your profile. Your own avatar in Chat opens the profile editor as well."],
-      ["Choose a theme","Open Appearance and select the theme you want to apply."],
+      ["Choose a theme","Open Appearance and select a theme. Christmas adds falling snow and a soft sleigh bell when you press a button. Choose another theme to stop both, or turn off motion and sounds separately."],
       ["Change motion or sounds","Open Motion & sound and choose the preferences you want for this device."],
       ["Edit an agent separately","Choose its profile in Agents → Agent profiles or select its avatar in a chat. Save the agent’s changes there."]
     ], [["A new photo looks off-center","Use Adjust photo before saving."]], "These controls work with the current theme."),
@@ -649,7 +661,7 @@
     [/\b(?:installed version|app version|version number|(?:which|what) version (?:of hexigrid|am i|is this)|hexigrid version)\b/i, 'navigation', 'Find your installed version'],
     [/\b(?:in[ -]?app|hexos|chat) browser\b|\bbrowser (?:permissions?|access|control)\b|\baccess (?:to )?(?:the )?browser\b/i, 'browser', 'Set agent access'],
     [/\b(?:conversation learning|learn from conversations|automatic learning|manage (?:their |your |my )?(?:own )?memories)\b/i, 'memory', 'Can my agent remember things?'],
-    [/\b(?:records? (?:are )?(?:pending|waiting)|pending records?|matching agent profile)\b/i, 'backup', 'Why are some records pending?'],
+    [/\b(?:records? (?:are |is )?(?:pending|waiting)|pending records?|(?:matching|original) agent profiles?)\b/i, 'backup', 'Why are some records pending?'],
     [/\b(?:neural map|brain|records?|memories)\b.*\b(?:fewer|less|different|phone|mismatch)\b/i, 'backup', 'Different Neural Map counts'],
     [/\b(?:google|drive)\b.*\b(?:storage full|out of storage|change owner|not the owner)\b/i, 'backup', 'Google storage full'],
     [/\b(?:reconnect profile|missing days|sync records only|ilander.*switching|reconnect.*ilands)\b/i, 'ilands', 'Recover missing days after switching'],
@@ -660,7 +672,9 @@
     [/\b(?:chatgpt|openai)\b.*\b(?:sign[ -]?in|log[ -]?in|reconnect|authorization)\b/i, 'chatgpt', 'Authorize in your browser'],
     [/\b(?:attach|send|upload)\b.{0,32}\b(?:files?|images?|attachments?)\b/i, 'rooms', 'Attach a file or image'],
     [/\b(?:grok|xai)\b.*\b(?:imag\w+|video)\b/i, 'images', 'Use Grok Imagine'],
-    [/\b(?:image|video) (?:generator|provider|generation)\b/i, 'images', 'Open the image form']
+    [/\b(?:music (?:generator|provider|generation)|(?:generate|make|create) (?:some )?music|lyria)\b/i, 'images', 'Generate music'],
+    [/\b(?:video (?:generator|provider|generation)|(?:generate|make|create) (?:a )?videos?)\b/i, 'images', 'Generate video'],
+    [/\b(?:image (?:generator|provider|generation)|(?:generate|make|create) (?:an? )?(?:images?|pictures?))\b/i, 'images', 'Open the image form']
   ];
   window.HexiGridGuideAnswer = query => {
     const match = questions.find(([pattern]) => pattern.test(String(query || '').slice(0, 1024)));

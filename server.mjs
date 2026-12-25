@@ -3,6 +3,8 @@ import { publicCodexDeliveries, handleCodexDeliveryReview } from './lib/codex-de
 import http from "node:http";
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { WebSocket, WebSocketServer } from 'ws';
+import { createAgentDestinations } from './public/agent-destinations.mjs';
+import { DestinationError } from './public/destination-http.mjs';
 import { publicAvatarPresence, updateAvatarPresence } from './lib/avatar-presence.mjs';
 import { PortraitAvatarService, publicPortrait } from './lib/portrait-avatar.mjs';
 import { AVATAR_VIEWER_STYLE_HASHES } from './lib/avatar-viewer-style-hashes.mjs';
@@ -101,7 +103,7 @@ import { createOpenCodeUpdater } from './lib/opencode-updates.mjs';
 import { defaultHarnessModel, detectHarnesses, discoverCodexModels, discoverGrokModels, executeTextHarness, harnessCanConnect, harnessCommand, newOpenCodeConsoleAccount, publicHarnessConnection, readOpenCodeConsoleAccounts, readOpenCodeVersion, runHarnessProcess, selectCodexDefaultModel } from './lib/harnesses.mjs';
 import { harnessLoginChallenge } from './lib/harness-login.mjs';
 import { callMcpTool, cancelMcpTask, discoverMcpServer, readMcpTask, updateMcpTask, validateMcpServer, validateMcpValue } from './lib/mcp-client.mjs';
-import { normalizeMcpTaskHistory, publicMcpTaskRecord, updateMcpTaskHistory } from './lib/mcp-task-history.mjs';
+import { normalizeMcpTaskHistory, publicMcpTaskRecord, publicMcpTaskSnapshot, updateMcpTaskHistory } from './lib/mcp-task-history.mjs';
 import { collectPortableFiles, restorePortableFiles } from './lib/portable-files.mjs';
 import { createWorkspaceDocumentSync } from './lib/workspace-document-sync.mjs';
 import { createWorkspaceMediaStore } from './lib/workspace-media-sync.mjs';
@@ -1856,6 +1858,7 @@ async function backupPayload({ captureWorkspaceFingerprint, includeAgentLinkCred
   delete snapshot.settings?.auth?.googleProviderId;
   // Remote task references are local bearer handles; they never travel in backups.
   delete snapshot.mcpTaskHistory;
+  delete snapshot.agentDestinations;
   snapshot.taskRuns = (snapshot.taskRuns || []).map((run) => {
     const sourceVersion = run?.memoryLearningSourceVersion;
     if (sourceVersion?.version !== 2 || !Object.hasOwn(sourceVersion, 'linkTokenHash')) return run;
@@ -2168,6 +2171,7 @@ function startOrRefreshSession(req, authMethod = 'local', locked = false) {
 }
 
 function clearSession(req) {
+  endDestinations(sessionForRequest(req));
   const token = cookieValue(req, AUTH_COOKIE);
   if (token) sessions.delete(token);
   return `${AUTH_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
@@ -3016,30 +3020,6 @@ async function runMcpRequest(req, res, mcp, body, connection = null, chat = null
   }
 }
 
-function publicMcpTaskSnapshot(record, remote = null) {
-  const requests = remote?.task?.raw?.inputRequests;
-  const inputRequests = requests && typeof requests === 'object' && !Array.isArray(requests)
-    ? Object.entries(requests).slice(0, 5).map(([requestId, request]) => ({
-      id: requestId.slice(0, 160),
-      method: request?.method === 'sampling/createMessage' ? request.method : 'unsupported',
-      messages: Array.isArray(request?.params?.messages) ? request.params.messages.slice(-8).map((message) => ({
-        role: ['user', 'assistant'].includes(message?.role) ? message.role : 'unknown',
-        text: (Array.isArray(message?.content) ? message.content : [message?.content]).filter((part) => part?.type === 'text').map((part) => String(part.text || '').slice(0, 1000)).join('\n').slice(0, 1000)
-      })) : []
-    })) : [];
-  return {
-    task: publicMcpTaskRecord(record),
-    remote: remote ? {
-      status: remote.task.status,
-      statusMessage: String(remote.task.statusMessage || '').slice(0, 500),
-      createdAt: remote.task.createdAt || null,
-      lastUpdatedAt: remote.task.lastUpdatedAt || null,
-      inputRequests
-    } : null,
-    ...(remote?.result !== undefined ? { result: remote.result } : {})
-  };
-}
-
 async function manageMcpTaskRequest(req, res, mcp, taskId, action, body = {}) {
   const record = normalizeMcpTaskHistory(state.mcpTaskHistory).find((item) => item.id === taskId && item.serverId === mcp.id);
   if (!record) return json(res, 404, { error: 'MCP background task not found.' });
@@ -3482,16 +3462,76 @@ function agentBackup(agent, primary, options) {
   return backup;
 }
 
-async function askModel(prompt, modelId = state.settings.model || MODEL, source = 'assistant') {
+let ownerDestinations;
+function endDestinations(session) {
+  if (!ownerDestinations || (session && session !== ownerDestinations.session)) return;
+  ownerDestinations.manager.close();
+  ownerDestinations = undefined;
+}
+
+async function destinationRequest(req, res, path, method) {
+  const owner = authenticatedMemoryOwner(req);
+  const session = sessionForRequest(req);
+  if (!owner || !session || !isHostRequest(req) || activeChatPolicy.getStore()) {
+    return json(res,403,{ error:'Open Connections on the device signed in as the workspace owner.' });
+  }
+  const action = path.slice('/api/destinations/'.length);
+  if (method !== (action === 'list' ? 'GET' : 'POST')) return json(res,405,{ error:'Unsupported connection request.' });
+  const workspace = state;
+  const authorize = () => assertCurrentMemoryOwner(req,owner,workspace);
+  const body = method === 'POST' ? await readBody(req, MAX_BODY_BYTES, { strictJson:true }) : {};
+  authorize();
+  if (ownerDestinations?.workspace !== workspace || ownerDestinations.session !== session) {
+    endDestinations();
+    const read = () => {
+      if (shuttingDown || workspace !== state || session.locked || ![...sessions.values()].includes(session) ||
+          Date.now() - session.createdAt > sessionTtlMs) throw new DestinationError('Unlock the workspace to reconnect.',403);
+      return workspace;
+    };
+    const manager = createAgentDestinations({
+      read, socket:WebSocket, receipt:(target,values) => addReceipt(values,target),
+      keys:{ get:key => credentialVault.get(key), put:(key,value) => credentialVault.set(key,value),
+        remove:key => credentialVault.remove(key,{ requireAvailable:true }) },
+      async write(change) {
+        const target = read();
+        const before = target.agentDestinations;
+        change(target);
+        const changed = target.agentDestinations;
+        try { await saveState(); }
+        catch (cause) { if (target.agentDestinations === changed) target.agentDestinations = before; throw cause; }
+      },
+      modelAvailable:model => Boolean(allowedModel(model)?.providerId && !allowedModel(model)?.browser),
+      complete:({ model, messages, dispatchGuard, signal }) => {
+        dispatchGuard();
+        const prompt = messages[0].content + '\nDiscord conversation (oldest first)\n' + JSON.stringify(messages.slice(1));
+        return askModel(prompt,model,'discord',{ dispatchGuard, signal });
+      }
+    });
+    ownerDestinations = { manager, workspace, session };
+  }
+  try {
+    const result = await ownerDestinations.manager.request(action,body,authorize);
+    authorize();
+    return json(res,200,result,{ 'Cache-Control':'no-store' });
+  } catch (cause) {
+    const safe = cause instanceof DestinationError;
+    return json(res,safe ? (cause.status === 401 ? 403 : cause.status) : 409,
+      { error:safe ? cause.message : 'The connection could not be saved. Check the device credential vault and try again.' });
+  }
+}
+
+async function askModel(prompt, modelId = state.settings.model || MODEL, source = 'assistant', { dispatchGuard, signal } = {}) {
   const route = allowedModel(modelId);
   if (!route) throw new Error('The selected model is unavailable. Choose an available model before sending.');
   if (route.browser) throw new Error('This model runs inside the selected browser. Send the message from that browser instead.');
   const workspace = state;
   const provider = route.providerId && state.providers.find(item => item.id === route.providerId);
   const quota = directModelQuota(workspace, modelId, provider);
+  if (dispatchGuard && !provider) throw new DestinationError('Select a chat provider for the agent first.');
   if (route?.providerId) {
     const keyRevision = provider.quotaRevision;
     const checkConnection = () => {
+      dispatchGuard?.();
       if (state !== workspace || !state.providers.includes(provider) || provider.quotaRevision !== keyRevision ||
           allowedModel(modelId)?.providerId !== provider.id) {
         throw new Error('The provider connection changed. Send the message again.');
@@ -3506,6 +3546,7 @@ async function askModel(prompt, modelId = state.settings.model || MODEL, source 
     let result;
     try {
       result = await completeWithProvider(provider, secret, route.remoteModel, prompt, {
+        signal,
         beforeRetry: () => {
           checkConnection();
           if (state !== workspace || state.settings.tokenBudget7d !== limit) {
@@ -8153,6 +8194,7 @@ async function route(req, res) {
     const nextRecovery = await hashPassword(nextRecoveryCode);
     state.settings.auth = { ...state.settings.auth, configured: true, provider: state.settings.auth?.googleSubject ? 'google+local' : 'local', salt: replacement.salt, hash: replacement.hash, recoverySalt: nextRecovery.salt, recoveryHash: nextRecovery.hash };
     if (state.recovery?.lastRestoreAt) state.recovery.localPasscodeChanged = true;
+    endDestinations();
     sessions.clear(); clearLoginFailures(req);
     addReceipt({ action: 'auth:recover', capability: 'manage_sessions', risk: 'critical', status: 'completed', detail: 'The owner passcode was replaced and earlier sessions were revoked.', source: 'security' });
     addActivity('security', 'The owner passcode was recovered and all earlier sessions were revoked.');
@@ -8192,11 +8234,13 @@ async function route(req, res) {
   if (method === 'POST' && pathname === '/api/auth/lock') {
     const current = authStatus(req);
     if (!current.lockPin || !current.authenticated || current.paired) return json(res, 409, { error: 'Set a lock PIN on this computer first.' });
+    endDestinations(sessionForRequest(req));
     sessionForRequest(req).locked = true;
     return json(res, 200, { ok: true });
   }
   if (method === 'POST' && pathname === '/api/auth/logout') { addReceipt({ action: 'auth:logout', capability: 'manage_sessions', risk: 'low', status: 'completed', detail: 'The current owner session was closed.', source: 'security' }); await saveState(); return json(res, 200, { ok: true }, { 'set-cookie': clearSession(req) }); }
   if (authGate(req, res, url)) return;
+  if (pathname.startsWith('/api/destinations/')) return destinationRequest(req,res,pathname,method);
   const ownerPolicy = (capability, risk, approved) => requestConnectorPolicy(req, capability, risk, approved);
   if (method === 'GET' && pathname === '/api/diagnostics/health') {
     if (!authenticatedMemoryOwner(req)) return json(res, 403, { error: 'Use a signed-in owner session to inspect workspace health.' });
@@ -12994,6 +13038,7 @@ let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  endDestinations();
   // Long-lived event streams and upgraded screens are finished before
   // waiting for the remaining in-flight HTTP responses to drain.
   for (const stream of liveEventStreams) stream.end();

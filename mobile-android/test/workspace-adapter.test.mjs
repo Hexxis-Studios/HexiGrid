@@ -106,6 +106,39 @@ test('Android opens a validated picker result and keeps the original selection a
   assert.equal(app.$('#workspaceDraftStatus').textContent, 'No unsaved changes');
 });
 
+test('Android removes a missing phone document from Files and preserves the draft for Save a copy', async () => {
+  let missing = true;
+  const unavailable = () => { throw Object.assign(new Error('File unavailable'), { code: 'workspace_file_unavailable' }); };
+  let saved;
+  const app = editor({
+    choose: async () => ({ selected: true, name: 'notes.txt', selectionId: 'one', content: 'original', sha256: 'first' }),
+    read: async () => missing ? unavailable() : { content: 'restored', sha256: 'second' },
+    save: unavailable,
+    saveCopy: async data => { saved = data; return { saved: true }; },
+  });
+  const files = async () => (await app.request('/api/workspace/tree')).entries;
+  await app.click('Choose a file');
+  app.edit('local draft');
+  await app.context.openWorkspaceFile('/@phone/notes.txt');
+  assert.equal((await files()).length, 0);
+  assert.equal(app.draft.value, 'local draft');
+  assert.match(app.$('#workspaceDraftStatus').textContent, /unavailable/);
+  await app.click('Save a copy');
+  assert.equal(saved.selectionId, 'one');
+  assert.equal(saved.content, 'local draft');
+  assert.match(app.notifications.at(-1), /Choose the new file/);
+  missing = false;
+  await app.context.openWorkspaceFile('/@phone/notes.txt');
+  assert.equal((await files())[0].path, '/@phone/notes.txt');
+  assert.equal(app.draft.value, 'restored');
+  app.edit('edited again');
+  await app.context.saveWorkspaceFile();
+  assert.equal((await files()).length, 0);
+  assert.equal(app.draft.value, 'edited again');
+  assert.equal(app.buttons.get('Save a copy').hidden, false);
+  assert.match(app.$('#workspaceDraftStatus').textContent, /unavailable/);
+});
+
 test('Android keeps the original path and draft during conflict recovery and only retries from a current read', async () => {
   let copyResult = { saved: false };
   let copy;

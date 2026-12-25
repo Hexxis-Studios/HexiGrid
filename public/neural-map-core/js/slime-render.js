@@ -22,7 +22,8 @@ const NEURAL_PARTICLE_PALETTES = {
   'ember-dark':[8,20,32,43,52,345],
   'sakura-light':[320,335,350,280,295,15],
   'moss-light':[95,125,150,170,185,45],
-  'storybook-light':[24,35,45,355,145,195]
+  'storybook-light':[24,35,45,355,145,195],
+  'christmas-dark':[155,165,42,52,354,8]
 };
 // Generate only the shapes in the current transition. Positions use doubles
 // to preserve the exact spring targets and depth ordering at every zoom.

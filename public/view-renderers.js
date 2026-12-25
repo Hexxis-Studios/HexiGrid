@@ -214,7 +214,6 @@
         return `<button type="button" class="home-live-work-item" data-action="open-room-assignment" data-assignment-id="${escapeHtml(task.id)}"><span class="home-work-state ${status === 'Running' ? 'is-running' : 'is-waiting'}">${escapeHtml(status)}</span><span class="home-work-description"><strong>${escapeHtml(task.name)}</strong><small>${escapeHtml(detail)}</small></span></button>`;
       }).join('') + (allLiveWork.length > liveWork.length
         ? `<div class="home-live-work-more">${allLiveWork.length - liveWork.length} more active item${allLiveWork.length - liveWork.length === 1 ? '' : 's'} · open Tasks to see all</div>` : '')
-      : state.data.bridge?.standaloneBrowser ? '<div class="home-live-work-empty">Set up scheduled tasks on a computer running HexiGrid.</div>'
       : `<div class="home-live-work-empty"><span>No tasks are running or waiting for approval.</span><button type="button" class="text-button" data-view-target="tasks">Set up a task ↗</button></div>`;
     $("#agentCountNav").textContent = agents.length;
     const goalStatus = goal?.status || (goal?.title ? 'active' : 'idle');
@@ -222,13 +221,13 @@
     $("#activeGoalMeta").textContent = goal?.title
       ? goalStatus === 'complete' ? `Completed${goal.completedAt ? ` · ${new Date(goal.completedAt).toLocaleDateString()}` : ''} · kept in goal history`
         : `${goalStatus} · shared context for agents; linked tasks track their own progress`
-      : state.data.bridge?.standaloneBrowser ? "Save a goal to share it with your agents." : "Save an outcome, then create a task to work toward it.";
+      : "Save an outcome, then create a task to work toward it.";
     const hasActiveGoal = typeof goal?.title === "string" && Boolean(goal.title.trim()) && goalStatus === 'active';
     $("#overviewCommand")?.classList.toggle("has-active-goal", hasActiveGoal);
     const goalSetupButton = $("#overviewGoalSetup");
     const goalTaskButton = $("#overviewGoalTask");
     if (goalSetupButton) { goalSetupButton.hidden = hasActiveGoal; goalSetupButton.textContent = goalStatus === 'complete' ? 'Manage goals' : goalStatus === 'paused' ? 'Resume goal' : 'Set a goal'; }
-    if (goalTaskButton) goalTaskButton.disabled = goalTaskButton.hidden = !hasActiveGoal || state.data.bridge?.standaloneBrowser === true;
+    if (goalTaskButton) goalTaskButton.disabled = goalTaskButton.hidden = !hasActiveGoal;
     $("#postureApproval").textContent = approvalProfile(settings.approvalPolicy)?.label || "Review";
     $("#postureSubagents").textContent = state.data.bridge?.standaloneBrowser ? "Manage on computer" : settings.subagents.enabled ? `Up to ${settings.subagents.maxConcurrent}` : "Disabled";
     $("#overviewAgents").innerHTML = agents.length ? agents.slice(0, 8).map(renderAgentCard).join("") : `<div class="panel empty-overview"><div class="empty-core"><span>+</span></div><div><strong>Connect your first agent</strong><p>Bring in an account or create a local personality. Nothing appears here until you add it.</p></div><button class="primary-button" data-action="open-connect-agent">Connect or create</button></div>`;
@@ -325,8 +324,9 @@
       budgetInput.value = budget?.limit ?? '';
       budgetInput.dataset.expectedTokens = JSON.stringify(budget?.limit ?? null);
     }
-    $("#usageInput").textContent = totalInput.toLocaleString();
-    $("#usageOutput").textContent = totalOutput.toLocaleString();
+    const countFor = (field, total) => usage.length && usage.every(item => item[field] == null) ? '—' : total.toLocaleString();
+    $("#usageInput").textContent = countFor('inputTokens', totalInput);
+    $("#usageOutput").textContent = countFor('outputTokens', totalOutput);
     $("#usageChartTitle").textContent = days === 1 ? "Last 24 hours · 2-hour intervals" : `Last ${days} days`;
     $$('[data-usage-period]').forEach((button) => {
       const selected = button.dataset.usagePeriod === state.usagePeriod;
@@ -363,10 +363,18 @@
     }).join("");
     const rangeKey = JSON.stringify([days, filter]);
     if (chart.dataset.rangeKey !== rangeKey && chart.clientWidth) {
-      chart.scrollLeft = chart.scrollWidth - chart.clientWidth;
+      // Keep recent dates visible, but don't open a month on a screen of zeros.
+      const lastUsed = buckets.findLastIndex(bucket => bucket.value > 0);
+      const lastRequest = lastUsed < 0 ? buckets.findLastIndex(bucket => bucket.items.length) : lastUsed;
+      const bar = chart.children[lastRequest];
+      const end = chart.scrollWidth - chart.clientWidth;
+      const position = bar ? bar.offsetLeft - chart.children[0].offsetLeft : end;
+      chart.scrollLeft = position < end ? Math.max(0, position - (chart.clientWidth - bar.offsetWidth) / 2) : end;
       chart.dataset.rangeKey = rangeKey;
     }
-    $("#usageChartDetail").textContent = 'Select a bar for its count and time range.';
+    $("#usageChartDetail").textContent = chart.scrollWidth > chart.clientWidth && usage.length
+      ? 'Scroll sideways for more dates. Select a bar for the full count.'
+      : 'Select a bar for its count and time range.';
     const groups = new Map();
     for (const item of usage) {
       const key = item.agentId || "assistant";
@@ -475,7 +483,7 @@
     const reopenButton = $("#goalReopen");
     if (reopenButton) reopenButton.hidden = !hasGoal || goalStatus !== 'complete';
     const createTaskButton = $('#goalForm [data-task-from-goal]');
-    if (createTaskButton) createTaskButton.disabled = createTaskButton.hidden = !hasGoal || goalStatus !== 'active' || state.data.bridge?.standaloneBrowser === true;
+    if (createTaskButton) createTaskButton.disabled = createTaskButton.hidden = !hasGoal || goalStatus !== 'active';
     const statusSummary = $('#goalStatusSummary');
     if (statusSummary) statusSummary.textContent = hasGoal
       ? goalStatus === 'complete'

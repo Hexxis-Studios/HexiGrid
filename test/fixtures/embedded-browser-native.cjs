@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { readFileSync } = require('node:fs');
 const { app, BrowserWindow, session, webContents } = require('electron');
-const { installEmbeddedBrowser } = require('../../desktop/embedded-browser.cjs');
+const { createBrowserSurface, installEmbeddedBrowser } = require('../../desktop/embedded-browser.cjs');
 
 const root = path.resolve(__dirname, '../..');
 const profile = process.env.HEXIGRID_BROWSER_TEST_PROFILE;
@@ -32,6 +32,35 @@ async function until(check) {
     await new Promise(resolve => setTimeout(resolve, 40));
   }
   throw new Error('Timed out waiting for browser state.');
+}
+
+// A chat browser paints to an offscreen window, including on narrow hosts.
+// Use the worker's actual surface so Chromium processes resize and media events.
+async function checkChatWidths() {
+  const surface = createBrowserSurface({
+    directory: path.join(root, 'integrations/hexos/browser'), origin: 'http://127.0.0.1:4318',
+    persistent: false, offscreen: true,
+    createView: webPreferences => new BrowserWindow({ width: 960, height: 540, show: false, webPreferences }),
+    releaseView: window => window.destroy()
+  });
+  try {
+    await surface.ensure(owner);
+    const view = surface.view;
+    for (const width of [360, 908]) {
+      view.setContentSize(width, 652);
+      view.webContents.startPainting();
+      view.webContents.invalidate();
+      const narrow = width < 560;
+      await until(() => view.webContents.executeJavaScript(`innerWidth === ${width}
+        && (document.querySelector('#urlbar').placeholder === 'Search or URL') === ${narrow}`));
+      const layout = await view.webContents.executeJavaScript(`(() => {
+        const bar = document.querySelector('#bookmarkBar');
+        return [!!document.querySelector('#newTabSearch kbd').offsetWidth,
+          document.querySelector('#newTabQuery').clientWidth >= 192, bar.scrollHeight <= bar.clientHeight];
+      })()`);
+      assert.deepEqual(layout, [!narrow, true, true], 'HexOS search and bookmarks at ' + width);
+    }
+  } finally { surface.destroy(); }
 }
 
 async function main() {
@@ -78,6 +107,28 @@ async function main() {
   assert.equal(view.getBounds().x, 252);
   const chrome = view.webContents;
   assert.equal(await chrome.executeJavaScript('document.querySelector("[data-agent-tab]").getAttribute("aria-selected")'), 'false');
+  assert.equal(await chrome.executeJavaScript("document.querySelector('.ntp.on .ntp-wm')?.textContent"), 'HEXOS');
+  assert.equal(await chrome.executeJavaScript("document.querySelector('#newTabQuery').getBoundingClientRect().width > 0"), true);
+  assert.equal(await chrome.executeJavaScript("document.querySelector('#addShortcut').textContent"), '+ Add shortcut');
+  assert.deepEqual(await chrome.executeJavaScript(`(async () => {
+    document.querySelector('#addShortcut').click();
+    const form = document.querySelector('.browser-edit');
+    const url = form.elements.namedItem('url');
+    const title = form.elements.namedItem('title');
+    title.value = 'QA shortcut';
+    url.value = 'bad url';
+    form.requestSubmit();
+    const retained = [form.isConnected, title.value, url.value, document.activeElement === url, !!form.querySelector('[role="alert"]').textContent];
+    title.value = '';
+    url.value = 'example.org';
+    url.dispatchEvent(new Event('input'));
+    form.requestSubmit();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const tile = document.querySelector('#shortcuts [aria-label="Remove shortcut: example.org"]');
+    tile?.click();
+    return [...retained, !!tile, !form.isConnected];
+  })()`), [true, 'QA shortcut', 'bad url', true, true, true, true]);
+  await checkChatWidths();
   await chrome.executeJavaScript('document.querySelector("#urlbar").value="http://browser.test/human";document.querySelector("#addressForm").requestSubmit()');
   const human = await until(() => webContents.getAllWebContents().find(item => item.getURL() === 'http://browser.test/human'));
   const agent = webContents.getAllWebContents().find(item => item.getURL() === 'http://browser.test/next');
@@ -140,6 +191,15 @@ async function main() {
   await choose('moss-light');
   chrome.send('system-appearance', { workspaceTheme: 'ember-dark' });
   assert.equal(await currentTheme(), 'moss-light');
+  // Use the rendered menu and form, including cancellation, before the session ends.
+  await chrome.executeJavaScript(`document.querySelector('[data-page="history"]').click();
+    document.querySelector('#clearHistory').click()`);
+  await until(() => chrome.executeJavaScript('!!document.querySelector(".browser-dialog[open]")'));
+  await chrome.executeJavaScript('document.querySelector(".browser-edit-actions button").click()');
+  assert.equal(await chrome.executeJavaScript('!!document.querySelector(".browser-dialog")'), false);
+  assert.equal(await chrome.executeJavaScript('document.querySelector("#historyList .histi") !== null'), true);
+  await chrome.executeJavaScript('document.querySelector("#clearHistory").click(); document.querySelector("dialog[open] [type=submit]").click()');
+  await until(() => chrome.executeJavaScript('document.querySelector("#clearHistory").disabled'));
   await desktop('browserBounds', { locked: true });
   await desktop('browserBounds', { left: 252, top: 70, right: 1160, bottom: 810 });
   const reopened = win.contentView.children.find(item => item.webContents?.getURL().includes('browser.html')).webContents;

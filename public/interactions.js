@@ -1,6 +1,7 @@
 (() => {
   const STORAGE_KEY = 'hexigrid-button-sounds';
   let audioContext = null;
+  let sleighBell;
 
   function soundsEnabled() {
     return window.HexiGridPreferences.getItem(STORAGE_KEY) !== 'off';
@@ -11,7 +12,39 @@
     if (enabled && preview) playClick();
   }
 
-  function makeClick(context) {
+  // A soft impact followed by two short, uneven clusters of metal rattling.
+  // Synthesize once at the speaker's sample rate, with no download or timer.
+  function ringBell(context) {
+    if (!sleighBell) {
+      const rate = context.sampleRate;
+      const buffer = context.createBuffer(1, Math.ceil(rate * .31), rate);
+      const output = buffer.getChannelData(0);
+      const partial = (at, hz, level, decay) => {
+        const start = Math.round(at * rate);
+        for (let i = start; i < output.length; i++) {
+          const t = (i - start) / rate;
+          output[i] += level * Math.min(t * 700, 1) * Math.exp(-t / decay) * Math.sin(2 * Math.PI * hz * t);
+        }
+      };
+      partial(0, 170, .034, .018);
+      partial(.004, 335, .017, .013);
+      for (const [delay, pitch, volume] of [[.009, 1, 1], [.025, 1.19, .63], [.079, 1.04, .57], [.096, 1.23, .39]]) {
+        partial(delay, 1439 * pitch, volume * .015, .046);
+        partial(delay, 2320 * pitch, volume * .011, .035);
+        partial(delay, 3387 * pitch, volume * .006, .027);
+        partial(delay, 4931 * pitch, volume * .003, .015);
+      }
+      sleighBell = buffer;
+    }
+    const ring = context.createBufferSource();
+    ring.buffer = sleighBell;
+    ring.connect(context.destination);
+    ring.start();
+  }
+
+  function makeClick(context, theme) {
+    if (!soundsEnabled()) return;
+    if (theme === 'christmas-dark' && context.createBufferSource) return ringBell(context);
     const startedAt = context.currentTime;
     const oscillator = context.createOscillator();
     const gain = context.createGain();
@@ -75,14 +108,14 @@
     }
   }
 
-  function playClick() {
+  function playClick(theme = document.documentElement?.dataset?.theme) {
     if (!soundsEnabled()) return;
     const AudioContext = window.AudioContext || window.webkitAudioContext;
     if (!AudioContext) return;
     try {
       audioContext ||= new AudioContext({ latencyHint: 'interactive' });
-      if (audioContext.state === 'suspended') audioContext.resume().then(() => makeClick(audioContext)).catch(() => {});
-      else if (audioContext.state === 'running') makeClick(audioContext);
+      if (audioContext.state === 'suspended') audioContext.resume().then(() => makeClick(audioContext, theme)).catch(() => {});
+      else if (audioContext.state === 'running') makeClick(audioContext, theme);
     } catch {
       // Optional sound must never interrupt the button action.
     }
@@ -105,8 +138,13 @@
     const button = actionableButton(event.target);
     if (!button) return;
     button.classList.add('hex-pressed');
-    playClick();
+    playClick(button.dataset?.themeChoice);
   }, { capture: true, passive: true });
+  document.addEventListener('click', event => {
+    if (event.detail !== 0 || !event.isTrusted) return;
+    const button = actionableButton(event.target);
+    if (button) playClick(button.dataset?.themeChoice);
+  }, { capture:true, passive:true });
   document.addEventListener('pointerup', (event) => { const button = actionableButton(event.target); if (button) release(button); }, { capture: true, passive: true });
   document.addEventListener('pointercancel', (event) => { const button = actionableButton(event.target); if (button) release(button); }, { capture: true, passive: true });
   window.addEventListener('blur', () => document.querySelectorAll('.hex-pressed').forEach(release));

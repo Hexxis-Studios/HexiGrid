@@ -711,10 +711,23 @@ body{display:grid;place-items:center}
 .pchip .av{width:22px;height:22px}.pchip .chev{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8}
 .pop{position:fixed;z-index:30;max-height:min(70vh,520px);overflow:auto;min-width:210px}.pop .pi{min-height:40px}
 .browser-dialog{width:min(410px,calc(100vw - 24px));max-height:calc(100vh - 24px);color:rgb(var(--tx));background:rgb(var(--bg-m));border:1px solid rgb(var(--bhi)/.35);border-radius:14px;padding:20px;box-shadow:0 18px 54px #0009}
+.browser-dialog { margin:auto; overflow:auto; }
+.browser-dialog p { font-size:14px; line-height:1.5; }
 .browser-dialog::backdrop{background:#0008}
+.browser-edit { grid-template-columns:minmax(0,1fr); }
+.internal-hd .clr,.browser-dialog .btn,.set-sec .btn {
+  padding:8px 13px; background:rgb(var(--tx)/.06); color:rgb(var(--tx)); font:inherit;
+  border:1px solid rgb(var(--tx)/.16); border-radius:10px; min-height:36px;
+}
+.browser-dialog .btn.p { background:rgb(var(--btn)/.17); border-color:rgb(var(--btn)/.5); font-weight:600; }
+.internal-hd .clr:disabled { opacity:.55; cursor:default; }
+.internal-hd .clr:not(:disabled):hover,.browser-dialog .btn:hover,.set-sec .btn:hover { background:rgb(var(--btn)/.23); }
 .browser-edit{display:grid;gap:14px}
 .browser-edit h2{font-size:18px;font-weight:550}
 .browser-edit label{display:grid;gap:6px;color:rgb(var(--ms))}
+.browser-edit small:empty { display:none; }
+.browser-edit small { color:rgb(var(--tx)); font-size:13px; line-height:1.4; }
+.browser-edit input[aria-invalid] { border-color:rgb(var(--btn)); }
 .browser-edit input,.browser-edit select{min-width:0;min-height:40px;padding:8px 10px;border:1px solid rgb(var(--tx)/.15);border-radius:9px;background:rgb(var(--bg-e));color:rgb(var(--tx));font:inherit}
 .browser-edit-actions{display:flex;justify-content:flex-end;gap:8px}
 .browser-edit-actions button{min-height:36px}
@@ -743,6 +756,9 @@ body{display:grid;place-items:center}
 .ntp .clrlink{margin-top:12px;border:0;background:none;color:rgb(var(--ms));font:inherit;cursor:pointer}
 .ntp-sec{width:min(680px,92%);margin:26px auto 0}.ntp-sec-hd{display:flex;justify-content:space-between}.ri{display:flex;align-items:center;margin-top:8px}.rl{width:100%;display:flex;align-items:center;gap:10px;color:rgb(var(--tx));text-align:left;border:0;background:transparent;padding:7px}
 .histi{min-height:54px}.hx,.row-open{background:transparent;border:0;color:rgb(var(--ms));cursor:pointer}
+.histi .row-open,.histi .hx { flex:none; width:auto; min-width:32px; padding:0 6px; height:32px; border-radius:9px; }
+.histi:focus-within .hx { display:flex; }
+.histi .hx:hover,.histi .row-open:hover { background:rgb(var(--tx)/.09); }
 .internal-hd{width:100%;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;z-index:1;background:rgb(var(--bg-e));padding:4px 0 12px}
 .internal-hd h2{font-size:18px;font-weight:550}.history,.downloads,.bookmarks-page,.passwords-page{overflow:auto;flex-direction:column;padding:24px;gap:4px}
 .credential-form{display:grid;grid-template-columns:repeat(3,minmax(130px,1fr)) auto;gap:10px;align-items:end;padding:14px;border:1px solid rgb(var(--tx)/.1);border-radius:14px;background:rgb(var(--bg-m)/.5)}
@@ -773,7 +789,7 @@ body{display:grid;place-items:center}
 .findbar .rb{width:32px;height:32px;min-width:32px}.findbar .fc{white-space:nowrap;color:rgb(var(--ms));padding:0 5px}
 .toast{position:absolute;left:50%;bottom:44px;transform:translate(-50%,12px);opacity:0;pointer-events:none;z-index:50;border:1px solid rgb(var(--tx)/.12);border-radius:10px;background:rgb(var(--bg-c));padding:10px 14px;box-shadow:0 8px 28px #0008;transition:opacity .15s,transform .15s}
 .toast.on{opacity:1;transform:translate(-50%,0)}
-.bm-empty{padding:6px 8px;color:rgb(var(--ms));font-size:12px}
+.bm-empty{padding-inline:8px;color:rgb(var(--ms));font-size:12px;white-space:nowrap}
 .bml{border:0;background:transparent}
 .lbar.on{width:35%;opacity:1}
 @media(max-width:760px){.stage{padding:0}.win{width:100%;height:100%;border-radius:0}.titlerow{padding:0 4px}.wc{display:flex;gap:0;padding:0}.wc button{width:28px;height:36px;min-width:28px}.wc button::before{inset:9px}.tab{min-width:44px}.tab .t{display:none}.tab.on .t{display:block}.tab .x{min-width:30px;min-height:30px}.toolbar{gap:3px;padding:0 5px}.toolbar .rb{width:32px;height:32px;min-width:32px}.pchip .pn,.pchip .chev{display:none}.pchip{padding:0 6px}.bmbar{overflow:auto}.set-side{flex-basis:118px!important}.set-row{align-items:flex-start;flex-direction:column}.internal-hd{gap:6px}.history,.downloads,.bookmarks-page,.passwords-page{padding:14px 10px}.credential-form{grid-template-columns:1fr}.sync-actions{align-items:stretch}.sync-actions button{min-height:40px}.histi{gap:6px}.ht{display:none}.ntp-wrap{padding-top:34px}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -790,7 +806,101 @@ html[data-theme="Sunset"]{--at:122 92 255;--am:255 179 71;--ar:255 120 120;--btn
 html[data-embedded] .stage{padding:0}
 html[data-embedded] #win{width:100%;height:100%;border:0;border-radius:0}
 html[data-embedded] .titlerow{-webkit-app-region:no-drag}
-html[data-embedded] :is(.wc,#closeWindowMenu,[data-page="passwords"],[data-settings="sync"],[data-settings="profiles"]){display:none}
+html[data-embedded]:not([data-android]) .wc,
+html[data-embedded] :is(#closeWindowMenu,[data-page="passwords"],[data-settings="sync"],[data-settings="profiles"]){display:none}
 html[data-embedded] .view.webpage:not(.on){display:flex;visibility:hidden;pointer-events:none}
 html[data-embedded] .browser-webview:not(.active){display:flex;visibility:hidden;pointer-events:none}
 html[data-embedded] .tab[data-agent-tab] .fav:not(.spin){box-shadow:inset 0 0 0 2px rgb(var(--acc));border-radius:50%}
+
+/* Narrow host windows use the same space for typing as a phone. */
+@media (max-width:560px) {
+  .ntp-srch kbd, #addressPill:has(#urlbar:placeholder-shown) :is(.lock,.star) { display:none; }
+  .ntp-srch { width:100%; padding-inline:12px; gap:8px; }
+  .bmbar { overflow-y:hidden; white-space:nowrap; }
+  .toolbar:has(#urlbar:focus) > .rb:not(#menuButton) { display:none; }
+}
+/* Keep the HexOS tab strip, address pill and new tab layout on a touch screen. */
+html[data-android] body { display:block; }
+html[data-android] :is(.stage,#win,.titlerow,.toolbar) { min-width:0; max-width:100%; }
+html[data-android] .titlerow { height:46px; min-height:46px; padding-inline:3px; gap:2px; }
+html[data-android] .titlerow .wc { display:flex; padding:0; }
+html[data-android] .wc #closeWindow { width:42px; height:44px; color:rgb(var(--tx)); }
+html[data-android] .wc #closeWindow::before { inset:8px 7px; background:rgb(var(--tx)/.09); }
+html[data-android] .wc #closeWindow > span { color:inherit; font:21px system-ui; opacity:1; }
+html[data-android] :is(#minimize,#maximize,kbd,.pchip-wrap,[data-page=downloads],[data-settings=drm]) { display:none; }
+html[data-android] .tabs { overflow-x:auto; scrollbar-width:none; padding:0; }
+html[data-android] .tab { min-width:min(116px,32vw); flex:1 0 96px; gap:5px; padding-inline:8px 0; height:40px; }
+html[data-android] .tab.on { min-width:min(142px,39vw); }
+html[data-android] .tab:not(.pinned) .fav:empty:not(.spin) { display:none; }
+html[data-android] .tab:not(.on):not(.pinned) .t { display:block; }
+html[data-android] .tab .x { min-height:40px; min-width:40px; opacity:.74; font-size:17px; }
+html[data-android] .tab .t { flex:1; }
+html[data-android] .tab.pinned:not(.on) { min-width:42px; flex:0 0 42px; }
+html[data-android] .tab.pinned:not(.on) :is(.t,.x),html[data-android] .compact-tabs .tab:not(.on) :is(.t,.x) { display:none; }
+html[data-android] .compact-tabs .tab:not(.on) { min-width:44px; flex:0 0 44px; }
+html[data-android] .compact-tabs .tab:not(.on),html[data-android] .tab.pinned:not(.on) { padding:0; justify-content:center; }
+html[data-android] .tab .fav:not(:empty) { color:rgb(var(--acc)); font-weight:650; line-height:16px; }
+html[data-android] #newTab { width:42px; height:42px; flex:none; }
+html[data-android] .toolbar { gap:1px; padding:3px 4px; min-height:50px; }
+html[data-android] .toolbar > .rb { width:40px; min-width:40px; min-height:42px; }
+html[data-android] #addressPill { min-width:0; }
+html[data-android] .omni { height:40px; padding:0 3px 0 10px; gap:5px; }
+html[data-android] .omni .star { width:36px; min-width:36px; height:36px; }
+html[data-android] :is(#urlbar,#newTabQuery) { font-size:15px; min-width:0; }
+html[data-android] .toolbar:focus-within:has(#urlbar:focus) > .rb:not(#menuButton) { display:none; }
+html[data-android] #urlbar:placeholder-shown { text-overflow:ellipsis; }
+html[data-android] #addressPill:has(#urlbar:placeholder-shown) :is(.lock,.star) { display:none; }
+html[data-android] .bmbar { overflow-x:auto; white-space:nowrap; }
+html[data-android] .bmbar:has(.bm) { height:42px; }
+html[data-android] .bmbar .bm { flex:none; height:40px; }
+html[data-android] .bml { max-width:200px; text-overflow:ellipsis; overflow:hidden; }
+html[data-android] .browser-dialog { max-height:calc(100dvh - 24px); }
+html[data-android] :is(.internal-hd .clr,.browser-dialog .btn,.set-sec .btn,.browser-edit input,.closed-tabs summary) { min-height:44px; }
+html[data-android] .internal-hd .clr { font-size:13px; }
+html[data-android] .browser-edit-actions button { flex:1 0 auto; padding-inline:10px; }
+html[data-android] .browser-edit-actions { flex-wrap:wrap; }
+html[data-android] .histi { padding:0 2px; gap:4px; }
+html[data-android] .histi :is(.row-open,.hx) { display:flex; min-height:44px; min-width:40px; justify-content:center; }
+html[data-android] .histi .hfav { display:none; }
+html[data-android] .histi .hx[aria-label] { font-size:19px; }
+html[data-android] .set-row input[type=file] { width:100%; min-width:0; }
+html[data-android] .set-row input::file-selector-button { min-height:40px; }
+html[data-android] .set-row :is(select,input) { font-size:16px; }
+html[data-android] .set-row:has(input[type=checkbox]) { flex-direction:row; align-items:center; }
+html[data-android] .set-row input[type=checkbox] { flex:none; }
+html[data-android] .ntp-wrap { padding:clamp(20px,7dvh,72px) 16px 32px; }
+html[data-android] .ntp-srch { width:min(100%,570px); min-height:48px; }
+html[data-android] .ntp-wm { font-size:clamp(24px,8vw,36px); }
+html[data-android] .ntp :is(.clrlink,.rl), html[data-android] .pi { min-height:44px; }
+html[data-android] .tiles { width:100%; grid-template-columns:repeat(auto-fit,minmax(min(100%,208px),1fr)); }
+html[data-android] .tile { padding:0; overflow:hidden; }
+html[data-android] .tile .tl { border:0; padding:8px 48px 8px 12px; }
+html[data-android] .tile b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+html[data-android] .tile .xbtn { opacity:1; width:40px; height:40px; display:grid; font-size:18px; top:9px; }
+html[data-android] .ntp-sec { width:100%; margin-top:12px; }
+html[data-android] .ntp-sec-hd { flex-wrap:wrap; letter-spacing:.1em; }
+html[data-android] .ntp-sec-hd .clrlink { margin:0; font:13px system-ui; }
+html[data-android] .ri { height:auto; margin:0; padding:0; }
+html[data-android] .ri .rl { min-width:0; }
+html[data-android] :is(.content,.page) { border:0; margin:0; border-radius:0; }
+/* Native site content remains visible underneath the browser menu. */
+html[data-android].showing-site :is(body,#win,.page,.webpage,#webviews) { background:transparent; backdrop-filter:none; box-shadow:none; }
+html[data-android].showing-site :is(.titlerow,.toolbar,.bmbar,.statusbar) { background:rgb(var(--bg-m)); }
+html[data-android] .view.settings.on { flex-direction:column; }
+html[data-android] .set-side { display:flex; width:100%; flex-direction:row; align-items:center; gap:5px; flex-basis:auto!important; padding:4px; border:0; }
+html[data-android] .set-sh { display:none; }
+html[data-android] .ssi { flex:1; min-height:44px; justify-content:center; }
+html[data-android] .set-row input[type=checkbox] { width:24px; height:24px; accent-color:rgb(var(--acc)); }
+html[data-android] .set-main { padding:12px; overflow:auto; }
+html[data-android] .set-row { gap:8px; }
+html[data-android] .set-row select { width:100%; min-height:44px; }
+html[data-android] .findbar { inset:0 0 auto; width:100%; border-radius:0; }
+html[data-android] .findbar :is(.rb,input) { min-height:40px; }
+html[data-android] .findbar .rb { min-width:40px; }
+html[data-android] .toast { bottom:12px; width:calc(100% - 30px); white-space:normal; text-align:center; }
+html[data-android] .statusbar { font-size:11px; }
+@media (max-height:420px) {
+  html[data-android] :is(.statusbar,.bmbar) { display:none; }
+  html[data-android] .ntp-wrap { padding-block:12px; }
+  html[data-android] .ntp-clock { font-size:32px; }
+}

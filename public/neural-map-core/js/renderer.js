@@ -314,22 +314,39 @@ class Renderer {
 
       // Label (visible when hovered/selected or close)
       if (isSel || isHov || n.hexigridSource?.anchor || sorted.length <= 16 || p.d > 0.75) {
-        const fs = Math.max(11, Math.min(16, 12*p.d*(isSel||isHov?1.4:1)));
+        if (p.sx < 0 || p.sx > this.W || p.sy < 0 || p.sy > this.H) continue;
+        const fs = Math.max(this.W <= 700 ? 12 : 11, Math.min(16, 12*p.d*(isSel||isHov?1.4:1)));
         ctx.font = `550 ${Math.round(fs)}px system-ui, sans-serif`;
-        const label = !isSel && !isHov && n.label.length > 26 ? n.label.slice(0,25) + '…' : n.label;
-        const half = ctx.measureText(label).width / 2 + 4;
+        let label = !isSel && !isHov && n.label.length > 26 ? n.label.slice(0,25) + '…' : n.label;
+        // Measure the displayed label, including wide glyphs and selected long names.
+        const available = Math.max(1, this.W - 16);
+        let width = ctx.measureText(label).width;
+        if (width > available) {
+          const chars = Array.from(label);
+          let lo = 0, hi = chars.length;
+          while (hi - lo > 1) {
+            const mid = (lo + hi) >> 1;
+            if (ctx.measureText(chars.slice(0,mid).join('')+'…').width <= available) lo = mid;
+            else hi = mid;
+          }
+          label = chars.slice(0,lo).join('') + '…';
+          width = ctx.measureText(label).width;
+        }
+        const half = width / 2 + 4;
+        const x = Math.max(half + 4, Math.min(this.W - half - 4, p.sx));
         const y = p.sy-r-7;
-        if (!isSel && !isHov && labels.some(box => Math.abs(box.y-y) < fs+4 && Math.abs(box.x-p.sx) < box.half+half)) continue;
-        labels.push({ x:p.sx, y, half });
+        if (!isSel && !isHov && labels.some(box => Math.abs(box.y-y) < fs+4 && Math.abs(box.x-x) < box.half+half)) continue;
+        labels.push({ x, y, half });
         ctx.textAlign = 'center';
         ctx.fillStyle = this.lightTheme ? 'rgba(255,255,255,0.8)' : 'rgba(0,0,0,0.75)';
-        ctx.fillText(label, p.sx+1, p.sy-r-7+1);
+        ctx.fillText(label, x+1, y+1);
         ctx.fillStyle = `hsla(${hue},70%,${this.lightTheme ? 23 : 82}%,${n.op*(isSel||isHov?1:0.8)})`;
-        ctx.fillText(label, p.sx, p.sy-r-7);
+        ctx.fillText(label, x, y);
         if (isSel || isHov) {
           ctx.font = `${Math.round(fs*0.78)}px Courier New`;
           ctx.fillStyle = `hsla(${hue},55%,${this.lightTheme ? 25 : 62}%,${n.op*(this.lightTheme ? 0.85 : 0.65)})`;
-          ctx.fillText(n.ti.label, p.sx, p.sy-r-7-fs-1);
+          const typeHalf = Math.min(this.W/2, ctx.measureText(n.ti.label).width / 2 + 8);
+          ctx.fillText(n.ti.label, Math.max(typeHalf, Math.min(this.W-typeHalf,x)), y-fs-1, available);
         }
       }
 

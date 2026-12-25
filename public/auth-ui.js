@@ -22,6 +22,7 @@ function pinUnlockAvailable() {
 }
 
 function showAuthGate(setup) {
+  if (typeof clearSavedProviderEditors === 'function') clearSavedProviderEditors();
   if (typeof clearPreparedBackup === 'function') clearPreparedBackup();
   document.querySelector('#phoneWorkbench')?.close?.();
   window.HexiGridConnections?.clearHealth?.();
@@ -45,6 +46,7 @@ function showAuthGate(setup) {
   if (typeof setOnboardingVisible === 'function') setOnboardingVisible(false);
   else document.querySelector('#onboarding')?.classList.add('hidden');
   gate.classList.remove('hidden');
+  window.HexiGridDestinations?.lock();
   gate.setAttribute?.('aria-hidden', 'false');
   document.body.classList.add('overlay-open');
   document.querySelector('#authTitle').textContent = restoring ? 'Open your Google workspace' : desktopGuest ? 'Shared device' : googleSetup ? 'Set your lock PIN' : pinUnlock ? 'Unlock HexiGrid' :

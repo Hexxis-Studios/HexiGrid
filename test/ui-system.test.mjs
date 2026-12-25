@@ -8,7 +8,7 @@ const read = (file) => fs.readFile(new URL(`../${file}`, import.meta.url), 'utf8
 test('theme picker offers the current plain names without marketing subtitles', async () => {
   const html = await read('public/index.html');
   const cards = [...html.matchAll(/<button\s+class="theme-card"[\s\S]*?<strong>([^<]+)<\/strong>([\s\S]*?)<\/button\s*>/g)];
-  assert.deepEqual(cards.map((match) => match[1]), ['Dark', 'Light', 'Prism', 'Parchment', 'Ember', 'Sakura', 'Moss', 'Storybook']);
+  assert.deepEqual(cards.map((match) => match[1]), ['Dark', 'Light', 'Prism', 'Parchment', 'Ember', 'Sakura', 'Moss', 'Storybook', 'Christmas']);
   assert.ok(cards.every((match) => !/<small\b/.test(match[2])));
 });
 

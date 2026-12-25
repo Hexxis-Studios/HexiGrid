@@ -136,6 +136,59 @@ async function main() {
   await until(navigated);
   await js('document.querySelector("#ownerBrowserClose").click()');
   await until('document.querySelector("#view-room.active-view") && document.querySelector("#ownerBrowserRestore").hidden');
+  window.setContentSize(360, 713);
+  await until('innerWidth === 360');
+  await js(`document.querySelector('.mobile-bottom-nav [data-action="toggle-mobile-nav"]').click()`);
+  await until("document.body.classList.contains('nav-open')");
+  for (const selector of ['[data-nav-category="connections"]', '[data-connection-group="providers"]']) {
+    assert.equal(await js(`(async () => {
+      const nav = document.querySelector('.primary-nav');
+      const section = nav.querySelector('${selector}');
+      section.open = false;
+      const summary = section.querySelector('summary');
+      summary.scrollIntoView({block:'end', behavior:'instant'});
+      summary.click();
+      await new Promise(requestAnimationFrame);
+      const viewport = nav.getBoundingClientRect();
+      const first = section.querySelector('[data-view]').getBoundingClientRect();
+      return section.open && summary.getBoundingClientRect().top >= viewport.top - 1 &&
+        first.height > 0 && first.bottom <= viewport.bottom + 1;
+    })()`), true, selector + ' opens above the drawer footer');
+  }
+  await js("document.querySelector('.sidebar-close').click()");
+  await until("!document.body.classList.contains('nav-open')");
+  await js(`setMobileRoomView('chat'); document.querySelector('#chatInput').value = 'Keep this draft';
+    document.querySelector('#chatBrowserToggle').click()`);
+  await until('document.querySelector("#messageList .chat-browser-card.is-ready canvas")?.width === 560');
+  assert.equal(await js(`document.querySelector('#chatBrowserPanel').hidden &&
+    document.querySelector('.browser-card-open').getBoundingClientRect().bottom <= document.querySelector('#chatForm').getBoundingClientRect().top + 1`), true);
+  await js('document.querySelector(".browser-card-open").click()');
+  await until('document.querySelector("#chatBrowserPanel:popover-open")?.getBoundingClientRect().width === innerWidth');
+  await js('document.querySelector("#chatBrowserClose").click()');
+  await until('document.querySelector("#chatBrowserPanel").hidden && document.querySelector(".chat-browser-card.is-ready")');
+  await js('renderRooms()');
+  assert.equal(await js('document.querySelectorAll(".chat-browser-card").length'), 1);
+  assert.equal(await js('document.querySelector("#chatInput").value'), 'Keep this draft');
+  await js('document.querySelector("[data-dismiss-browser]").click()');
+  assert.equal(await js('document.querySelector(".chat-browser-card")'), null);
+  // Use the real send path to the disposable signed agent. A request must work
+  // without the owner tapping the browser icon or leaving the conversation.
+  await js(`{
+    const input = document.querySelector('#chatInput');
+    input.value = 'Will you open your browser?';
+    input.dispatchEvent(new Event('input', {bubbles:true}));
+    document.querySelector('#chatForm').requestSubmit();
+  }`);
+  await until('document.querySelector("#messageList .chat-browser-card.is-ready canvas")?.width === 560');
+  assert.equal(await js(`(() => {
+    const row = document.querySelector('#messageList .chat-browser-card');
+    const message = activeRoom().messages.findLast(m => m.role === 'user');
+    return message.content === 'Will you open your browser?' &&
+      row.previousElementSibling.dataset.messageId === message.id &&
+      document.querySelector('#chatBrowserPanel').hidden &&
+      document.querySelector('#chatForm').getBoundingClientRect().height > 0;
+  })()`), true);
+  await js('document.querySelector("[data-dismiss-browser]").click()');
   assert.equal(BrowserWindow.getAllWindows().length, 1);
   window.destroy();
 }

@@ -567,6 +567,7 @@
     if (!link?.agentId) throw new Error('Choose a paired agent with an existing profile.');
     replacingConnection = true;
     try {
+      if (globalThis.window?.HexiGridAndroidAgentLink && !await phoneLinkReadyForInvitation('Replace connection')) return;
       const accepted = await modalRequest({ title: `Replace ${link.identity.name}’s connection?`, message: 'Use this when the agent cannot recover its saved Link. The replacement uses the same profile, conversations and current profile permissions. Start a new device-sharing session for the replacement.', accept: 'Create replacement', danger: true });
       if (!accepted) return;
       const current = (await api('/api/agent-links')).connections?.find(item => item.id === linkId && item.agentId === link.agentId && (item.authorizationStatus || item.status) === 'connected');
@@ -614,6 +615,7 @@
       const recordsLink = links => links?.find(item => item.agentId === profile.id && item.purpose === 'profile-return' &&
         (item.authorizationStatus || item.status) === 'connected' && item.identity?.framework?.trim().toLowerCase() === 'ilands');
       const existing = independent && recordsLink(state.data.agentLinks);
+      if (phone && !existing && !await phoneLinkReadyForInvitation('Reconnect profile')) return;
       const allows = grant => phone ? link.capabilities?.includes(grant) : profile.grantedCapabilities?.includes(grant) &&
         (profile.activeCapabilities || profile.grantedCapabilities).includes(grant);
       const canSync = allows('own-profile-sync');
@@ -634,6 +636,7 @@
         accept: phoneChat && !independent ? 'Create chat invitation' : existing ? 'Continue' : 'Create reconnect link' });
       if (!accepted) return;
       const recordsOnly = independent && accepted[0] !== 'chat';
+      if (phone && existing && !recordsOnly && !await phoneLinkReadyForInvitation('Reconnect profile')) return;
       if (recordsOnly && !canSync) throw new Error('Enable “Keep its own profile, knowledge and files current” in this agent’s Permissions first.');
       if (independent && !recordsOnly && !allows('messages')) throw new Error('Enable “Send and receive chat messages” in this agent’s Permissions first.');
       const { connections } = await api('/api/agent-links');
@@ -811,7 +814,7 @@
         : paired && !profile ? '' : summary;
       const recovery = paired && !linkFailure && !live && profile && link.capabilities?.includes('status')
         ? '<p class="microcopy">If the agent is awake but unreachable, copy reconnect instructions into its private chat. No new invitation needed.</p>' : '';
-      return card(`<article class="runner-profile" data-agent-link-id="${escapeHtml(link.id)}" tabindex="-1"><div class="connection-line"><span class="connection-pulse ${live ? 'online' : ''}"></span><div>${profile ? '<span data-link-portrait></span>' : ''}<strong>${escapeHtml(displayName)}</strong><small>${escapeHtml(link.identity.framework)}</small></div><span class="status-badge ${paired ? '' : 'warn'}">${escapeHtml(paired && !profile ? 'NO LOCAL PROFILE' : badge)}</span></div>${hint ? `<p class="microcopy">${escapeHtml(hint)}</p>` : ''}<details><summary>Connection details</summary><p class="microcopy">Paired identity: ${escapeHtml(link.identity.name)}</p><p class="microcopy">Connected ${escapeHtml(when)} · ${escapeHtml(shortId)}<br><span data-link-contact></span></p>${presence.checks ? `<p class="microcopy">${escapeHtml(presence.checks)}</p>` : ''}<p class="microcopy">${(link.capabilities || []).map(escapeHtml).join(' · ')}</p>${continuity ? `<p class="microcopy">Continuity: ${complete ? 'all required categories complete' : `${continuity.missingRequired.length} required categories missing`}</p>` : ''}${replacementButton}${recovery}${disconnectButton}</details><div class="provider-actions">${paired ? `<button class="secondary-button" data-link-manage="${escapeHtml(link.id)}">Manage access</button>` : ''}${switchButton}${resumeButton}${reconnectButton}${complete ? `<button class="secondary-button" data-link-export="${escapeHtml(link.id)}">Export continuity</button>` : ''}${transfer?.status === 'imported' ? `<button class="secondary-button" data-transfer-verify="${escapeHtml(transfer.id)}">Verify continuation</button>` : ''}</div></article>`);
+      return card(`<article class="runner-profile" data-agent-link-id="${escapeHtml(link.id)}" tabindex="-1"><div class="connection-line"><span class="connection-pulse ${live ? 'online' : ''}"></span><div>${profile ? '<span data-link-portrait></span>' : ''}<strong>${escapeHtml(displayName)}</strong><small>${escapeHtml(link.identity.framework)}</small></div><span class="status-badge ${paired ? '' : 'warn'}">${escapeHtml(paired && !profile ? 'NO LOCAL PROFILE' : badge)}</span></div>${hint ? `<p class="microcopy">${escapeHtml(hint)}</p>` : ''}<details><summary>Connection details</summary><p class="microcopy">Paired identity: ${escapeHtml(link.identity.name)}</p><p class="microcopy">Connected ${escapeHtml(when)} · ${escapeHtml(shortId)}<br><span data-link-contact></span></p>${presence.checks ? `<p class="microcopy">${escapeHtml(presence.checks)}</p>` : ''}<p class="microcopy">${(link.capabilities || []).map(grant => escapeHtml(linkPermissionLabel(grant))).join(' · ')}</p>${continuity ? `<p class="microcopy">Continuity: ${complete ? 'all required categories complete' : `${continuity.missingRequired.length} required categories missing`}</p>` : ''}${replacementButton}${recovery}${disconnectButton}</details><div class="provider-actions">${paired ? `<button class="secondary-button" data-link-manage="${escapeHtml(link.id)}">Manage access</button>` : ''}${switchButton}${resumeButton}${reconnectButton}${complete ? `<button class="secondary-button" data-link-export="${escapeHtml(link.id)}">Export continuity</button>` : ''}${transfer?.status === 'imported' ? `<button class="secondary-button" data-transfer-verify="${escapeHtml(transfer.id)}">Verify continuation</button>` : ''}</div></article>`);
     };
     const activeLinks = window.HexiGridViewRenderers.currentAgentLinks(state.data, { includeProfileReturn: true });
     const activeIds = new Set(activeLinks.map(link => link.id));

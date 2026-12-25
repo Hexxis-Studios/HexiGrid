@@ -179,6 +179,56 @@ test('chat defaults reflect every responder and stay visible under a chat overri
   assert.equal(room.approvalPolicy, 'full', 'previewing defaults leaves the chat override intact');
 });
 
+test('chat opens the saved account or exact profile without silently switching models', async () => {
+  const chat = await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8');
+  const profile = { id: 'agent-a', name: 'QA', transport: 'browser', model: 'provider:account-a:chat' };
+  const provider = { id: 'account-a', enabled: true, hasKey: false };
+  const models = [];
+  const data = { bridge: { standaloneBrowser: true }, agentLinks: [] };
+  const calls = [];
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const context = { state: { data }, window: {}, URL, savedAgentProvider: () => provider, modelInfo: id => models.find(m => m.id === id),
+    modelAllowedByPreference: () => true, availableModels: () => models,
+    openSavedProviderConnection: p => calls.push(p.id), showView: name => calls.push(name),
+    openAgentModal: (id, options) => calls.push(id + ':' + options.section) };
+  vm.runInNewContext(await readFile(new URL('../public/connection-diagnostics.js', import.meta.url), 'utf8') +
+    app.slice(app.indexOf('function providerUsesAccountSignIn('), app.indexOf('function activeRoom(')) +
+    chat.slice(chat.indexOf('function isLinkedRoomAgent('), chat.indexOf('function chatAgentNameCounts(')), context);
+  const hint = () => context.deviceReplyHint([profile]);
+  provider.invalid = true;
+  assert.match(hint().text, /Check QA’s connection/);
+  delete provider.invalid;
+  provider.apiStyle = 'chatgpt-plan';
+  assert.match(hint().text, /^Sign in/);
+  provider.apiStyle = 'gemini';
+  provider.baseUrl = 'https://generativelanguage.googleapis.com';
+  assert.match(hint().text, /^Add the API key/);
+  provider.requiresLocalApproval = true;
+  provider.enabled = false;
+  assert.match(hint().text, /^Add the API key/);
+  provider.baseUrl = 'https://example.org';
+  assert.match(hint().text, /^Refresh models/);
+  provider.enabled = true;
+  provider.baseUrl = 'https://generativelanguage.googleapis.com';
+  delete provider.requiresLocalApproval;
+  hint().open();
+  provider.hasKey = true;
+  hint().open();
+  models.push({ id: 'provider:other:chat' });
+  hint().open();
+  assert.deepEqual(calls, ['account-a', 'providers', 'agent-a:model']);
+  assert.equal(profile.model, 'provider:account-a:chat');
+  models.push({ id: profile.model });
+  assert.equal(hint(), undefined);
+  models.pop();
+  data.agentLinks.push({ agentId: profile.id, authorizationStatus: 'connected', capabilities: ['messages'] });
+  assert.equal(hint(), undefined);
+  data.agentLinks[0].purpose = 'profile-return';
+  assert.equal(hint().label, 'Choose model');
+  data.bridge.standaloneBrowser = false;
+  assert.equal(hint(), undefined);
+});
+
 test('standalone profile edits preserve the model while the phone Link controls chat routing', async () => {
   const ui = await readFile(new URL('../public/agent-ui.js', import.meta.url), 'utf8');
   const chat = await readFile(new URL('../public/chat-ui.js', import.meta.url), 'utf8');

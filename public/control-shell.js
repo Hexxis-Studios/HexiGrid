@@ -15,7 +15,7 @@ taskRoot.querySelector('#taskDeliveryRoomField').insertAdjacentHTML('afterend', 
 taskRoot.querySelector('#taskSchedule').insertAdjacentHTML('beforeend', '<option value="daily-time">Every day at a time</option>');
 taskRoot.querySelector('#taskSchedule').insertAdjacentHTML('beforeend', '<option value="initiative">Autonomous initiative</option>');
 taskRoot.querySelector('#taskMaxRuns').nextElementSibling.id = 'taskMaxRunsHelp';
-taskRoot.querySelector('#taskScheduleField').insertAdjacentHTML('afterend', '<label id="taskDailyTimeField" hidden>Time on this computer<input id="taskDailyTime" type="time" value="09:00"><small>Uses this computer’s local time zone.</small></label>');
+taskRoot.querySelector('#taskScheduleField').insertAdjacentHTML('afterend', '<label id="taskDailyTimeField" hidden>Daily time<input id="taskDailyTime" type="time" value="09:00"><small>Uses the local time zone of the device running the task.</small></label>');
 taskRoot.querySelector('#taskRepeatOptions').insertAdjacentHTML('afterend', `
   <label class="checkbox-control hidden" id="taskAgentMayDelayField">
     <input id="taskAgentMayDelay" type="checkbox" aria-labelledby="taskAgentMayDelayLabel" aria-describedby="taskAgentMayDelayHelp">
@@ -38,7 +38,7 @@ taskRoot.querySelector('#taskList').closest('.panel').querySelector('.panel-head
 taskRoot.querySelector('#taskSummary').insertAdjacentHTML('beforebegin', '<p class="panel-copy"><span id="taskBackgroundPolicy"></span> <button type="button" class="text-button" data-view-target="access">Workspace defaults</button></p>');
 taskRoot.querySelector('#taskSummary').insertAdjacentHTML('beforebegin', `<details id="taskQuietHours">
   <summary>Quiet hours <span id="quietHoursStatus"></span></summary>
-  <p class="panel-copy">During these hours, new scheduled tasks, retries and webhook events wait. Current runs finish and you can still run a task yourself. Times follow this computer.</p>
+  <p class="panel-copy">Scheduled work waits during these hours. Current runs finish and you can still run a task yourself. Times follow the device running the task.</p>
   <label class="toggle-row">Use quiet hours<input type="checkbox" id="quietEnabled"></label>
   <div class="task-filters"><label>From<input type="time" id="quietStart"></label><label>Until<input type="time" id="quietEnd"></label>
   <button type="button" class="secondary-button" data-action="save-quiet-hours">Save quiet hours</button></div></details>`);
@@ -115,8 +115,9 @@ protectHostOnlyControls(document.querySelector('#pluginForm'), 'Install plugin b
 if (isStandaloneBrowser()) {
   pluginRoot.querySelector('.plugin-workbench').classList.add('hidden');
   pluginRoot.insertAdjacentHTML('beforeend', `<section class="panel integration-module">
-    <h3>Install plugins on your PC</h3>
-    <p class="panel-copy">Open Plugins in HexiGrid on your PC to verify packages, review permissions and manage trusted publishers.</p>
+    <h3>Tools on this device</h3>
+    <p class="panel-copy">Connect a web tool server here. Bundled plugins run in the desktop app’s isolated process and must be installed where they run.</p>
+    <button type="button" class="primary-button" data-view-target="mcp-servers">Connect an MCP server</button>
     <button type="button" class="secondary-button" data-action="open-guide-topic" data-guide="tools">How to add tools</button>
   </section>`);
 }
@@ -127,7 +128,6 @@ if (subagentPanel && isStandaloneBrowser()) {
   for (const control of subagentPanel.querySelectorAll('label, button')) control.hidden = true;
   subagentPanel.querySelector('.panel-copy').textContent = 'Set up parallel work and autonomous activity in the desktop app. Keep that computer awake for background work.';
   for (const action of document.querySelectorAll('#view-access [data-desktop-action]')) action.hidden = true;
-  taskRoot.querySelector('#taskQuietHours').hidden = true;
 }
 
 const settingsGrid = document.querySelector('#view-settings .settings-grid');
@@ -186,7 +186,8 @@ document.querySelector('.settings-section-nav').addEventListener('click', (event
   const section = document.getElementById(button.dataset.settingsSection);
   if (!section) return;
   const nav = event.currentTarget;
-  const stacked = nav.getBoundingClientRect().right > section.getBoundingClientRect().left;
+  const stacked = getComputedStyle(nav).position === 'sticky' &&
+    nav.getBoundingClientRect().right > section.getBoundingClientRect().left;
   section.style.scrollMarginTop = stacked ? `${nav.offsetHeight + 16}px` : '';
   section.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches || document.body.classList.contains('reduce-motion') ? 'auto' : 'smooth' });
   const heading = section.querySelector('h3');
@@ -278,6 +279,20 @@ import('/workspace-navigation.mjs').then(({ navigationGroups }) => {
       }
       nav.append(details);
     }
+
+    // Keep a newly opened section and its first options above the fixed sidebar footer.
+    nav.addEventListener('click', (event) => {
+      const section = event.target.closest('summary')?.parentElement;
+      if (!section?.matches('.nav-category, .nav-subgroup') || section.open) return;
+      requestAnimationFrame(() => {
+        if (!section.open || !section.isConnected) return;
+        const viewport = nav.getBoundingClientRect();
+        const bounds = section.getBoundingClientRect();
+        if (bounds.bottom > viewport.bottom) {
+          nav.scrollTop += Math.min(bounds.bottom - viewport.bottom, bounds.top - viewport.top);
+        }
+      });
+    });
 
     function activate(view) {
       const inSettings = settingsViews.has(view);

@@ -31,6 +31,8 @@
   const androidWorkspaceScope = () => temporaryGoogleWorkspace ? 'temporary' : window.HexiGridGoogle?.native
     ? window.HexiGridPreferences?.getItem(androidWorkspacePreference) || '' : browserGoogleScope;
   const deviceProviderKeys = () => temporaryGoogleWorkspace ? null : window.HexiGridAndroidProviderKeys;
+  let mcpSession;
+  let destinations;
   const chatGPTPlugin = () => window.Capacitor?.Plugins?.HexiChatGptSignIn ||
     (window.Capacitor?.isPluginAvailable?.('HexiChatGptSignIn') ? window.Capacitor.registerPlugin('HexiChatGptSignIn') : null);
   const chatGPTModule = () => import('/chatgpt-plan.mjs');
@@ -157,7 +159,82 @@
     throw error;
   }
 
+  let deviceTasks;
+  async function taskWorkspace() {
+    if (deviceTasks) return deviceTasks;
+    const tasks = await import('/standalone-tasks.mjs');
+    if (deviceTasks) return deviceTasks;
+    const controller = tasks.createDeviceTasks({
+      id, now, failure, read: () => requireUnlocked(), receipt: addReceipt, activity: addActivity,
+      write: apply => {
+        const generation = authGeneration;
+        return vault().writeProjection(current => {
+          apply(current);
+          current.taskBoardRevision = crypto.randomUUID();
+          return current;
+        }, () => {
+          if (generation !== authGeneration || closingWorkspace ||
+              (googleWorkspaceOwner && googleWorkspaceOwner !== window.HexiGridGoogle?.current()?.uid)) {
+            failure(409, 'The task workspace closed.');
+          }
+        }, undefined, { queueIfBusy: true });
+      },
+      modelFor: taskModel, complete: completeDeviceTask,
+      changed: error => window.dispatchEvent?.(new CustomEvent('hexigrid:tasks-changed', { detail: error?.message }))
+    });
+    document.addEventListener('visibilitychange', controller.resume);
+    window.addEventListener('pageshow', controller.resume);
+    return deviceTasks = { ...controller, snapshot: tasks.taskSnapshot };
+  }
+
+  function taskModel(state, agentId, task) {
+    const agent = state.agents.find(item => item.id === agentId);
+    if (!agent) failure(409, 'Select an agent for this task.');
+    if (task.sourceLinkId || task.startConversations || task.triggerMode === 'webhook')
+      failure(409, 'This task uses an incoming connection on its original host.');
+    if ((state.agentLinks || []).some(link => link.agentId === agentId && link.status === 'connected' &&
+        link.purpose !== 'profile-return' && link.capabilities?.includes('messages')))
+      failure(409, 'This agent answers through Link. Choose an agent with a model connected on this device for the task.');
+    const provider = selectedChatProvider(state, agent.model);
+    if (provider.apiStyle === 'chatgpt-plan' && task.maxTokensPerRun)
+      failure(422, 'This plan cannot enforce a per-run token ceiling. Choose another model or clear the ceiling.');
+    return provider;
+  }
+
+  function taskOutputLimit(messages, limit) {
+    if (limit == null) return undefined;
+    const input = messages.map(message => message.role + '\n' + message.content).join('\n\n');
+    const left = limit - Math.ceil(new TextEncoder().encode(input).byteLength / 4);
+    if (left < 1) failure(422, 'Increase the per-run token ceiling to cover the instructions and reply.');
+    return left;
+  }
+
+  async function completeDeviceTask(options) {
+    const { model, agentId, messages, signal, dispatchGuard, maxTokensPerRun } = options;
+    const state = requireUnlocked();
+    const route = routeForModel(state, model);
+    if (route?.provider.kind !== 'browser-webllm') return completeProviderWithUsage(options);
+    if (!window.HexiGridOnDevice?.complete) failure(409, 'The on-device model is unavailable.');
+    dispatchGuard(state);
+    const result = await window.HexiGridOnDevice.complete({ modelId:route.model, model, agentId, messages, signal,
+      maxOutputTokens:taskOutputLimit(messages, maxTokensPerRun) });
+    if (!result.usageReservationId) return result;
+    await serializeUsageReservation(async () => {
+      const current = requireUnlocked();
+      dispatchGuard(current);
+      settleBrowserUsage(current, { ...result, reservationId:result.usageReservationId, model, agentId, outputText:result.content });
+      await save(current);
+    });
+    return { ...result, usageRecorded:true };
+  }
+
   function invalidateWorkspaceSession() {
+    destinations?.close();
+    destinations = undefined;
+    mcpSession?.close();
+    mcpSession = undefined;
+    deviceTasks?.stop();
+    if (typeof Event === 'function') window.dispatchEvent?.(new Event('hexigrid:keys-lock'));
     const generation = authGeneration;
     authGeneration++;
     for (const runtime of deviceAccountRuntimes.values()) void runtime.then(({ signin }) => signin.cancel(generation), () => {});
@@ -705,8 +782,11 @@
       bridge: { runnerInstalled: false, model: state.settings.model, port: null, supportedRunnerHarnesses: [], standaloneBrowser: true,
         roomProjectMemory: Boolean(window.HexiGridAndroidOwnerMemory?.normalizeRoomProject), modelCatalogError: '' },
       policyCatalog: { workModes, approvalProfiles, riskLevels: ['none', 'low', 'medium', 'high', 'critical'] }, modelCatalog: [], harnesses: [], harnessConnections: [],
-      providers: state.providers.map(publicProvider), plugins: [], pluginPublishers: [], tasks: [], taskRuns: [], runnerProfiles: [], receipts: state.receipts,
-      mcpServers: [], media, memories: state.memories, liveTranscripts: state.liveTranscripts || [], backupRecovery: { localRollbackAvailable: Boolean(vault().hasRestorePoint?.()) }, communicationDefaults: communicationDefaults(),
+      providers: state.providers.map(publicProvider), plugins: [], pluginPublishers: [],
+      ...(state.tasks?.length || state.taskRuns?.length ? (await taskWorkspace()).snapshot(state) : { tasks: [], taskRuns: [] }),
+      runnerProfiles: [], receipts: state.receipts,
+      ...(state.mcpServers?.length ? (await import('/device-mcp.mjs')).publicMcp(state) : { mcpServers:[], mcpTasks:[] }),
+      media, memories: state.memories, liveTranscripts: state.liveTranscripts || [], backupRecovery: { localRollbackAvailable: Boolean(vault().hasRestorePoint?.()) }, communicationDefaults: communicationDefaults(),
       security: { credentialVaultAvailable: true, localStateEncryption: 'browser-passcode-aes-256-gcm', secretFeaturesAvailable: true, standaloneBrowser: true, notice: window.HexiGridAndroidProviderKeys ? 'Local data is encrypted with your passcode. Provider keys are protected by Android Keystore.' : 'Provider keys and local data are encrypted in this browser with your passcode. The usable key exists only while this page is unlocked.' },
       guide: { steps: ['Create or unlock this browser vault.', 'Connect a direct cloud API or an on-device model.', 'Create an agent and assign a discovered model.', 'Send a test message and review its local receipt.'] }
     };
@@ -871,24 +951,24 @@
       } });
   }
 
-  async function reserveProviderUsage({ model, agentId, messages, source = 'direct-browser', signal, trace = {} }) {
+  async function reserveProviderUsage({ model, agentId, messages, source = 'direct-browser', signal, trace = {}, taskLimit }) {
     const inputText = messages.map(item => `${item.role || 'user'}\n${typeof item.content === 'string' ? item.content : '[non-text content]'}`).join('\n\n');
     return reserveUsageRow({ model, agentId, inputText, maxOutputTokens: 4096, source, signal, trace, validate: state => {
         const route = routeForModel(state, model);
         if (!route || route.provider.kind !== 'browser-cloud' || (Array.isArray(route.provider.capabilities) && !route.provider.capabilities.includes('chat'))) failure(400, 'Choose a connected direct API model with chat access.');
         assertAvailableAccountModel(state, route);
         const budget = providerApi().usageBudgetFeedback(state.settings.tokenBudget7d, state.usage);
-        if (route.provider.apiStyle === 'chatgpt-plan' && (budget.limit != null || route.provider.maxOutputTokens !== undefined)) {
+        if (route.provider.apiStyle === 'chatgpt-plan' && (budget.limit != null || route.provider.maxOutputTokens !== undefined || taskLimit != null)) {
           failure(422, 'This ChatGPT plan connection cannot enforce an output-token limit. Select another model or clear the token limit.', { code: 'LOCAL_TOKEN_BUDGET_ROUTE_UNSUPPORTED' });
         }
         if (budget.limit !== null && messages.some(item => typeof item.content !== 'string')) {
           failure(422, 'The configured token limit cannot bound image or structured message input on this provider route. Remove it or clear the limit.');
         }
-        return { maxOutputTokens: route.provider.maxOutputTokens ?? 4096 };
+        return { maxOutputTokens: Math.min(route.provider.maxOutputTokens ?? 4096, taskLimit ?? Infinity) };
       } });
   }
 
-  async function completeProviderWithUsage({ model, agentId = null, messages, source = 'direct-browser', signal, trace = {}, dispatchGuard }) {
+  async function completeProviderWithUsage({ model, agentId = null, messages, source = 'direct-browser', signal, trace = {}, dispatchGuard, maxTokensPerRun }) {
     const initial = requireUnlocked();
     const policy = window.HexiGridAndroidContent;
     if (policy) {
@@ -901,7 +981,8 @@
     dispatchGuard?.(initial);
     const assigned = initial.agents.find(agent => agent.id === agentId && agent.model === model);
     if (assigned?.modelReasoningEffort) await checkedProviderEffort(initial, model, assigned.modelReasoningEffort);
-    const reservation = await reserveProviderUsage({ model, agentId, messages, source, signal, trace });
+    const taskLimit = taskOutputLimit(messages, maxTokensPerRun);
+    const reservation = await reserveProviderUsage({ model, agentId, messages, source, signal, trace, taskLimit });
     const dispatchStartedAt = Date.now();
     try {
       signal?.throwIfAborted();
@@ -928,7 +1009,7 @@
       const secret = await providerSecret(route.provider, { forChat: true });
       check();
       const savedAgent = requireUnlocked().agents.find(agent => agent.id === agentId && agent.model === model);
-      const options = { signal, reasoningEffort: savedAgent?.modelReasoningEffort || '', ...(reservation.reservationId ? { maxOutputTokens: reservation.outputTokenLimit } : {}) };
+      const options = { signal, reasoningEffort: savedAgent?.modelReasoningEffort || '', ...(reservation.reservationId || taskLimit != null ? { maxOutputTokens: reservation.outputTokenLimit } : {}) };
       const send = async token => apiStyle === 'chatgpt-plan'
         ? (await chatGPTModule()).completeWithChatGPTPlan(token, { ...options, model: route.model, input: messages, fetcher: chatGPTFetch })
         : providerApi().complete(route.provider, token, route.model, messages, options);
@@ -1023,6 +1104,7 @@
       profileFingerprint: /^[a-f0-9]{64}$/i.test(run.profileFingerprint || '') ? run.profileFingerprint : '',
       candidateFingerprint: /^[a-f0-9]{64}$/i.test(run.candidateFingerprint || '') ? run.candidateFingerprint : '',
       candidateInstructions: typeof run.candidateInstructions === 'string' ? run.candidateInstructions.slice(0, maxCandidateInstructionsBytes) : '',
+      taskCompletion: run.taskCompletion === true,
       candidateProfile: publicCandidateProfile(run.candidateProfile),
       comparisonComplete: profileSchema.evaluationRunComplete(run),
       candidateProfileReady: profileSchema.isEvaluationProfileCandidateReady(run),
@@ -1047,7 +1129,8 @@
         ? Object.fromEntries(Object.entries(run.memoryContextFingerprints).filter(([caseId, fingerprint]) => safeCaseId(caseId) && /^[a-f0-9]{64}$/i.test(fingerprint))) : {},
       modelRouteFingerprints: run.modelRouteFingerprints && typeof run.modelRouteFingerprints === 'object' ? Object.fromEntries(Object.entries(run.modelRouteFingerprints).filter(([model, fingerprint]) => typeof model === 'string' && /^[a-f0-9]{64}$/i.test(fingerprint))) : {},
       finishedAt: run.finishedAt, results: (run.results || []).map(result => ({
-        model: String(result.model || run.model || '').slice(0, 300), variant: result.variant === 'candidate' ? 'candidate' : 'current', caseId: result.caseId, caseName: String(result.caseName || '').slice(0, 120), status: result.status,
+        model: String(result.model || run.model || '').slice(0, 300), variant: result.variant === 'candidate' ? 'candidate' : run.taskCompletion ? 'task' : 'current', caseId: result.caseId, caseName: String(result.caseName || '').slice(0, 120), status: result.status,
+        ...(run.taskCompletion && { taskId:result.taskId, taskRunId:result.taskRunId, reviewRunId:result.reviewRunId, reviewerAgentId:result.reviewerAgentId }),
         output: String(result.output || '').slice(0, 12000), verification: result.verification || null, error: result.error || ''
       }))
     });
@@ -1058,6 +1141,16 @@
 
     if (pathname === '/api/evaluations' && method === 'GET') {
       return { cases: state.evaluationCases.slice(0, 100), runs: profileSchema.visibleEvaluationRuns(state.evaluationRuns).map(publicRun) };
+    }
+    if (pathname === '/api/evaluations/task-result' && method === 'POST') {
+      const body = bodyOf(options);
+      checkPolicy('read_local', 'low', body.approved === true);
+      const { evaluateSavedTask } = await import('/task-workboard.mjs');
+      currentState();
+      const result = await evaluateSavedTask(body, { state, id, now, publicRun, retainEvaluationRuns:profileSchema.retainEvaluationRuns,
+        addReceipt: value => addReceipt(state, value), addActivity: (...args) => addActivity(state, ...args), saveState: () => save(state) });
+      if (result.status >= 400) failure(result.status, result.value.error);
+      return result.value;
     }
     if (pathname === '/api/evaluations/cases' && method === 'POST') {
       const body = bodyOf(options);
@@ -2062,6 +2155,55 @@
       }
     };
     if (method !== 'GET' && pathname.startsWith('/api/rooms/') && vault().pendingProjection?.()) await waitForChatSave();
+    if (pathname.startsWith('/api/destinations/')) {
+      const generation = authGeneration;
+      const check = () => {
+        if (generation !== authGeneration) failure(409, 'The workspace closed.');
+        return requireUnlocked(true, 'destinations');
+      };
+      check();
+      const { createAgentDestinations } = await import('/agent-destinations.mjs');
+      check();
+      destinations ??= createAgentDestinations({
+        read:check, readRoom:roomId => requireUnlocked(true,'rooms').rooms.find(room => room.id === roomId),
+        keys:deviceProviderKeys(), socket:window.WebSocket, receipt:addReceipt,
+        modelAvailable(model) {
+          try { return Boolean(selectedChatProvider(requireUnlocked(true,'models'),model)); }
+          catch { return false; }
+        },
+        complete:async options => (await completeDeviceTask({ ...options, source:'discord' })).content,
+        write:change => vault().writeProjection(current => {
+          change(current);
+          return current;
+        }, check, undefined, { queueIfBusy:true, previousView:'destinations' })
+      });
+      const action = pathname.slice('/api/destinations/'.length);
+      if (method !== (action === 'list' ? 'GET' : 'POST')) failure(405, 'Unsupported connection request.');
+      try { return await destinations.request(action,method === 'GET' ? {} : bodyOf(options),check); }
+      catch (cause) {
+        const { DestinationError } = await import('/destination-http.mjs');
+        if (cause instanceof DestinationError) failure(cause.status === 401 ? 403 : cause.status,cause.message);
+        failure(409,'Could not save this connection. Check your device key storage and try again.');
+      }
+    }
+    if (pathname === '/api/mcp' || pathname.startsWith('/api/mcp/')) {
+      const generation = authGeneration;
+      const check = () => {
+        if (generation !== authGeneration) failure(409, 'The workspace closed.');
+        return requireUnlocked(true, 'mcp');
+      };
+      check();
+      const { createDeviceMcp } = await import('/device-mcp.mjs');
+      check();
+      mcpSession ??= createDeviceMcp({
+        keys:deviceProviderKeys(), failure, id, now, read:check, receipt:addReceipt, activity:addActivity,
+        write: change => vault().writeProjection(current => {
+          change(current);
+          return current;
+        }, check, undefined, { queueIfBusy:true, previousView:'mcp' })
+      });
+      return mcpSession.request(pathname, method, method === 'GET' ? {} : bodyOf(options));
+    }
     let state = requireUnlocked(sessionOnly ? 'session' : undefined, view);
     if (pathname === '/api/agent-profile-sync/key' && ['GET', 'PUT'].includes(method)) {
       const google = window.HexiGridGoogle;
@@ -2179,6 +2321,11 @@
       }
       if (result !== null) return result;
     }
+    if (pathname === '/api/tasks' || pathname.startsWith('/api/tasks/') || (pathname === '/api/approvals' && method === 'GET')) {
+      const workspace = await taskWorkspace();
+      if (stateSessions.get(state) !== authGeneration) failure(409, 'The workspace changed. Reopen Tasks.');
+      return workspace.request(pathname, method, method === 'GET' ? {} : bodyOf(options), state);
+    }
     const evaluationResult = await handleEvaluations(pathname, method, options, state);
     if (evaluationResult !== null) return evaluationResult;
     if (pathname.startsWith('/api/workspace/')) {
@@ -2207,6 +2354,7 @@
     };
     if (pathname === '/api/bootstrap') {
       const snapshot = await publicState(state);
+      if (stateSessions.get(state) === authGeneration && state.tasks?.length) deviceTasks.arm(state);
       snapshot.agentLinks = [];
       if (window.HexiGridAndroidProviderHttp && !temporaryGoogleWorkspace && state.agents.length) {
         // A slow or unavailable Keystore must not block offline access. The
@@ -2343,8 +2491,14 @@
 
     if (pathname === '/api/settings' && method === 'PATCH') {
       const patch = bodyOf(options);
-      if (['subagents', 'taskQuietHours', 'codexRelay', 'wakeWord', 'desktopBridge'].some(key => Object.hasOwn(patch, key))) {
+      if (['subagents', 'codexRelay', 'wakeWord', 'desktopBridge'].some(key => Object.hasOwn(patch, key))) {
         failure(409, 'Change these computer settings in the HexiGrid desktop app.', { platformUnavailable: true, standaloneBrowser: true });
+      }
+      if (Object.hasOwn(patch, 'taskQuietHours')) {
+        const tasks = await taskWorkspace();
+        try { patch.subagents = { ...state.settings.subagents, quietHours:tasks.quietHours(patch.taskQuietHours) }; }
+        catch (error) { failure(400, error.message); }
+        delete patch.taskQuietHours;
       }
       if (Object.hasOwn(patch, 'assistantModel') && patch.assistantModel !== state.settings.assistantModel) selectedChatProvider(state, patch.assistantModel);
       if (Object.hasOwn(patch, 'approvalPolicy') && !approvalProfiles.some(p => p.id === patch.approvalPolicy)) failure(400, 'Choose a workspace access level.');
@@ -2361,7 +2515,9 @@
       state.settings = { ...state.settings, ...patch, owner: { ...state.settings.owner, ...(patch.owner || {}) }, activeGoal,
         goalHistory: Array.isArray(state.settings.goalHistory) ? state.settings.goalHistory : [],
         communicationGuide: patch.communicationGuide ? { ...state.settings.communicationGuide, ...patch.communicationGuide } : state.settings.communicationGuide };
-      await save(state); return { settings: (await publicState(state)).settings };
+      await save(state);
+      if (patch.subagents) deviceTasks?.arm(state);
+      return { settings: (await publicState(state)).settings };
     }
     if (pathname === '/api/models/refresh' && method === 'POST') {
       const errors = [];
@@ -3529,6 +3685,10 @@
       // The vault request already detached this state. Copy only the settings
       // we redact so a large media file is not cloned again before encryption.
       const backup = { ...state, settings: { ...state.settings } };
+      delete backup.mcpServers;
+      delete backup.mcpTaskHistory;
+      delete backup.deviceGames;
+      delete backup.agentDestinations;
       if (backup.rooms?.some(room => room.messages?.some(message => message.attachmentRecipients))) {
         backup.rooms = (await import('/chat-attachments.mjs')).portableChatRooms(backup.rooms);
       }
@@ -3673,7 +3833,6 @@
     }
 
     const unsupported = pathname.startsWith('/api/workspace') ? 'The browser sandbox cannot open operating-system project folders. Use downloaded/uploaded files or a paired desktop host.'
-      : pathname.startsWith('/api/tasks') ? 'Background autonomous tasks cannot be guaranteed after a mobile browser closes. Use a paired always-on host for scheduling.'
       : pathname.startsWith('/api/plugins') || pathname.startsWith('/api/mcp') ? 'Executable plugins and MCP containers require an isolated host. Direct cloud chat and on-device models remain available here.'
       : 'This action needs a HexiGrid host and is unavailable in standalone browser mode.';
     failure(409, unsupported, { platformUnavailable: true, standaloneBrowser: true });
@@ -3688,11 +3847,43 @@
       && (response.status === 404 || response.status === 405) && !contentType.includes('application/json') && (!body || typeof body === 'string');
   }
 
-  window.HexiGridStandalone = Object.freeze({ request, resolveMediaUrl, attachmentUrl, chatAttachmentUrl, downloadChunk, shouldFallback, isActive: () => active,
+  function keysStorage() {
+    const generation = authGeneration;
+    return vault().keysStorage(() => {
+      if (!active || generation !== authGeneration) failure(401, 'Reopen the workspace first.');
+      requireUnlocked(true, 'budget');
+    });
+  }
+
+  window.HexiGridStandalone = Object.freeze({ request, resolveMediaUrl, attachmentUrl, chatAttachmentUrl, downloadChunk, shouldFallback, isActive: () => active, keysStorage,
     mapRevision() {
       if (!active || !window.HexiGridAndroidOwnerMemory || closingWorkspace ||
           (googleWorkspaceOwner && window.HexiGridGoogle?.current()?.uid !== googleWorkspaceOwner)) return null;
       return vault()?.viewRevision?.() ?? null;
+    },
+    async gameLibrary(change) {
+      if (!active) failure(409, 'Open this device’s workspace first.');
+      const generation = authGeneration;
+      const current = () => {
+        if (generation !== authGeneration) failure(409, 'The workspace changed. Choose the file again.');
+        return requireUnlocked(true, 'games');
+      };
+      const before = current();
+      if (!change) return before.deviceGames || [];
+      const games = before.deviceGames || [];
+      const beforeEdit = JSON.stringify(games);
+      const result = await change(games, current);
+      if (result?.canceled) return { games, canceled:true };
+      if (result?.changed) {
+        await vault().writeProjection(state => ({ ...state, deviceGames:games }), previous => {
+          current();
+          if (previous.localRestoreVersion !== before.localRestoreVersion ||
+              JSON.stringify(previous.deviceGames || []) !== beforeEdit)
+            failure(409, 'The game library changed. Open it again before saving.');
+        }, undefined, { previousView:'games', queueIfBusy:true });
+      }
+      current();
+      return { games, ...result };
     },
     async phoneRoomRequest(action) {
       if (!active || temporaryGoogleWorkspace || !window.HexiGridAndroidProviderHttp) failure(403, 'Open your personal workspace on this phone.');

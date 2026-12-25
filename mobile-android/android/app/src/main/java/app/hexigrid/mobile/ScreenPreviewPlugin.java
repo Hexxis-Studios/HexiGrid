@@ -23,7 +23,7 @@ public final class ScreenPreviewPlugin extends Plugin {
     private boolean cancelled;
     private boolean resumed;
     private String owner = "";
-    private final WebViewListener page = new WebViewListener() {
+    final WebViewListener page = new WebViewListener() {
         @Override public void onPageStarted(WebView view) { cancelAll(); }
         @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             cancelAll();
@@ -31,7 +31,6 @@ public final class ScreenPreviewPlugin extends Plugin {
         }
     };
 
-    @Override public void load() { getBridge().addWebViewListener(page); }
 
     @PluginMethod public void start(PluginCall call) {
         getActivity().runOnUiThread(() -> {

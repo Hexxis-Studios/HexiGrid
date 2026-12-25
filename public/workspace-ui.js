@@ -134,6 +134,8 @@ function renderWorkspaceDraftStatus() {
   status.dataset.state = workspaceSaveConflict ? 'conflict' : changed ? 'dirty' : workspaceFileOpened ? 'saved' : 'idle';
   if (workspaceSaveConflict?.code === 'workspace_file_write_unconfirmed') {
     status.textContent = 'Android could not verify the save. Save a copy of your draft before reloading.';
+  } else if (workspaceSaveConflict?.code === 'workspace_file_unavailable') {
+    status.textContent = 'The original file is unavailable. Save a copy to keep your draft.';
   } else if (copying) {
     status.textContent = 'Save a copy creates a new file and leaves the original unchanged.';
   } else if (workspaceSaveConflict) {
@@ -358,7 +360,14 @@ async function openWorkspaceFile(filePath, focusLine = 0) {
       editor.focus({ preventScroll: true });
       editor.setSelectionRange(start, start + (lines[targetLine - 1] || '').length);
     }
-  } catch (error) { notify(error.message, true); }
+  } catch (error) {
+    if (sequence !== workspaceOpenSequence) return;
+    if (error.body?.code === 'workspace_file_unavailable' && workspaceSavedDraft?.path === filePath) {
+      workspaceSaveConflict = { code: error.body.code, path: filePath };
+      renderWorkspaceDraftStatus();
+    }
+    notify(error.message, true);
+  }
 }
 
 async function requestWorkspaceSave(approved = false, draft = { path: $('#workspacePathInput').value, content: $('#workspaceEditor').value }) {
@@ -386,7 +395,7 @@ async function saveWorkspaceFile() {
     void loadWorkspace(state.workspaceFolder);
   };
   const failed = error => {
-    if (sameFileView() && ['workspace_file_changed', 'workspace_file_exists', 'workspace_expected_hash_required', 'workspace_file_write_unconfirmed'].includes(error.body?.code)) {
+    if (sameFileView() && ['workspace_file_changed', 'workspace_file_exists', 'workspace_expected_hash_required', 'workspace_file_write_unconfirmed', 'workspace_file_unavailable'].includes(error.body?.code)) {
       workspaceSaveConflict = { code: error.body.code, path: draft.path };
     }
     notify(`${draft.path}: ${error.message}`, true);

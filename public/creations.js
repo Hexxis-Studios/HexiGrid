@@ -111,12 +111,14 @@
   }
   function creationOptions(kind, account, person) {
     const assigned = person?.model;
+    const standalone = isStandaloneBrowser();
     const options = [];
     for (const provider of state.data?.providers || []) for (const id of provider.modelIds || []) {
-      const route = routes.route(provider,id,kind);
+      if (standalone && provider.local) continue;
+      const route = standalone ? routes.standaloneRoute(provider,id,kind) : routes.route(provider,id,kind);
       if (route) options.push({provider,id,route,cost:provider.local ? 'local' : 'api',assigned:assigned === 'provider:' + provider.id + ':' + id});
     }
-    if (kind === 'image' && account?.ref && !person?.codexPoolAccountId && !person?.codexPoolWorkspaceRef) {
+    if (!standalone && kind === 'image' && account?.ref && !person?.codexPoolAccountId && !person?.codexPoolWorkspaceRef) {
       const seen = new Set();
       const nativeModels = nativeImageModels();
       for (const entry of nativeModels) {
@@ -128,16 +130,37 @@
     }
     return options;
   }
+  function setupOptions(kind, help) {
+    if (help.view === 'models' || !['image', 'video'].includes(kind)) return [help];
+    const choices = kind === 'video' ? ['gemini','grok'] : ['openai','gemini','grok'];
+    const labels = { openai:'OpenAI', gemini:'Gemini', grok:'Grok / xAI' };
+    const links = choices.map(key => ({ view: 'connect-' + key, connectionKind:'api', label: labels[key] }));
+    if (help.connectionKind === 'harness') return [help, ...links];
+    return links.sort((a,b) => Number(b.view === help.view) - Number(a.view === help.view));
+  }
+  function renderSetup(container, kind, help, dialog) {
+    container.replaceChildren(...setupOptions(kind, help).map(item => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'text-button';
+      button.textContent = item.label;
+      if (item.connectionKind === 'api' && kind !== 'music') button.setAttribute('aria-label', 'Open ' + item.label + ' API setup');
+      button.onclick = () => { dialog?.close(); showView(item.view, item); };
+      return button;
+    }));
+  }
   function setupHelp(kind, { blocked, accountError, pooled, standalone, grok } = {}) {
     if (blocked) return { view: 'models', label: 'Review allowed models',
       text: 'Your model settings exclude the available ' + kind + ' connections.' };
     if (grok && kind !== 'music') return { view: 'connect-grok', connectionKind: 'api', label: 'Open Grok / xAI API setup',
-      text: 'Connect an xAI API key and refresh models. Look for grok-imagine-' + kind + ' in the account’s models. Grok chat sign-in alone does not enable generation. API charges may apply.' };
+      text: 'For Grok, connect an xAI API key and refresh models. Look for grok-imagine-' + kind + '. ' +
+        (kind === 'video' ? 'Gemini also supports video.' : 'OpenAI and Gemini also support images.') +
+        ' Chat sign-in alone does not enable generation. API charges may apply.' };
     if (kind === 'video') return { view: 'connect-gemini', connectionKind: 'api', label: 'Open Gemini setup',
       text: 'Video requires API access to Gemini Omni or Grok Imagine Video. Connect a Google or xAI key and refresh models. Separate API charges may apply.' };
     if (kind !== 'image') {
       const name = kind === 'music' ? 'Lyria' : 'Gemini Omni';
-      return { view: 'connect-gemini', connectionKind: 'api', label: 'Open Gemini setup',
+      return { view: 'connect-gemini', connectionKind: 'api', label: 'Open Gemini API setup',
         text: 'For ' + kind + ', connect a Google API key with access to ' + name + ' and refresh models. Separate API charges may apply.' };
     }
     if (standalone) return { view: 'connect-openai', connectionKind: 'api', label: 'Open OpenAI API setup',
@@ -170,7 +193,7 @@
       '<label>Account and generation model<select id="creationModel" required></select></label>' +
       '<label>Description<textarea required id="creationPrompt" rows="4" maxlength="12000"></textarea></label>' +
       '<p id="creationCost" class="form-note"></p><p role="status" id="creationStatus"></p>' +
-      '<button type="button" id="creationSetup" class="text-button" hidden></button>' +
+      '<div id="creationSetup" class="creation-setup-links" hidden></div>' +
       '<div class="form-actions"><button class="ghost-button" type="button" id="creationCancel">Cancel</button>' +
       '<button class="secondary-button" type="button" id="creationStop" hidden>Stop generation</button>' +
       (automatic ? '<button class="secondary-button" type="button" id="creationText">Send as text</button>' : '') +
@@ -194,8 +217,7 @@
       const help = setupHelp(type.value, { blocked, accountError, standalone: isStandaloneBrowser() || !isHostBrowser(), grok: state.data.providers?.some(p=>p.baseUrl === 'https://api.x.ai/v1'), pooled: person?.codexPoolAccountId || person?.codexPoolWorkspaceRef });
       const setup = el('creationSetup');
       setup.hidden = pending || (options.length ? !blocked : waiting);
-      setup.textContent = help.label;
-      setup.onclick = () => { dialog.close(); showView(help.view, help); };
+      if (!setup.hidden) renderSetup(setup, type.value, help, dialog);
       status.textContent = room && !creator.value ? 'Choose which agent this creation belongs to.' :
         room && !['sketch','build'].includes(mode) ? 'Choose Sketch or Build in Chat actions (+) to generate media.' :
         waiting && !option ? 'Checking the signed-in Codex CLI account…' :
@@ -226,7 +248,7 @@
       update();
     }
     const nativeModels = nativeImageModels();
-    if (nativeModels.length && !(participants.length && participants.every(p=>p.codexPoolAccountId || p.codexPoolWorkspaceRef))) {
+    if (!isStandaloneBrowser() && nativeModels.length && !(participants.length && participants.every(p=>p.codexPoolAccountId || p.codexPoolWorkspaceRef))) {
       checking = true;
       api('/api/media/codex-account').then(info=>{account=info;}).catch(error=>{accountError=error.message;}).finally(()=>{
         checking=false;
@@ -317,11 +339,24 @@
   }
   document.addEventListener('click', event => {
     const target = event.target.closest('button');
-    if (!target || (isStandaloneBrowser() && target.id === 'createInChat')) return;
+    if (!target) return;
     if (target.id === 'createInChat') {
       el('chatActions').open = false;
-      if (!activeRoom()?.agentIds.length) return notify('Choose an agent in this chat first.',true);
       const text = el('chatInput').value.trim();
+      if (isStandaloneBrowser()) {
+        const description = el('imagePrompt');
+        if (!description.value && text && text.length <= description.maxLength) {
+          description.value = text;
+          const kind = routes.intent(text);
+          if (kind && kind !== el('imageKind').value) {
+            el('imageKind').value = kind;
+            el('imageKind').dispatchEvent(new Event('change'));
+          }
+        }
+        showView('image-generator');
+        return;
+      }
+      if (!activeRoom()?.agentIds.length) return notify('Choose an agent in this chat first.',true);
       choose(activeRoom(),text,routes.intent(text) || 'image',false);
     }
     if (target.dataset.creationShow) open(target.dataset.creationShow);
@@ -334,11 +369,11 @@
   document.addEventListener('DOMContentLoaded', () => {
     el('creationLibrary').addEventListener('toggle',render);
     el('creationSearch').addEventListener('input',() => { featuredId = ''; render(); });
-    if (isStandaloneBrowser() && el('createInChat')) el('createInChat').hidden = true;
+    if (isStandaloneBrowser() && el('createInChat')) el('createInChat').title = 'Open the image, video and music generator';
   });
   window.HexiGridCreations = Object.freeze({
     card,
-    render, byAgent, profile, open, dimension, creationOptions, nativeImageModels, setupHelp,
+    render, byAgent, profile, open, dimension, creationOptions, nativeImageModels, setupHelp, setupOptions, renderSetup,
     appendAgentMedia(container,id) {
       const items = byAgent(id);
       if (!items.length) return;

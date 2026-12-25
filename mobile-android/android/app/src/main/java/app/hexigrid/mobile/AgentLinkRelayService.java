@@ -257,12 +257,17 @@ public final class AgentLinkRelayService extends Service {
     }
 
     private void publishLocalTunnel(JSONObject tunnel) {
-        loginUrl = tunnel.optString("loginUrl", "");
         boolean online = tunnel.optBoolean("connected") && !tunnel.optString("serveUrl").isEmpty();
-        relayUrl = online ? tunnel.optString("serveUrl") : "";
-        if (online) setStatus("connected", "This phone is online through its built-in secure tunnel.");
-        else if (!loginUrl.isEmpty()) setStatus("needs-login", "Sign in to authorize this phone's Tailnet connection.");
-        else setStatus("connecting", "Connecting this phone to its secure network.");
+        String login = online ? "" : tunnel.optString("loginUrl", "");
+        String relay = online ? tunnel.optString("serveUrl") : "";
+        String next = online ? "connected" : !login.isEmpty() ? "needs-login" : "connecting";
+        // Keep checking the route without refreshing the picker or notification every four seconds.
+        if (next.equals(status) && login.equals(loginUrl) && relay.equals(relayUrl)) return;
+        loginUrl = login;
+        relayUrl = relay;
+        setStatus(next, online ? "This phone is online through its built-in secure tunnel."
+            : !login.isEmpty() ? "Sign in to authorize this phone's Tailnet connection."
+            : "Connecting this phone to its secure network.");
     }
 
     private void broadcast(String kind, String message) {

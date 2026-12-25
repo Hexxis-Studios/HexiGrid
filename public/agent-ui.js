@@ -99,15 +99,14 @@ function agentRosterConnectionState(item) {
     if (savedModel.startsWith('provider:')) {
       const provider = savedAgentProvider(savedModel);
       const model = modelInfo(savedModel);
-      if (provider && (provider.lastError || provider.requiresLocalApproval || provider.invalid || provider.enabled === false)) {
+      if (provider && (provider.lastError || provider.requiresLocalApproval || provider.invalid || provider.enabled === false || !providerCanAnswer(provider))) {
         const issue = window.HexiGridConnections.provider(provider, {
-          account: providerUsesAccountSignIn(provider), models: model ? [model] : [], allowed: modelAllowedByPreference
+          account: providerUsesAccountSignIn(provider), needsKey: providerNeedsKey(provider), models: model ? [model] : [], allowed: modelAllowedByPreference
         });
         return { label: issue.label, className: '', health: 'attention' };
       }
       if (model && modelAllowedByPreference(model)) return { label: 'Connected', className: 'linked', health: 'ready' };
-      const label = model ? 'Unavailable under model policy' : provider && !provider.hasKey && providerUsesAccountSignIn(provider)
-        ? 'Sign-in needed' : 'Model unavailable';
+      const label = model ? 'Unavailable under model policy' : 'Model unavailable';
       return { label, className: '', health: 'attention' };
     }
     if (state.data.bridge?.standaloneBrowser && savedModel.startsWith('harness:')) {

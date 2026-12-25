@@ -1,6 +1,6 @@
 (function installHexiGridPreferences(scope) {
   const themes = Object.freeze(['system-dark', 'system-light', 'aurora-dark', 'aurora-light',
-    'ember-dark', 'sakura-light', 'moss-light', 'storybook-light']);
+    'ember-dark', 'sakura-light', 'moss-light', 'storybook-light', 'christmas-dark']);
   const allowedKeys = new Set([
     'hexigrid-theme',
     'hexigrid-motion',

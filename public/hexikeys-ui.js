@@ -3,6 +3,26 @@
   if (!root) return;
 
   const base = '/api/addons/hexikeys';
+  const standalone = () => window.HexiGridStandalone?.isActive?.() === true;
+  let deviceVault, viewEpoch = 0, choosingFile = false;
+  function clearPrivateView() {
+    viewEpoch++;
+    choosingFile = false;
+    state.items = []; state.references = []; state.captures = [];
+    state.selected = null; state.captureId = null; state.screen = 'vault'; state.search = '';
+    state.revealed.clear();
+    state.status = null;
+    say('');
+    root.replaceChildren();
+  }
+  function endDeviceVault() {
+    if (!deviceVault && !standalone()) return;
+    const active = deviceVault;
+    deviceVault = null;
+    vaultStatusPending = null;
+    if (active) active.lock();
+    else clearPrivateView();
+  }
   const categories = ['Password', 'API key', 'Token', 'Recovery phrase', 'Backup codes', 'License key', 'Secure note', 'Screenshot OCR', 'Other'];
   const state = { status: null, items: [], references: [], captures: [], selected: null, screen: 'vault', search: '', revealed: new Set(), captureId: null, message: '', error: false };
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -11,6 +31,23 @@
     try { return decodeURIComponent(raw); } catch { return ''; }
   };
   async function api(route = '', { method = 'GET', body, raw = false } = {}) {
+    if (standalone()) {
+      const epoch = viewEpoch;
+      const { createDeviceHexiKeys } = await import('/device-hexikeys.mjs');
+      if (epoch !== viewEpoch || !root.closest('#view-hexikeys.active-view')) throw new Error('Reopen HexiKeys first.');
+      deviceVault ??= createDeviceHexiKeys(window.HexiGridStandalone.keysStorage(), window.HexiGridBrowserCrypto, () => {
+        const configured = state.status?.vault?.configured;
+        const temporary = state.status?.vault?.temporary;
+        clearPrivateView();
+        if (deviceVault && configured && root.closest('#view-hexikeys.active-view')) {
+          state.status = { vault: { configured:true, unlocked:false, temporary } };
+          render();
+        }
+      });
+      const value = await deviceVault.request(route, { method, body });
+      if (viewEpoch !== epoch && route !== 'lock') throw new Error('Reopen HexiKeys first.');
+      return value;
+    }
     const response = await fetch(`${base}${route ? `/${route}` : ''}`, {
       method, credentials: 'same-origin', cache: 'no-store',
       headers: { accept: raw ? '*/*' : 'application/json', ...(body !== undefined ? { 'content-type': 'application/json', 'x-hexigrid-csrf': csrfToken() } : {}) },
@@ -42,6 +79,7 @@
     root.innerHTML = `<div class="hexikeys-top"><div><div class="eyebrow">PRIVATE VAULT</div><h2>HexiKeys</h2></div><span class="hexikeys-device">Encrypted on this device</span></div>
       <div class="hexikeys-gate"><div class="hexikeys-gate-mark" aria-hidden="true">◇</div>
       <h3>${configured ? 'Unlock your vault' : 'Create your vault'}</h3>
+      ${state.status.vault.temporary ? '<p>Shared device. This vault disappears when you leave the workspace. Save an encrypted backup before signing out.</p>' : ''}
       <p>${configured ? 'Enter the master password for the existing HexiKeys vault on this device.' : 'Create a master password. HexiGrid cannot recover it.'}</p>
       <form data-hk-form="${configured ? 'unlock' : 'setup'}" class="hexikeys-gate-form">
         <label>Master password<input name="password" type="password" autocomplete="${configured ? 'current-password' : 'new-password'}" required minlength="${configured ? '1' : '12'}" maxlength="4096"></label>
@@ -70,7 +108,7 @@
     if (state.screen === 'password') return renderPasswordForm();
     const item = state.selected;
     if (!item) return `<div class="hexikeys-detail hexikeys-empty"><div class="hexikeys-empty-mark" aria-hidden="true">◇</div><h3>Your vault</h3><p>Select an item or create one.</p>${button('new', 'New item', 'primary-button')}</div>`;
-    return `<div class="hexikeys-detail"><div class="hexikeys-detail-head"><div><span class="eyebrow">${escape(item.category)}</span><h3>${escape(item.title)}</h3>${item.purpose ? `<p>${escape(item.purpose)}</p>` : ''}</div><div class="hexikeys-actions">${button('edit', 'Edit')}${button('share', 'Share a field')}${button('delete', 'Delete', 'ghost-button')}</div></div>
+    return `<div class="hexikeys-detail"><div class="hexikeys-detail-head"><div><span class="eyebrow">${escape(item.category)}</span><h3>${escape(item.title)}</h3>${item.purpose ? `<p>${escape(item.purpose)}</p>` : ''}</div><div class="hexikeys-actions">${button('edit', 'Edit')}${standalone() ? '' : button('share', 'Share a field')}${button('delete', 'Delete', 'ghost-button')}</div></div>
       <div class="hexikeys-values">${renderFields(item)}</div><div class="hexikeys-updated">${item.updated ? `Updated ${escape(item.updated.replace('T', ' '))}` : ''}</div></div>`;
   }
   function renderEditor() {
@@ -126,6 +164,10 @@
   function ensureRestoreInput() {
     if (!root.querySelector('[data-hk-restore-file]')) root.insertAdjacentHTML('beforeend', '<input data-hk-restore-file type="file" accept=".hexikeys,.dat,.bak,application/json" hidden>');
   }
+  function showDetail() {
+    if (window.matchMedia?.('(max-width: 760px)').matches)
+      root.querySelector('.hexikeys-detail')?.scrollIntoView({ block:'nearest' });
+  }
   function render() {
     if (!state.status) {
       root.innerHTML = state.error
@@ -148,7 +190,8 @@
     state.message = '';
     state.error = false;
     if (status.vault?.unlocked) {
-      const [items, references, captures] = await Promise.all([api('items'), api('references'), api('capture-requests')]);
+      const [items, references = {}, captures = {}] = await Promise.all(standalone()
+        ? [api('items')] : [api('items'), api('references'), api('capture-requests')]);
       state.items = items.items || [];
       state.references = references.references || [];
       state.captures = captures.requests || [];
@@ -161,23 +204,18 @@
   }
   let vaultStatusPending = null;
   function checkVaultStatus() {
-    if (window.HexiGridStandalone?.isActive()) {
-      root.innerHTML = `<div class="phone-host-note">
-        <h3>Open HexiKeys on your PC</h3>
-        <p>Your encrypted vault stays on your PC. Sign in there as the workspace owner and open Tools &amp; integrations → HexiKeys.</p>
-        <button type="button" class="secondary-button" data-action="open-guide-topic" data-guide="vault">How to use HexiKeys</button>
-      </div>`;
-      return;
-    }
     if (vaultStatusPending) return vaultStatusPending;
     if (state.status?.vault?.unlocked) return;
     say('');
     if (!state.status) render();
-    vaultStatusPending = refresh({ keepSelection: false }).catch(() => {
+    const epoch = viewEpoch;
+    const pending = refresh({ keepSelection: false }).catch(() => {
+      if (epoch !== viewEpoch) return;
       state.status = null;
       say('Couldn’t check vault status. Try again.', true);
       render();
-    }).finally(() => { vaultStatusPending = null; });
+    }).finally(() => { if (pending === vaultStatusPending) vaultStatusPending = null; });
+    vaultStatusPending = pending;
     return vaultStatusPending;
   }
   function readForm(form) { return Object.fromEntries(new FormData(form).entries()); }
@@ -242,10 +280,26 @@
         await api('password', { method: 'POST', body: values });
         state.screen = 'vault'; say('Master password changed.'); await refresh(); return;
       }
-    } catch (error) { say(error.message, true); render(); }
+    } catch (error) {
+      say(error.message, true);
+      const feedback = root.querySelector('.hexikeys-feedback');
+      if (form.isConnected && feedback) {
+        feedback.textContent = state.message;
+        feedback.classList.add('is-error');
+      } else render();
+    }
   }
   async function downloadBackup() {
     const blob = await api('backup', { method: 'POST', body: {}, raw: true });
+    if (standalone() && window.HexiGridAndroidWorkspace?.saveEncryptedBackup) {
+      const epoch = viewEpoch;
+      choosingFile = true;
+      try {
+        const saved = await window.HexiGridAndroidWorkspace.saveEncryptedBackup(blob, () => epoch === viewEpoch && state.status?.vault?.unlocked);
+        if (saved) say('Encrypted backup saved. It still requires your master password.');
+      } finally { choosingFile = false; }
+      return;
+    }
     const url = URL.createObjectURL(blob), anchor = document.createElement('a');
     anchor.href = url; anchor.download = 'hexikeys-backup.hexikeys'; anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -254,12 +308,21 @@
   async function restoreBackup() {
     const fileInput = root.querySelector('[data-hk-restore-file]');
     if (!fileInput) return;
+    choosingFile = true;
+    fileInput.addEventListener('cancel', () => { choosingFile = false; }, { once:true });
     fileInput.click();
   }
   async function processRestore(file) {
+    if (!file.size || file.size > 91 * 1024 * 1024) throw new Error('Choose a valid encrypted HexiKeys backup.');
     const password = await window.hexigridModal?.({ title: 'Restore encrypted vault', message: `Replace the current vault with “${file.name}”? The backup stays encrypted and must be unlocked with its own master password.`, accept: 'Restore vault', danger: true, fields: [{ label: 'Backup master password', type: 'password', required: true }] });
     if (!password) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
+    if (standalone()) {
+      await api('restore', { method:'POST', body:{ backup:bytes, password:password[0] } });
+      state.selected = null; state.screen = 'vault'; state.revealed.clear();
+      await refresh({ keepSelection:false });
+      say('Encrypted backup restored.'); render(); return;
+    }
     let binary = '';
     for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
     const backup = btoa(binary);
@@ -270,12 +333,18 @@
   root.addEventListener('submit', event => {
     const form = event.target.closest('[data-hk-form]');
     if (!form) return;
-    event.preventDefault(); submitForm(form);
+    event.preventDefault();
+    if (form.dataset.saving) return;
+    form.dataset.saving = 'true';
+    const submit = form.querySelector('[type="submit"]');
+    if (submit) submit.disabled = true;
+    submitForm(form).finally(() => { delete form.dataset.saving; if (submit) submit.disabled = false; });
   });
   root.addEventListener('input', event => {
     if (event.target.matches('[data-hk-search]')) { state.search = event.target.value; render(); const input = root.querySelector('[data-hk-search]'); input?.focus(); input?.setSelectionRange(state.search.length, state.search.length); }
   });
   root.addEventListener('change', event => {
+    if (event.target.matches('[data-hk-restore-file]')) choosingFile = false;
     const input = event.target.closest('[data-field-private]');
     if (input) { const value = input.closest('[data-hk-field-row]')?.querySelector('[data-field-value]'); if (value) value.type = input.checked ? 'password' : 'text'; }
     const file = event.target.closest('[data-hk-restore-file]')?.files?.[0];
@@ -284,7 +353,7 @@
   root.addEventListener('click', async event => {
     const openButton = event.target.closest('[data-hk-open]');
     if (openButton) {
-      try { state.selected = (await api(`items/${encodeURIComponent(openButton.dataset.hkOpen)}`)).item; state.screen = 'vault'; state.revealed.clear(); say(''); render(); }
+      try { state.selected = (await api(`items/${encodeURIComponent(openButton.dataset.hkOpen)}`)).item; state.screen = 'vault'; state.revealed.clear(); say(''); render(); showDetail(); }
       catch (error) { say(error.message, true); render(); }
       return;
     }
@@ -293,8 +362,10 @@
     const action = buttonElement.dataset.hk;
     try {
       if (action === 'retry-status') return await checkVaultStatus();
-      if (action === 'new') { state.selected = null; state.screen = 'editor'; say(''); render(); return; }
-      if (action === 'edit') { state.screen = 'editor'; say(''); render(); return; }
+      if (action === 'new' || action === 'edit') {
+        if (action === 'new') state.selected = null;
+        state.revealed.clear(); state.screen = 'editor'; say(''); render(); showDetail(); return;
+      }
       if (action === 'cancel-edit' || action === 'cancel-share' || action === 'cancel-password') { state.screen = 'vault'; say(''); render(); return; }
       if (action === 'add-field') { addFieldRow(); return; }
       if (action === 'remove-field') { buttonElement.closest('[data-hk-field-row]')?.remove(); return; }
@@ -321,7 +392,7 @@
         return;
       }
       if (action === 'lock') { await api('lock', { method: 'POST', body: {} }); state.selected = null; say('Vault locked.'); await refresh({ keepSelection: false }); return; }
-      if (action === 'password') { state.screen = 'password'; say(''); render(); return; }
+      if (action === 'password') { state.screen = 'password'; say(''); render(); showDetail(); return; }
       if (action === 'backup') { await downloadBackup(); render(); return; }
       if (action === 'restore') { await restoreBackup(); return; }
       if (action.startsWith('capture:')) {
@@ -349,6 +420,14 @@
   });
   window.addEventListener('hexigrid:view-change', event => {
     if (event.detail?.view === 'hexikeys') void checkVaultStatus();
+    else if (event.detail?.previousView === 'hexikeys' || deviceVault) endDeviceVault();
+  });
+  window.addEventListener('hexigrid:keys-lock', endDeviceVault);
+  window.addEventListener('pagehide', endDeviceVault);
+  document.addEventListener?.('visibilitychange', () => {
+    if (!standalone() || !root.closest('#view-hexikeys.active-view') || choosingFile) return;
+    if (document.hidden) endDeviceVault();
+    else void checkVaultStatus();
   });
   if (root.closest('#view-hexikeys.active-view')) void checkVaultStatus();
 })();

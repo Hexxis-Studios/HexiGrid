@@ -1,7 +1,7 @@
 {
   "name": "hexigrid-desktop",
   "productName": "HexiGrid",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "A local-first home for humans and their AI agents",
   "author": "Hexxis Studios",
   "main": "entry.cjs",

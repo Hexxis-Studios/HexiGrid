@@ -15,14 +15,18 @@ const html = source('index.html')
   .replace(/<link rel="stylesheet" href="\/([^"]+)"\s*\/>/g, (_tag, file) => `<style>${source(file)}</style>`);
 const appSource = source('app.js');
 const viewportHooks = appSource.slice(appSource.indexOf('let mobileEditorFrame = 0;'), appSource.indexOf('$("#assistantForm").addEventListener'));
-const timeout = setTimeout(() => { console.error('Mobile editor fixture timed out.'); app.exit(2); }, 12_000);
+let stage = 'loading the editor';
+const timeout = setTimeout(() => { console.error('Mobile editor fixture timed out at ' + stage); app.exit(2); }, 12_000);
 
 app.whenReady().then(async () => {
   const window = new BrowserWindow({ show: false, useContentSize: true, width: 360, height: 780,
     minWidth: 1, minHeight: 1, webPreferences: { backgroundThrottling: false } });
   window.webContents.session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: /^https?:/.test(details.url) }));
   await window.loadURL(`data:text/html;base64,${Buffer.from(html).toString('base64')}`);
-  const run = script => window.webContents.executeJavaScript(script);
+  const run = script => {
+    stage = script.trim().slice(0, 76);
+    return window.webContents.executeJavaScript(script);
+  };
   await run(`
     const $ = selector => document.querySelector(selector);
     const steady = document.createElement('style');
@@ -83,6 +87,44 @@ app.whenReady().then(async () => {
   assert.equal(await run(`document.body.classList.contains('mobile-editor-keyboard')`), false, 'Pinch zoom stays separate from keyboard resizing');
   await run('fixtureKeyboard(780, 0)');
   const restored = await run(`getComputedStyle($('.mobile-bottom-nav')).display`);
+  await run("$('#chatInput').blur()");
+  for (const menu of ['chatActions', 'chatApprovals']) {
+    const popover = await run(`(() => {
+      const menu = $('#${menu}');
+      menu.open = true;
+      const rect = bounds('#${menu} .composer-menu-items');
+      const bar = bounds('.composer-foot');
+      menu.open = false;
+      return { rect, bar };
+    })()`);
+    assert.ok(popover.rect.left >= popover.bar.left - 1 && popover.rect.right <= popover.bar.right + 1,
+      `${menu} fits the composer even when its trigger is off-center`);
+    assert.ok(popover.rect.height > 0 && popover.rect.top >= 0 && popover.rect.bottom <= popover.bar.top,
+      `${menu} opens above the controls`);
+  }
+  window.setContentSize(568, 285);
+  await run('fixtureKeyboard(innerHeight, 0)');
+  const landscape = await run(`({ list: bounds('#messageList'), send: bounds('#chatForm [type="submit"]'),
+    nav: bounds('.mobile-bottom-nav'), hit: usable('#chatForm [type="submit"]') })`);
+  assert.ok(landscape.list.height >= 44 && landscape.hit && landscape.send.bottom <= landscape.nav.top + 1,
+    'A short landscape chat keeps a line of history and a reachable composer above navigation');
+  // The browser is an inline card on phones. The real card, full-page controls
+  // and send path are exercised by hexos-browser-panel.cjs against the server.
+  for (const [width, height] of [[568, 285], [320, 560]]) {
+    window.setContentSize(width, height);
+    await run('fixtureKeyboard(innerHeight, 0)');
+    const actions = await run(`(() => {
+      const menu = $('#chatActions');
+      menu.open = true;
+      const first = menu.querySelector('.composer-menu-items > button');
+      const attach = first.id === 'chatAttachFiles' && usable('#chatAttachFiles');
+      menu.open = false;
+      return { attach, history: bounds('#messageList'), send: usable('#chatForm [type="submit"]') };
+    })()`);
+    assert.ok(actions.attach && actions.send && actions.history.height >= 44,
+      'Attach, history and Send stay usable at ' + width + ' ' + JSON.stringify(actions));
+  }
+  await run("$('#chatInput').focus()");
   window.setContentSize(736, 97);
   await run('fixtureKeyboard(innerHeight, 0)');
   const shortChat = await run(`({ height: innerHeight, layoutHeight: document.documentElement.clientHeight,

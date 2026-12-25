@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.9 Alpha
+
+- Open **Connections → Tools & destinations → GitHub** to connect a repository. Review files prepared in chat or Workspace, publish to its default branch and open the resulting commit.
+- Connect each agent to **your own Discord bot**. Choose direct messages and channels for @mentions, pause replies or disconnect. Replies use the selected chat model and a separate Discord conversation while the workspace is open and unlocked.
+
+- Choose **Christmas** in **Settings → Appearance** for evergreen panels, falling snow and a soft sleigh bell on button presses. The theme stays available year-round. The device’s motion and button sound preferences still apply.
+- On Android, open the HexOS browser from chat. A preview stays in the conversation and expands to the full browser on the phone. Return to the same conversation without losing your place.
+- Standalone workspaces can schedule tasks, run them now, pause them and review results. Scheduled checks run while the workspace is open and unlocked. HexiKeys and web MCP servers work directly on the device.
+- Android can open a selected game file with a compatible installed app. Standalone browsers can organize game lists. The Stop and Remove confirmations now work in the desktop library.
+- Fixed mobile Back navigation, keyboard overlap, editing and saving files, interrupted sign-in recovery, sync feedback and missing attachment handling. The Calls and browser shortcuts point to the controls available on this device.
+
 ## 0.2.8 Alpha
 
 - Computer access uses a local DeskDive helper for screen capture and input with the existing Link and permissions. Agents get commands for the computer they are using.

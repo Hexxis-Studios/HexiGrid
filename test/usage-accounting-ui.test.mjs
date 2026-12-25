@@ -97,6 +97,26 @@ test('rendering a new period or agent filter clears the previous chart detail', 
   render();
   assert.equal($('#usageChart').dataset.columns, '30');
 });
+test('a narrow monthly chart opens on recorded use and keeps a manual scroll on refresh', () => {
+  const { state, $, render, record } = fixture();
+  const chart = $('#usageChart');
+  Object.assign(chart, { clientWidth: 300, scrollWidth: 1500,
+    children: Array.from({ length: 30 }, (_, i) => ({ offsetLeft: 24 + i * 50, offsetWidth: 44 })) });
+  state.usagePeriod = 'month';
+  state.data.usage = [record('a', 25 * 24, 21, null, false), record('b', 1, null, null, null)];
+  render();
+  assert.equal(chart.scrollLeft, 122);
+  assert.match($('#usageChartDetail').textContent, /more dates/);
+  assert.equal($('#usageOutput').textContent, '—');
+  chart.scrollLeft = 590;
+  render();
+  assert.equal(chart.scrollLeft, 590);
+  $('#usageAgentFilter').value = 'b';
+  render();
+  assert.equal(chart.scrollLeft, 1200);
+  assert.equal($('#usageInput').textContent, '—');
+  assert.equal($('#usageOutput').textContent, '—');
+});
 test('agent filter and metering labels agree for exact, estimated and unattributed records', () => {
   const { state, $, render, record } = fixture();
   state.data.usage = [record('a', 1, 10, 1, false), record('b', 1, 20, 2, true), record('gone', 1, 30, 3, undefined)];

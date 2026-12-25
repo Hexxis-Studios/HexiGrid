@@ -14,23 +14,32 @@
     if (!foot) return;
     foot.classList.add('android-share-composer');
     const hint = $('#composerHint');
-    const defaultHint = hint?.textContent || '';
+    const emptyDraft = 'Write a message first, then choose an app.';
+    let previousHint = '';
     $('#chatInput')?.addEventListener('input', () => {
-      if (hint?.textContent === 'Write a message first, then share it from this phone.') hint.textContent = defaultHint;
+      if (hint?.textContent === emptyDraft) hint.textContent = previousHint;
     });
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'ghost-button';
     button.dataset.androidShare = 'draft';
-    button.textContent = 'Open AI app…';
-    button.setAttribute('aria-label', 'Open another AI app with this draft');
+    button.textContent = 'Share';
+    button.setAttribute('aria-label', 'Share this draft with another app');
     button.addEventListener('click', async () => {
       const text = $('#chatInput')?.value || '';
-      if (!text.trim()) { if (hint) hint.textContent = 'Write a message first, then choose an app.'; return; }
+      if (!text.trim()) {
+        if (hint && hint.textContent !== emptyDraft) {
+          previousHint = hint.textContent;
+          hint.textContent = emptyDraft;
+        }
+        return;
+      }
       try { await bridge().share({ text }); }
       catch (error) { if (hint) hint.textContent = error.message || 'Could not open app sharing.'; }
     });
-    foot.insertBefore(button, foot.firstChild);
+    const actions = $('#chatActions');
+    if (actions?.parentElement === foot) actions.after(button);
+    else foot.append(button);
   }
 
   function authorized() {

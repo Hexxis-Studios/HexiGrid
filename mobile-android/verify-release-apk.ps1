@@ -208,6 +208,9 @@ try {
     }
     $required = @(
         'assets/public/index.html',
+        'assets/hexos/browser.html',
+        'assets/hexos/browser.css',
+        'assets/hexos/browser.js',
         'assets/public/android-start.js',
         'assets/public/android-privacy.js',
         'assets/public/privacy.html',

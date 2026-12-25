@@ -96,6 +96,10 @@ iframe.dimension-shelf-cover { width:250%; height:215%; transform:scale(.4); tra
 .dimension-icon-button svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.65; }
 .dimension-shelf-status:empty { display:none; }
 .dimension-shelf-status { margin:8px 0; text-align:center; color:var(--muted); }
+.dimension-shelf-status:not(:empty) {
+  max-width:32rem; margin:8px auto; padding:14px; border-radius:12px; color:var(--text);
+  background:color-mix(in srgb,var(--surface) 94%,transparent); border:1px solid var(--line);
+}
 #view-dimensions:not(.dimension-open) .dimension-library, #view-dimensions.dimension-open .dimension-shelf { display:none; }
 @container workspace (max-width:600px) {
   .dimension-shelf-track { --card:min(54cqw,calc(var(--card-height) * .66)); --radius:calc(var(--card) * .95); }
@@ -111,6 +115,16 @@ iframe.dimension-shelf-cover { width:250%; height:215%; transform:scale(.4); tra
     --card-height:clamp(140px,min(88cqw, calc(100dvh - var(--compact-chrome) - 140px)),520px);
   }
   .dimension-shelf-content { padding-bottom:12px; }
+  .dimension-actions button { min-width:44px; min-height:44px; }
+  .dimension-shelf-header { padding:10px 12px; gap:6px; }
+  .dimension-shelf-header input { flex:1 1 120px; }
+  .dimension-shelf-header button { min-height:44px; padding-inline:10px; }
+  .hexos-browser-outlet [role="status"]:has(button) {
+    inset:0; display:flex; flex-direction:column; align-items:center; gap:14px; overflow:auto;
+    padding:24px 16px; text-align:center; font-size:15px; line-height:1.55; color:var(--text);
+  }
+  .hexos-browser-outlet [role="status"] button { min-height:44px; min-width:96px; }
+  .hexos-browser-outlet [role="status"][hidden] { display:none; }
 }
 @media(prefers-reduced-motion:reduce) { .dimension-shelf-card { transition:none; } }
 .dimension-library { min-width:0; min-height:0; }
@@ -170,6 +184,31 @@ iframe.dimension-shelf-cover { width:250%; height:215%; transform:scale(.4); tra
 #view-room .room-layout.chat-browser-open.chat-list-collapsed { grid-template-columns: minmax(0,1fr) minmax(330px,1.2fr); }
 #view-room #chatBrowserToggle { display:grid; place-items:center; min-width:38px; min-height:38px; padding:0; }
 #view-room #chatBrowserToggle[aria-expanded="true"] { color: var(--mint); background: var(--surface-2); }
+#view-room .chat-browser-card {
+  flex:none; display:grid; align-self:flex-start; gap:10px; width:min(94%, 420px); min-width:0;
+  margin:6px 0 12px; padding:12px 10px 9px; border-radius:20px; background:var(--surface-2);
+  border:1px solid var(--line); color:var(--text); text-align:left;
+}
+.browser-card-heading { display:flex; align-items:center; gap:10px; margin-left:3px; }
+.browser-card-heading > div { min-width:0; flex:1; }
+.browser-card-heading strong,.browser-card-heading [role="status"] { display:block; line-height:1.35; }
+.browser-card-heading strong { font-size:16px; font-weight:650; }
+.browser-card-heading [role="status"] { font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
+.browser-card-icon { flex:none; width:36px; height:36px; font-size:20px; display:grid; place-items:center; border-radius:11px; background:var(--mint-soft); color:var(--mint); }
+.chat-browser-card.is-ready .browser-card-icon { color:light-dark(#12723d,#81e7a8); background:rgba(49,180,103,.13); }
+.browser-card-heading button,.browser-card-open { color:inherit; background:none; border:0; padding:0; font:inherit; cursor:pointer; }
+.browser-card-heading button { width:44px; height:44px; border-radius:50%; font-size:22px; color:var(--muted); }
+.browser-card-open { display:grid; width:100%; min-width:0; gap:12px; }
+.browser-card-open > :last-child { min-height:44px; display:grid; place-items:center; font-size:15px; font-weight:600; border-radius:99px; background:var(--surface); }
+.browser-card-open:active > :last-child,.browser-card-heading button:active { background:var(--mint-soft); }
+.browser-card-preview:not([hidden]) { aspect-ratio:16/9; margin:0 4px; display:grid; place-items:center; overflow:hidden; border-radius:12px; background:var(--surface); color:var(--muted); }
+.browser-card-preview :is(canvas,img) { width:100%; height:100%; display:block; object-fit:cover; }
+#view-room .browser-card-expanded #chatBrowserMinimize,
+#view-room .browser-card-expanded #chatBrowserFullscreen { display:none; }
+#view-room .chat-browser-panel.browser-card-expanded.browser-fullscreen {
+  display:grid; padding:max(env(safe-area-inset-top),0px) 0 max(env(safe-area-inset-bottom),0px);
+  grid-template-rows:auto minmax(0,1fr); box-sizing:border-box;
+}
 @container workspace (max-width: 875px) {
   #view-room .room-layout.chat-browser-open { grid-template-columns: clamp(155px, 18vw, 196px) minmax(0,1fr) minmax(285px,1.15fr); }
   #view-room .room-layout.chat-browser-open.chat-list-collapsed { grid-template-columns: minmax(0,1fr) minmax(285px,1.15fr); }
@@ -188,4 +227,79 @@ iframe.dimension-shelf-cover { width:250%; height:215%; transform:scale(.4); tra
   #view-dimensions.dimension-open.active-view { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
   #view-dimensions.dimension-open .dimension-library { max-height:30dvh; border-inline-end:0; border-bottom:1px solid var(--line); }
   #view-dimensions .dimension-viewer { height:min(68dvh,720px); }
+}
+
+/* Chat and an open browser or project share the space between the app bars.
+   Leave room for the composer, even on a short phone with a two-line title. */
+@media (max-width:900px) {
+  #view-room .room-layout.mobile-show-chat:is(.chat-browser-open,.dimension-open) > .room-sidebar,
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) #chatListToggle,
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .room-list-back > span:last-child,
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) #roomDescription { display:none; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .room-list-back {
+    display:inline-flex; align-items:center; justify-content:center; min-width:44px; min-height:44px; padding:0;
+  }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open).mobile-show-chat {
+    grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(270px,1fr) minmax(0,1.1fr);
+  }
+  #view-room .room-layout.dimension-open.mobile-show-chat:not(.chat-browser-open) {
+    grid-template-rows:minmax(0,1.1fr) minmax(270px,1fr);
+  }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .chat-panel { overflow-y:auto; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .message-list { min-height:44px; padding-block:2px; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .message-list .message:last-child { margin-bottom:0; }
+  /* In a shallow conversation keep the add-reaction button beside the reply.
+     Replies with files, approvals or existing reactions keep their full rows. */
+  #view-room :is(.chat-browser-open,.dimension-open) .message-body:has(> .message-content + .chat-reactions > details:only-child) {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:4px;
+  }
+  #view-room :is(.chat-browser-open,.dimension-open) .message-meta { grid-column:1/-1; }
+  #view-room :is(.chat-browser-open,.dimension-open) .chat-reactions:has(> details:only-child) {
+    align-self:end; margin-top:0;
+  }
+  #view-room .room-layout.room-context-open > .room-context { display:flex; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open).mobile-show-list {
+    grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);
+  }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open).mobile-show-list > .room-sidebar { display:grid; }
+  #view-room .room-layout.mobile-show-list > :is(.chat-browser-panel,.dimension-viewer) { display:none; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open).mobile-show-list > .chat-panel { display:none; }
+}
+@media (max-width:650px) and (max-height:640px) {
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .composer { margin-block:2px; padding-block:3px; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) #chatInput { height:44px; }
+  .hexos-browser-outlet [role="status"]:has(button) { padding:8px 12px; gap:6px; font-size:14px; line-height:1.35; }
+}
+@media (min-width:651px) and (max-width:900px), (min-width:544px) and (max-width:650px) and (max-height:510px) {
+  #view-room.active-view .room-layout.mobile-show-chat:is(.chat-browser-open,.dimension-open) {
+    grid-template-columns:minmax(320px,1fr) minmax(0,1.05fr); grid-template-rows:minmax(0,1fr);
+  }
+  #view-room .room-layout.mobile-show-chat > :is(.chat-browser-panel,.dimension-viewer) { grid-column:2; grid-row:1; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .chat-head { gap:3px; padding:1px 6px; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .room-title-content { flex:1; gap:4px; flex-wrap:wrap; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .room-title-content > div:last-child { flex:1 1 54px; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .chat-head h3 { font-size:15px; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .chat-head-actions { gap:2px; }
+  #view-room .room-layout:is(.chat-browser-open,.dimension-open) .chat-head-actions > .ghost-button { padding:0 5px; }
+  #view-room .room-layout .chat-browser-panel .dimension-toolbar { padding:4px; gap:2px; }
+  #view-room .chat-browser-panel .dimension-actions { gap:2px; }
+}
+@media (max-width:543px) and (max-height:510px) {
+  #view-room.active-view .room-layout.mobile-show-chat:is(.chat-browser-open,.dimension-open) {
+    grid-template-rows:minmax(192px,1fr) minmax(152px,1fr); overflow-y:auto;
+  }
+}
+@media (max-width:900px) and (max-height:550px) {
+  #view-room.active-view .room-layout.mobile-show-chat:is(.chat-browser-open,.dimension-open):has(#chatInput:focus) {
+    grid-template:minmax(0,1fr) / minmax(0,1fr);
+  }
+  #view-room .room-layout.mobile-show-chat:has(#chatInput:focus) > :is(.chat-browser-panel,.dimension-viewer) { display:none; }
+}
+@media (max-width:900px) {
+  .mobile-editor-keyboard #view-room.active-view .room-layout.mobile-show-chat:is(.chat-browser-open,.dimension-open),
+  #view-room.active-view .room-layout.mobile-show-chat:is(.chat-browser-open,.dimension-open):has(.composer-actions-menu[open]) {
+    grid-template:minmax(0,1fr) / minmax(0,1fr);
+  }
+  .mobile-editor-keyboard #view-room .room-layout.mobile-show-chat > :is(.chat-browser-panel,.dimension-viewer),
+  #view-room .room-layout.mobile-show-chat:has(.composer-actions-menu[open]) > :is(.chat-browser-panel,.dimension-viewer) { display:none; }
 }

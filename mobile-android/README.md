@@ -12,7 +12,7 @@ Use the matching desktop and Android builds. The original public 0.2.0 downloads
 
 1. On the computer, open **Connections → Accounts and devices**. Check which Google account has encrypted workspace sync enabled. Let it finish syncing. A Google sign-in alone does not authorize Google Drive.
 2. On Android, select **Continue with Google** on the lock screen. Use the same account and approve the separate Drive request for encrypted sync. If you already opened a local workspace, choose **Lock and go to sign-in** under **Accounts and devices**. The phone keeps its local workspace separate. Choose **Open local workspace** to return to it.
-3. For offline use, select **Keep an encrypted copy on this device** before signing in and set a PIN. Otherwise the Google workspace lives here for this session. Reconnect and let changes sync before signing out. Review conflicting edits when prompted.
+3. Choose **Personal** to keep an encrypted workspace on your phone for offline use. Choose **Shared** for a temporary session on a borrowed device. Reconnect and let changes sync before signing out. Review conflicting edits when prompted.
 4. Check a familiar conversation or project. A phone can also run independently with a local workspace, its own models or supported provider connections. Credentials, live sessions and device permissions stay on their own devices.
 
 ### Run something on your computer from Android

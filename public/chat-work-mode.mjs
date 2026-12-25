@@ -73,16 +73,21 @@ export function chatWorkModePrompt(room, fallback, { link, replyOnly = false, ow
   const mode = WORK_MODES[chatWorkMode(room)];
   const approval = APPROVAL_PROFILES[chatApprovalPolicy(room, fallback)];
   const owner = room.messages?.findLast(row => row.role === 'user' && (!ownerMessageId || row.id === ownerMessageId));
+  const publishHint = /\b(?:publish|push|commit|upload)\b.*\bgithub\b/i.test(owner?.content || '') &&
+    (mode.capabilities.includes('external_write')
+      ? 'When publishing to GitHub, supply each requested text file as a fenced code block with its relative filename after the opening backticks. The owner can choose Publish to GitHub on your reply to review and commit. Never request tokens or claim a commit was made.'
+      : 'For a GitHub publish request you may draft code. The owner can publish from Workspace, or choose Build in this chat. Never request tokens or claim a commit was made.');
   if (onDevice && replyOnly) {
     return [
       `Chat mode: ${mode.label}. ${mode.description} Approval: ${approval.label}. Time: ${new Date().toString()}.`,
       'Reply only. No workbench actions. Explain steps, never claim action or permission. To request a mode change, end with [[work-mode:MODE]] and wait for confirmation. Modes do not grant access.',
-      exactReplyRequested(owner?.content) ? 'Return exactly the requested answer, no commentary or reactions.' : chatReactionPrompt
-    ].join(' ');
+      publishHint, exactReplyRequested(owner?.content) ? 'Return exactly the requested answer, no commentary or reactions.' : chatReactionPrompt
+    ].filter(Boolean).join(' ');
   }
   const canRequest = (capability, grant) => !replyOnly && mode.capabilities.includes(capability) &&
     (!link || link.capabilities?.includes(grant));
   const guidance = [
+    publishHint,
     `Chat ID ${room.id}. Host time ${new Date().toString()}. Approval setting: ${approval.label}. ${approval.description}`,
     'Use only tools available to you. Ask for missing timing or intent. A shared goal is workspace-wide and does not start execution.',
     replyOnly && 'This reply route cannot execute HexiGrid workbench actions. You can explain the steps or help draft a request. Do not claim to have started work.',
